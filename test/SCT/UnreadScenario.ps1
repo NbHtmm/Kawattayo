@@ -1,4 +1,4 @@
-﻿# Test the packaged GUI through Windows UI Automation. Only the fixture's settings are seeded.
+# Test the packaged GUI through Windows UI Automation. Only the fixture's settings are seeded.
 function Invoke-SctUnreadScenario([string]$Package, [string]$Work, [switch]$DatabaseOutage, [switch]$BulkDownload, [switch]$DatabaseWriteOutage) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -49,6 +49,11 @@ function Invoke-SctUnreadScenario([string]$Package, [string]$Work, [switch]$Data
         $view = Wait-SctUi 'expanded tree shows both changed files' {
             $main = Get-SctMonitorWindow $p
             if ($main -and (Get-SctUiLabel $main 'SCT-Alpha.txt') -and (Get-SctUiLabel $main 'SCT-Beta.txt')) { $main }
+        }
+        $fileName = Get-SctUiLabel $view 'SCT-Alpha.txt'
+        $readButton = Get-SctUiLabel $view 'SCT-Alpha.txt を既読にする'
+        if (!$readButton -or $readButton.Current.BoundingRectangle.Right -gt $fileName.Current.BoundingRectangle.Left) {
+            throw 'The unread row action must be to the left of the file name.'
         }
         [IO.File]::AppendAllText($evidence, "PASS unread=2; initially collapsed; both files visible after expand
 ")
