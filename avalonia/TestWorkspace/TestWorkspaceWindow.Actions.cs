@@ -52,7 +52,7 @@ internal sealed partial class TestWorkspaceWindow
             if (!await SaveAsync()) { runs.Remove(run); return; }
             _selectedBaseline = null;
             _pendingGit = null;
-            StartDiagnostics(run);
+            await StartDiagnostics(run);
             BuildTree();
             Refresh();
             // DB保存後でも出力に失敗した場合は、再試行の案内を残す。
@@ -154,7 +154,7 @@ internal sealed partial class TestWorkspaceWindow
                 return;
             }
         }
-        if (run.Captures.LastOrDefault(x => x.Outcome is not ("手動添付" or "実行支援")) is { Outcome: "収集失敗" or "一部成功" or "中止" })
+        if (run.Captures.LastOrDefault(x => x.Outcome is not ("手動添付" or "実行支援" or "パケット取得")) is { Outcome: "収集失敗" or "一部成功" or "中止" })
         {
             var dialog = Dialog("収集結果を確認", 500, 155);
             dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =

@@ -1,0 +1,220 @@
+using System.ComponentModel;
+
+namespace ShareFileWatch;
+
+/// @brief 試験専用のPktmonセッションを開始し、全長のパケットをローカルへ分割保存する。
+internal sealed class TrialPacketCapture
+{
+    private const string Stem = "packets";
+    private const long StorageLimit = 512L * 1024 * 1024;
+    private static readonly TimeSpan DurationLimit = TimeSpan.FromMinutes(15);
+    private readonly ICommandRunner _commands;
+    private readonly string _directory;
+    private readonly TaskCompletionSource _finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Task<(string? Limit, string StopOutput)> _capture;
+
+    private TrialPacketCapture(ICommandRunner commands, string directory)
+    {
+        _commands = commands;
+        _directory = directory;
+        _capture = Monitor();
+    }
+
+    /// @brief 他のPktmonセッションやフィルターは変更しない。状態を識別できない場合も開始しない。
+    internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop)
+    {
+        var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
+        if (!IsIdle(status))
+        {
+            throw new IOException("Pktmonは使用中、または状態を特定できません。既存のセッションは変更しません。");
+        }
+        var filters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
+        if (!HasNoFilters(filters))
+        {
+            throw new IOException("Pktmonフィルターが存在するか確認できません。既存のフィルターは変更しません。");
+        }
+
+        Directory.CreateDirectory(directory);
+        try
+        {
+            await Run(commands, directory, StartArguments(Path.Combine(directory, Stem + ".etl")), stop).ConfigureAwait(false);
+            // 開始前の照会からの競合を減らし、稼働中のログとフィルターをもう一度確認する。
+            var current = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
+            if (!OwnsLog(current, directory) ||
+                !HasNoFilters(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false)))
+            {
+                throw new IOException("開始したログまたは全体取得の状態を確認できません。");
+            }
+            return new(commands, directory);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or Win32Exception)
+        {
+            // タイムアウト後に実際は開始済みだった場合も、ファイルが一致した場合だけ後片付けする。
+            try { await StopOwned(commands, directory).ConfigureAwait(false); }
+            catch (Exception cleanup)
+            {
+                throw new IOException($"パケット取得の状態を確認できません。Pktmonを確認してください：{cleanup.Message}", e);
+            }
+            throw;
+        }
+    }
+
+    internal static string[] StartArguments(string file) =>
+        ["start", "--capture", "--comp", "all", "--pkt-size", "0", "--file-name", file,
+            "--file-size", "64", "--log-mode", "multi-file"];
+
+    internal static bool IsIdle(string text) => text.Trim().TrimEnd('.', '。') is
+        "Packet Monitor is not running" or "パケット モニターが実行されていません";
+
+    internal static bool HasNoFilters(string text) => text.Trim().TrimEnd('.', '。') is
+        "No packet filters" or "No packet filters specified" or "No packet filters are specified" or
+        "No packet filters are configured" or "No packet filters have been specified" or
+        "パケット フィルターが指定されていません";
+
+    /// @brief ステータスが明示したログの絶対パスでセッションを識別する。
+    internal static bool OwnsLog(string text, string directory)
+    {
+        foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries))
+        {
+            int sep = line.IndexOf(':');
+            if (sep < 0 || line[..sep].Trim() is not ("Log file" or "Log file name" or "ログ ファイル" or "ログ ファイル名"))
+            {
+                continue;
+            }
+            var file = line[(sep + 1)..].Trim().Trim('"');
+            if (string.Equals(Path.GetDirectoryName(file), directory, StringComparison.OrdinalIgnoreCase) && IsCaptureFile(file))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsCaptureFile(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        return Path.GetExtension(path).Equals(".etl", StringComparison.OrdinalIgnoreCase) &&
+            name.StartsWith(Stem, StringComparison.OrdinalIgnoreCase) &&
+            name[Stem.Length..].TrimStart('.', '-', '_').All(char.IsAsciiDigit);
+    }
+
+    private string[] Logs() => Directory.EnumerateFiles(_directory, "*.etl").Where(IsCaptureFile)
+        .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private async Task<(string? Limit, string StopOutput)> Monitor()
+    {
+        string? reason = null;
+        string stopOutput;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var disk = new DriveInfo(Path.GetPathRoot(_directory)!);
+        try
+        {
+            while (await Task.WhenAny(_finish.Task, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) != _finish.Task)
+            {
+                // 循環上書きはしない。区間または容量の目安に達したらここまでの記録を残す。
+                if (stopwatch.Elapsed >= DurationLimit || Logs().Sum(path => new FileInfo(path).Length) >= StorageLimit
+                    || disk.AvailableFreeSpace < StorageLimit)
+                {
+                    reason = "容量（512 MiB目安）、時間（15分）またはディスクの空き容量の条件により停止しました。停止以降は未取得です。";
+                    break;
+                }
+            }
+        }
+        finally { stopOutput = await StopOwned(_commands, _directory).ConfigureAwait(false); }
+        return (reason, stopOutput);
+    }
+
+    /// @brief 開始を確認したセッションだけを停止する。別ツールが開始したセッションは触らない。
+    private static async Task<string> StopOwned(ICommandRunner commands, string directory)
+    {
+        var status = await Run(commands, directory, ["status"], CancellationToken.None).ConfigureAwait(false);
+        if (IsIdle(status))
+        {
+            return "Pktmonは停止済みでした。";
+        }
+        if (!OwnsLog(status, directory))
+        {
+            throw new IOException("Pktmonのログを特定できないため、自動停止しません。管理者端末で状態を確認してください。");
+        }
+        return await Run(commands, directory, ["stop"], CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// @brief 停止して生のETLを先に保全し、PCAPNG変換に失敗してもETLを残す。
+    internal void RequestStop() => _finish.TrySetResult();
+    internal string RecoveryDirectory => _directory;
+
+    internal async Task<TrialArtifact[]> Save(string evidenceDirectory)
+    {
+        RequestStop();
+        var summary = await _capture.ConfigureAwait(false);
+        var raw = Logs();
+        if (raw.Length == 0)
+        {
+            throw new IOException("取得したパケットのETLが見つかりません。");
+        }
+        Directory.CreateDirectory(evidenceDirectory);
+        List<TrialArtifact> artifacts = [];
+        foreach (string log in raw)
+        {
+            string name = Path.GetFileName(log);
+            string output = Path.Combine(evidenceDirectory, name);
+            try
+            {
+                File.Move(log, output, overwrite: false);
+                artifacts.Add(new(name, name, "収集済み", null, Sha256: TrialEvidence.Digest(output)));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // 別の分割ファイルは続け、移動できなかった原本の場所を表示する。
+                artifacts.Add(new(name, "", "収集失敗", $"{e.Message} 一時ファイル：{log}"));
+                continue;
+            }
+            string pcap = Path.ChangeExtension(output, ".pcapng");
+            try
+            {
+                await Run(_commands, evidenceDirectory, ["etl2pcap", output, "--out", pcap], CancellationToken.None,
+                    TimeSpan.FromSeconds(40)).ConfigureAwait(false);
+                artifacts.Add(new(Path.GetFileName(pcap), Path.GetFileName(pcap), "収集済み", null,
+                    Sha256: TrialEvidence.Digest(pcap)));
+            }
+            catch (Exception e) when (e is IOException or Win32Exception or TimeoutException)
+            {
+                artifacts.Add(new(Path.GetFileName(pcap), "", "収集失敗", e.Message));
+            }
+        }
+        WriteSummary(evidenceDirectory, summary, artifacts);
+        try { Directory.Delete(_directory, recursive: false); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return artifacts.ToArray();
+    }
+
+    /// @brief 取りこぼし等の情報を、停止コマンドが返した範囲のまま添付する。
+    private static void WriteSummary(string directory, (string? Limit, string StopOutput) result, List<TrialArtifact> artifacts)
+    {
+        const string name = "capture-summary.txt";
+        var path = Path.Combine(directory, name);
+        try
+        {
+            File.WriteAllText(path, string.Join(Environment.NewLine, result.Limit ?? "", result.StopOutput).Trim());
+            artifacts.Add(new(name, name, "収集済み", null, Sha256: TrialEvidence.Digest(path)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            artifacts.Add(new(name, "", "収集失敗", e.Message));
+        }
+    }
+
+    private static async Task<string> Run(ICommandRunner commands, string directory, string[] args, CancellationToken stop, TimeSpan? timeout = null)
+    {
+        // 所有ディレクトリがまだない状態ではシステムの一時ディレクトリから照会する。
+        string cwd = Directory.Exists(directory) ? directory : Path.GetTempPath();
+        var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"), args, cwd);
+        var result = await commands.RunAsync(command, timeout ?? TimeSpan.FromSeconds(10), stop,
+            maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+        {
+            throw new IOException($"Pktmonを実行できません。管理者権限と端末の設定を確認してください：{(result.StandardError + result.StandardOutput).Trim()}");
+        }
+        return result.StandardOutput.Trim();
+    }
+}

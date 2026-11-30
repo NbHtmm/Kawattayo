@@ -92,7 +92,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         ConfigureEvidence();
         Opened += async (_, _) => await Work(_ => LoadLast());
         Closing += HandleTrialClosing;
-        Closed += (_, _) => { _diagnostics?.Cancel(); _lifetime.Cancel(); _saveTimer.Stop(); };
+        Closed += (_, _) => { _diagnostics?.Cancel(); _packetCapture?.RequestStop(); _lifetime.Cancel(); _saveTimer.Stop(); };
         Refresh();
     }
 
@@ -333,7 +333,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     /// @brief 保存中は閉じず、DB保存に成功したら閉じ直す。CSVの出力待ちは次回起動で再試行する。
     private async void HandleTrialClosing(object? sender, WindowClosingEventArgs args)
     {
-        if (_allowClose || !_busy && _saveInFlight is null && !_dirty && !_publishPending && _diagnostics is null)
+        if (_allowClose || !_busy && _saveInFlight is null && !_dirty && !_publishPending && !IsRecordingDiagnostics && _packetOwner is null)
         {
             return;
         }

@@ -157,7 +157,8 @@ internal sealed partial class TestWorkspaceWindow
         _collectEvidence.IsEnabled = !_busy && recording && usableBaseline;
         _pasteEvidence.IsEnabled = !_busy && recording;
         _eventLog.IsEnabled = !_busy && _evidenceRun is not null;
-        _resumeDiagnostics.IsVisible = Active is not null && _diagnostics is null && _preferences.DiagnosticsExecutables.Length != 0;
+        _resumeDiagnostics.IsVisible = Active is not null && !IsRecordingDiagnostics && _packetOwner is null &&
+            (_preferences.DiagnosticsExecutables.Length != 0 || _preferences.CaptureAllPackets);
         _resumeDiagnostics.IsEnabled = !_busy;
         _cancelCollection.IsVisible = _collection is not null;
         _evidenceSearchRow.IsVisible = _capture is not null;

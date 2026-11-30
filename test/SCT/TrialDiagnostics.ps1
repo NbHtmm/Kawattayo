@@ -28,6 +28,10 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         Invoke-SctUiButton $trial '設定…'
         Invoke-TrialMenuItem $p.Id '試験の実行支援…'
         $options = Wait-SctUi 'diagnostics settings' { Get-SctOwnedWindow $p.Id '試験の実行支援' }
+        $packets = Get-SctUiLabel $options '試験中はこのPC全体のパケットを全長で保存（管理者権限が必要）'
+        if (!$packets -or $packets.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) {
+            throw 'Whole-device packet capture must be offered as an unchecked option.'
+        }
         # 別の実行中EXEも登録し、同名だが動いていない別パスを誤認しないことを確認する。
         $helperExe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
         $inactive = Join-Path $Work '別ビルド/かわったよ.exe'

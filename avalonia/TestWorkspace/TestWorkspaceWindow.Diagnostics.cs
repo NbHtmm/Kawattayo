@@ -11,6 +11,10 @@ internal sealed partial class TestWorkspaceWindow
     private TrialRun? _diagnosticsRun;
     private readonly TextBlock _diagnosticsState = Label("");
     private Button _resumeDiagnostics = null!;
+    private TrialPacketCapture? _packetCapture;
+    private TrialRun? _packetOwner;
+    private string? _packetError;
+    private bool IsRecordingDiagnostics => _diagnostics is not null || _packetCapture is not null;
 
     /// @brief 収集を有効にするかと、観測するEXEを明示的に指定する。
     private async Task ConfigureDiagnostics()
@@ -20,12 +24,14 @@ internal sealed partial class TestWorkspaceWindow
             _status.Text = "試験を完了または中止してから、次回の実行支援を設定してください。";
             return;
         }
-        var dialog = Dialog("試験の実行支援", 760, 425);
+        var dialog = Dialog("試験の実行支援", 790, 545);
         var paths = new TextBox { Text = string.Join(Environment.NewLine, _preferences.DiagnosticsExecutables),
             PlaceholderText = @"C:\試験\対象.exe", AcceptsReturn = true, Height = 128 };
         paths.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
         Avalonia.Automation.AutomationProperties.SetAutomationId(paths, "TrialDiagnosticsExecutables");
         var auto = new CheckBox { Content = "合格・不合格を確定する前に差分を収集する", IsChecked = _preferences.AutoCollectOnVerdict };
+        var packets = new CheckBox { Content = "試験中はこのPC全体のパケットを全長で保存（管理者権限が必要）",
+            IsChecked = _preferences.CaptureAllPackets };
         var hint = Label("");
         var pick = Button("EXEを追加…", async () =>
         {
@@ -49,20 +55,21 @@ internal sealed partial class TestWorkspaceWindow
         dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 9, Children =
         {
             Label($"試験対象EXE（1行に1件・最大 {TrialProcessDiagnostics.TargetLimit} 件。空欄で無効）"), paths, pick,
-            Label("実行中の登録EXEだけを5秒間隔で観測します。同名のEXEもパスで区別します。EXEは起動せず、通信の中身は取りません。"),
-            auto, hint, save
+            Label("実行中の登録EXEだけを5秒間隔で観測します。同名のEXEもパスで区別します。EXEは起動しません。この設定だけでは通信の中身は取りません。"),
+            auto, packets, Label("パケット取得を有効にすると、登録外アプリの通信も証跡に含まれます。最大15分・512 MiB目安で停止し、古い記録は上書きしません。"), hint, save
         } };
         if (await dialog.ShowDialog<string[]?>(this) is not { } selected)
         {
             return;
         }
-        var before = (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict);
+        var before = (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets);
         _preferences.DiagnosticsExecutables = selected;
         _preferences.AutoCollectOnVerdict = auto.IsChecked == true;
+        _preferences.CaptureAllPackets = packets.IsChecked == true;
         try { await Task.Run(() => _store.Save(_preferences)); }
         catch (Exception e)
         {
-            (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict) = before;
+            (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets) = before;
             _status.Text = "実行支援の設定を保存できません：" + e.Message;
             return;
         }
@@ -70,7 +77,40 @@ internal sealed partial class TestWorkspaceWindow
     }
 
     /// @brief 開始済みまたは中断から再開する実施へ収集を結び付ける。
-    private void StartDiagnostics(TrialRun run)
+    private async Task StartDiagnostics(TrialRun run)
+    {
+        StartProcessDiagnostics(run);
+        if (!_preferences.CaptureAllPackets || _packetOwner is not null)
+        {
+            return;
+        }
+        _packetOwner = run;
+        _packetError = null;
+        try
+        {
+            var temporary = Path.GetFullPath(Path.GetTempPath());
+            var stagingDisk = new DriveInfo(Path.GetPathRoot(temporary)!);
+            if (stagingDisk.DriveType is not (DriveType.Fixed or DriveType.Ram))
+            {
+                throw new IOException("ネットワーク上の一時フォルダにはパケットを保存しません。");
+            }
+            // 分割記録が速く増える場合に備え、上限目安と同じだけの空きを予備に取る。
+            if (stagingDisk.AvailableFreeSpace < 1024L * 1024 * 1024)
+            {
+                throw new IOException("一時フォルダのドライブに1 GiB以上の空きが必要です。");
+            }
+            var directory = Path.Combine(temporary, "Kawattayo-packets-" + Guid.NewGuid().ToString("N"));
+            _packetCapture = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, directory, _lifetime.Token);
+            _diagnosticsState.Text += "  ｜ PC全体のパケット取得を開始";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
+        {
+            _packetError = e.Message;
+            _diagnosticsState.Text = "パケット取得を開始できません：" + e.Message;
+        }
+    }
+
+    private void StartProcessDiagnostics(TrialRun run)
     {
         if (_diagnostics is not null || _preferences.DiagnosticsExecutables.Length == 0)
         {
@@ -88,6 +128,50 @@ internal sealed partial class TestWorkspaceWindow
 
     /// @brief 試験が終わる前に観測を停止し、既存のエビデンス保存の経路へ取り込む。
     private async Task SealDiagnostics()
+    {
+        _packetCapture?.RequestStop();
+        try { await SealProcessDiagnostics(); }
+        finally { await SealPacketCapture(); }
+    }
+
+    private async Task SealPacketCapture()
+    {
+        if (_packetOwner is not { } run)
+        {
+            return;
+        }
+        var capture = _packetCapture;
+        var id = Guid.NewGuid().ToString("N");
+        TrialArtifact[] artifacts;
+        try
+        {
+            if (capture is null)
+            {
+                throw new IOException(_packetError ?? "パケット取得を開始できませんでした。");
+            }
+            string evidence = CapturePath(id, run);
+            artifacts = await Task.Run(() => capture.Save(evidence));
+            _diagnosticsState.Text = artifacts.Any(a => a.Status != "収集済み")
+                ? "パケットの収集に失敗したファイルがあります。エビデンスで確認してください。"
+                : "パケットをエビデンスに保存しました。";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
+        {
+            string detail = e.Message + (capture is null ? "" : " 一時保存先：" + capture.RecoveryDirectory);
+            artifacts = [new("PC全体のパケット", "", "収集失敗", detail)];
+            _diagnosticsState.Text = detail;
+        }
+        finally { _packetOwner = null; _packetCapture = null; _packetError = null; }
+
+        if (_saveInFlight is { } pending)
+        {
+            await pending;
+        }
+        run.Captures.Add(new(id, DateTimeOffset.UtcNow, artifacts.ToList(), "パケット取得"));
+        _dirty = true;
+    }
+
+    private async Task SealProcessDiagnostics()
     {
         if (_diagnostics is not { } recorder || _diagnosticsRun is not { } run)
         {
@@ -161,13 +245,11 @@ internal sealed partial class TestWorkspaceWindow
     }
 
     /// @brief 中断後にユーザーが明示して再開する。中断中の時刻は収集しない。
-    private Task ResumeDiagnostics()
+    private async Task ResumeDiagnostics()
     {
         if (!_busy && Active is { } run)
         {
-            StartDiagnostics(run);
+            await Work(_ => StartDiagnostics(run));
         }
-        RefreshEvidenceActions();
-        return Task.CompletedTask;
     }
 }
