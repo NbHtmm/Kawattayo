@@ -87,7 +87,7 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
         $action -and $action.Current.IsEnabled
     })
     [IO.File]::AppendAllText((Join-Path $First 'startup.log'), "`r`n[INFO] device initialization complete")
-    [IO.File]::WriteAllText((Join-Path $First 'timings.log'), '[INFO] startup duration 470 ms')
+    [IO.File]::WriteAllText((Join-Path $First 'timings.log'), '[INFO] initialization duration 470 ms')
     [IO.File]::Delete((Join-Path $Second 'startup.log'))
     Invoke-SctUiButton $Trial '変更ファイルを収集'
     [void](Wait-SctUi 'summary distinguishes saved and deleted files' {
@@ -97,15 +97,24 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
     Invoke-SctUiButton $Trial 'ログを検索'
     [void](Wait-SctUi 'inline match count and displayed preview' {
         $edit = Get-SctCollectorEdit $Trial 'ログプレビュー'
-        (Get-SctUiLabel $Trial '一致 1 件') -and $edit -and
+        (Get-SctUiLabel $Trial '1 / 2') -and $edit -and
             $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('device initialization complete')
     })
     Save-SctCheckpointWindow $Process.Id $Trial (Join-Path $Work 'Kawattayo-Evidence-Results.png')
+    Invoke-SctUiButton $Trial '次の一致'
+    [void](Wait-SctUi 'next inline match' {
+        $edit = Get-SctCollectorEdit $Trial 'ログプレビュー'
+        (Get-SctUiLabel $Trial '2 / 2') -and $edit -and
+            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('initialization duration 470 ms')
+    })
+    Invoke-SctUiButton $Trial '前の一致'
+    [void](Wait-SctUi 'previous inline match' { Get-SctUiLabel $Trial '1 / 2' })
     Set-SctCollectorText $Trial 'ログの検索語' 'not-found-in-the-logs'
     Invoke-SctUiButton $Trial 'ログを検索'
-    [void](Wait-SctUi 'zero-result search feedback' { Get-SctUiLabel $Trial '一致 0 件' })
-    Invoke-SctUiButton $Trial '結果を閉じる'
-    [void](Wait-SctUi 'search dismissed' { !(Get-SctUiLabel $Trial '結果を閉じる') })
+    [void](Wait-SctUi 'zero-result search feedback without a results row' {
+        (Get-SctUiLabel $Trial '一致なし') -and !(Get-SctUiLabel $Trial '次の一致') -and
+            !(Get-SctUiLabel $Trial '結果を閉じる')
+    })
     Invoke-SctUiButton $Trial 'エビデンスの折りたたみ'
     [void](Wait-SctUi 'evidence content collapsed' { !(Get-SctUiLabel $Trial '変更ファイルを収集') })
     Invoke-SctUiButton $Trial 'エビデンスの折りたたみ'

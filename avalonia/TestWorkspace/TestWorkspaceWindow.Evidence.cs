@@ -15,7 +15,6 @@ internal sealed partial class TestWorkspaceWindow
     private readonly ComboBox _baseline = new() { MinWidth = 105 };
     private readonly ComboBox _captures = new() { MinWidth = 95, PlaceholderText = "収集結果なし" };
     private readonly ListBox _files = new();
-    private readonly ListBox _hits = new();
     private readonly TextBox _query = new() { PlaceholderText = "検索語を入力", MinWidth = 35 };
     private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas") };
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
@@ -24,7 +23,10 @@ internal sealed partial class TestWorkspaceWindow
     private readonly TextBlock _evidenceHint = Label("");
     private readonly TextBlock _searchFeedback = Label("");
     private Button _collectEvidence = null!, _cancelCollection = null!, _pasteEvidence = null!,
-        _searchEvidence = null!, _backToLatest = null!, _clearSearch = null!;
+        _searchEvidence = null!, _backToLatest = null!, _previousMatch = null!, _nextMatch = null!;
+    private TrialMatch[] _matches = [];
+    private int _matchIndex = -1;
+    private string? _matchedQuery;
     private GridLength _expandedEvidenceHeight = new(1, GridUnitType.Star);
     private Action<bool>? _evidenceExpansion;
     private Button _evidenceToggle = null!;
@@ -115,13 +117,19 @@ internal sealed partial class TestWorkspaceWindow
         AutomationProperties.SetName(_log, "ログプレビュー");
         TableRowSurface.ApplyListStyle(_files);
         _searchEvidence = Button("ログを検索", () => Search(_query.Text));
-        _clearSearch = Button("結果を閉じる", () => { ClearSearch(); return Task.CompletedTask; });
-        _evidenceSearchRow = new DockPanel { Children = { Right(_searchEvidence), _query } };
-        var searchResults = new DockPanel { Children = { Right(_clearSearch), _searchFeedback } };
-        _hits.MaxHeight = 56;
+        _previousMatch = Button("‹", () => MoveSearch(-1));
+        _nextMatch = Button("›", () => MoveSearch(1));
+        AutomationProperties.SetName(_previousMatch, "前の一致");
+        AutomationProperties.SetName(_nextMatch, "次の一致");
+        ToolTip.SetTip(_previousMatch, "前の一致");
+        ToolTip.SetTip(_nextMatch, "次の一致");
+        _searchFeedback.Margin = new Thickness(4, 0, 4, 0);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal,
+            Children = { _searchEvidence, _previousMatch, _nextMatch, _searchFeedback } };
+        _evidenceSearchRow = new DockPanel { Children = { Right(commands), _query } };
         _evidenceEmpty.Margin = new Thickness(8);
         var viewer = new Grid { Children = { _evidenceEmpty, _log, _image } };
-        var preview = new DockPanel { Children = { Top(_evidenceSearchRow), Top(searchResults), Top(_hits), viewer } };
+        var preview = new DockPanel { Children = { Top(_evidenceSearchRow), viewer } };
         var panes = new Grid { ColumnDefinitions = new("1.15*,5,2.85*") };
         Place(panes, Section("変更一覧", _files), 0);
         Place(panes, Split(false), 1);
@@ -164,8 +172,27 @@ internal sealed partial class TestWorkspaceWindow
 
     private void ClearSearch()
     {
-        _hits.ItemsSource = null;
-        _hits.IsVisible = _clearSearch.IsVisible = _searchFeedback.IsVisible = false;
+        _matches = [];
+        _matchedQuery = null;
+        _matchIndex = -1;
+        _previousMatch.IsVisible = _nextMatch.IsVisible = _searchFeedback.IsVisible = false;
+    }
+
+    private async Task MoveSearch(int delta)
+    {
+        if (_matches.Length == 0)
+        {
+            return;
+        }
+        int next = _matchIndex < 0 ? (delta > 0 ? 0 : _matches.Length - 1) :
+            (_matchIndex + delta + _matches.Length) % _matches.Length;
+        _matchIndex = next;
+        var hit = _matches[next];
+        _searchFeedback.Text = $"{next + 1} / {_matches.Length}";
+        _changingEvidence = true;
+        try { _files.SelectedItem = _files.Items.OfType<ListBoxItem>().FirstOrDefault(x => Equals(x.Tag, hit.File)); }
+        finally { _changingEvidence = false; }
+        await Preview(hit.File, hit.Line, _matchedQuery);
     }
 
     private void SetEvidenceExpanded(bool expanded)
@@ -216,17 +243,8 @@ internal sealed partial class TestWorkspaceWindow
         _files.SelectionChanged += async (_, _) =>
         {
             if (_changingEvidence || (_files.SelectedItem as ListBoxItem)?.Tag is not TrialArtifact item) return;
-            // ファイルを直接選んだ場合、以前の検索ヒットを現在の表示対象として強調しない。
-            _hits.SelectedItem = null;
+            // 一覧からファイルを選んでも検索条件は残し、移動ボタンで検索を再開できる。
             await Preview(item);
-        };
-        _hits.SelectionChanged += async (_, _) =>
-        {
-            if ((_hits.SelectedItem as ListBoxItem)?.Tag is not TrialMatch hit) return;
-            _changingEvidence = true;
-            try { _files.SelectedItem = _files.Items.OfType<ListBoxItem>().FirstOrDefault(x => Equals(x.Tag, hit.File)); }
-            finally { _changingEvidence = false; }
-            await Preview(hit.File, hit.Line, _query.Text);
         };
         _query.KeyDown += async (_, e) =>
         {
@@ -397,12 +415,22 @@ internal sealed partial class TestWorkspaceWindow
             var extensions = TrialEvidence.Extensions(_preferences.TextExtensions);
             var result = await Task.Run(() => TrialEvidence.Search(_store.CapturePath(capture.Id), capture.Files, extensions, query, stop), stop);
             if (_capture != capture) return;
-            _hits.ItemsSource = result.Rows.Select(m => new ListBoxItem { Content = $"{m.File.Name}:{m.Line}  {m.Context}", Tag = m }).ToArray();
-            _hits.IsVisible = result.Rows.Length > 0;
-            if (result.Rows.Length > 0) _hits.SelectedIndex = 0;
-            _searchFeedback.Text = $"一致 {result.Rows.Length} 件{(result.Limited ? "（表示上限）" : "")}" +
-                (result.Skipped > 0 ? $" ／ 検索できないファイル {result.Skipped} 件" : "");
-            _clearSearch.IsVisible = _searchFeedback.IsVisible = true;
+            ClearSearch();
+            _matches = result.Rows;
+            _matchedQuery = query;
+            _searchFeedback.IsVisible = true;
+            _previousMatch.IsVisible = _nextMatch.IsVisible = result.Rows.Length > 1;
+            ToolTip.SetTip(_searchFeedback, $"一致 {result.Rows.Length} 件{(result.Limited ? "（表示上限）" : "")} ／ 検索できないファイル {result.Skipped} 件");
+            if (result.Rows.Length == 0)
+            {
+                _searchFeedback.Text = "一致なし";
+                if ((_files.SelectedItem as ListBoxItem)?.Tag is TrialArtifact selected)
+                {
+                    await Preview(selected);
+                }
+                return;
+            }
+            await MoveSearch(1);
         });
     }
 

@@ -147,6 +147,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         _primary.Classes.Add("accent");
         _gitButton = Button("Gitと連携", ConfigureGit);
         _gitButton.Margin = new Thickness(8, 0, 4, 0);
+        _chooseGitCommit = Button("SHAを選択 ▾", OpenRecentGitCommits);
         _saved.Margin = new Thickness(8, 0, 4, 0);
         _pass = Button("合格", () => Finish("合格"));
         _fail = Button("不合格", () => Finish("不合格"));
@@ -154,7 +155,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         _fail[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource("不合格"));
         var actions = new DockPanel { Children = { Right(Bar(_pauseButton, _primary, _pass, _fail)), _status } };
         var whole = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), RowSpacing = 6, Margin = new Thickness(8) };
-        Place(whole, toolbar, 0, 0); Place(whole, Bar(_headline, _gitButton), 0, 1); Place(whole, grid, 0, 2); Place(whole, actions, 0, 3);
+        Place(whole, toolbar, 0, 0); Place(whole, Bar(_headline, _chooseGitCommit, _gitButton), 0, 1); Place(whole, grid, 0, 2); Place(whole, actions, 0, 3);
         return whole;
     }
 

@@ -34,11 +34,23 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         Set-TrialValue $edit 'TrialCaseField5' $procedure
         Invoke-SctUiButton $edit '保存'
         [void](Wait-SctUi 'edited procedure saved' { (Read-TrialRows $result).試験手順.Replace([string][char]13, "") -ceq $procedure.Replace([string][char]13, "") })
-        $linkedSha = Link-SctTrialGit $p $workspace $Work
+        $gitHistory = Link-SctTrialGit $p $workspace $Work
+        Invoke-SctUiButton $workspace 'SHAを選択 ▾'
+        Invoke-TrialMenuItem $p.Id 'さらに前のコミット…'
+        $older = Wait-SctUi 'older Git commits dialog' { Get-SctOwnedWindow $p.Id 'Gitコミット履歴' }
+        [void](Wait-SctUi 'older list starts at commit 21' { Get-SctUiLabel $older '21 ～ 24 件目' })
+        (Get-SctDownloadSelection $older ($gitHistory[4].Substring(0,8) + '  Trial commit 04')).Select()
+        Invoke-SctUiButton $older 'このSHAを選択'
+        $linkedSha = $gitHistory[4]
+        $selectedLabel = 'SHA：' + $linkedSha.Substring(0,8) + ' ▾'
+        [void](Wait-SctUi 'selected SHA queued for next run' { Get-SctUiLabel $workspace $selectedLabel })
         Invoke-SctUiButton $workspace '試験開始'
         [void](Wait-SctUi 'trial started and automatically saved the linked HEAD' {
             (Get-SctUiLabel $workspace '不合格') -and (Read-TrialRows $result).'Git SHA' -ceq $linkedSha
         })
+        Invoke-SctUiButton $workspace $selectedLabel
+        Invoke-TrialMenuItem $p.Id ($gitHistory[5].Substring(0,8) + '  Trial commit 05')
+        [void](Wait-SctUi '20th newest commit is selectable and saved' { (Read-TrialRows $result).'Git SHA' -ceq $gitHistory[5] })
         $sha = 'a' * 40
         Invoke-SctUiButton $workspace '設定…'
         Invoke-TrialMenuItem $p.Id 'Git SHAを手入力…'
@@ -98,7 +110,7 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
             @(Read-TrialRows $result).Count -eq 1 -and (Get-FileHash -LiteralPath $spec).Hash -eq $specHash
         })
         if ((Read-TrialRows $restored | Select-Object -First 1).合否 -cne '合格') { throw 'Restored verdict is wrong' }
-        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, linked and manual SHA, insert, delete and recovery.')
+        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, recent, older and manual SHA, insert, delete and recovery.')
     } finally { if ($p) { Stop-SctPreferenceFixture $p } }
 }
 
@@ -168,9 +180,13 @@ function Link-SctTrialGit($Process,$Workspace,[string]$Work) {
     [void][IO.Directory]::CreateDirectory($folder)
     & git -C $folder init -q
     if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize fixture Git repository.' }
-    & git -C $folder -c user.name=Kawattayo-SCT -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m 'SCT'
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot create fixture commit.' }
-    $sha = (& git -C $folder rev-parse HEAD).Trim()
+    $history = @{}
+    foreach ($n in 1..24) {
+        $subject = 'Trial commit {0:00}' -f $n
+        & git -C $folder -c user.name=Kawattayo-SCT -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m $subject
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot create fixture commit.' }
+        $history[$n] = (& git -C $folder rev-parse HEAD).Trim()
+    }
     Invoke-SctUiButton $Workspace 'Gitと連携'
     $dialog = Wait-SctUi 'Git setup' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
     Set-SctCollectorText $dialog 'Gitリポジトリのパス' 'relative'
@@ -192,5 +208,5 @@ function Link-SctTrialGit($Process,$Workspace,[string]$Work) {
     Set-SctCollectorText $dialog 'Gitリポジトリのパス' $folder
     Invoke-SctUiButton $dialog '連携する'
     [void](Wait-SctUi 'Git reconnected' { Get-SctUiLabel $Workspace 'Git連携済' })
-    return $sha
+    return $history
 }

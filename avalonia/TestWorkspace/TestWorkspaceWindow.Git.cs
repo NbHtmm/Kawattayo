@@ -11,6 +11,7 @@ internal sealed partial class TestWorkspaceWindow
     private void RefreshGitButton()
     {
         bool linked = !string.IsNullOrWhiteSpace(_preferences.GitDirectory);
+        RefreshGitChooser(linked);
         _gitButton.Content = linked ? "Git連携済" : "Gitと連携";
         ToolTip.SetTip(_gitButton, linked ? $"設定を変更：{_preferences.GitDirectory}" : "試験開始時にローカルリポジトリのSHAを記録");
     }
@@ -88,6 +89,7 @@ internal sealed partial class TestWorkspaceWindow
         try
         {
             _store.Save(_preferences);
+            if (!string.Equals(old, path, StringComparison.OrdinalIgnoreCase)) _pendingGit = null;
             RefreshGitButton();
             return true;
         }

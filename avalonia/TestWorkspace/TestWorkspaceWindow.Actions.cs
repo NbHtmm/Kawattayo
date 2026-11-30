@@ -25,7 +25,12 @@ internal sealed partial class TestWorkspaceWindow
                     _preferences.EvidenceRoots, _preferences.EvidenceRecursive, _preferences.EvidenceExclusions, stop), stop);
                 run.Baselines = [baseline.Id];
             }
-            if (_preferences.GitDirectory.Length > 0)
+            if (PendingCommit(project, item) is { } commit)
+            {
+                run.Sha = commit;
+                run.GitNote = SelectedGitNote;
+            }
+            else if (_preferences.GitDirectory.Length > 0)
             {
                 try
                 {
@@ -44,6 +49,7 @@ internal sealed partial class TestWorkspaceWindow
             runs.Add(run); _dirty = true;
             if (!Save()) { runs.Remove(run); return; }
             _selectedBaseline = null;
+            _pendingGit = null;
             BuildTree(); Refresh();
             _status.Text = run.Baselines.Length > 0
                 ? $"試験開始。収集基準 {run.Baselines.Length} 件。{run.GitNote}"
@@ -202,7 +208,7 @@ internal sealed partial class TestWorkspaceWindow
     private static async Task<string> ReadGit(string directory, string[] args)
     {
         var start = new ProcessStartInfo("git") { CreateNoWindow = true, UseShellExecute = false,
-            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = directory };
+            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, WorkingDirectory = directory };
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new IOException("Gitを起動できません。");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
