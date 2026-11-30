@@ -65,7 +65,7 @@ internal sealed partial class CommunicationMapWindow
         IBrush color = ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
-            color = new SolidColorBrush(brush.Color, 0.38);
+            color = new SolidColorBrush(brush.Color, 0.72);
         }
         bool selected = _selected == edge.Key;
         // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
@@ -158,7 +158,7 @@ internal sealed partial class CommunicationMapWindow
             Width = box.Width, Height = box.Height, Padding = new Thickness(14, 5),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(10),
-            Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
+            Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : LocalNodeSurface),
             BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : IsExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
             BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
             Content = content
