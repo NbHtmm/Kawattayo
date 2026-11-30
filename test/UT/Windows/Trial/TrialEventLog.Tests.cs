@@ -5,6 +5,20 @@ namespace ShareFileWatch;
 public class TrialEventLogTests
 {
     [Fact]
+    public void ForExecutable_RequiresTheRegisteredFullPathOnItsOwn()
+    {
+        var at = DateTimeOffset.UtcNow;
+        TrialEventLog.Entry[] entries =
+        [
+            new(at, "Application Error", "1000", "エラー", "Faulting application path: C:\\test\\service.exe\r\nOther data"),
+            new(at, "Application Error", "1000", "エラー", "Faulting application path: D:\\test\\service.exe"),
+            new(at, "Application Error", "1000", "エラー", "service.exe"),
+            new(at, "Application Error", "1000", "エラー", "Faulting application path: C:\\test\\service.exe.backup")
+        ];
+        Assert.Same(entries[0], Assert.Single(TrialEventLog.ForExecutable(entries, @"C:\test\service.exe")));
+    }
+
+    [Fact]
     public void Query_UsesUtcAndBoundsSeverityAndTime()
     {
         var from = new DateTimeOffset(2026, 11, 30, 19, 0, 0, TimeSpan.FromHours(9));

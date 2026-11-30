@@ -49,6 +49,8 @@ internal sealed class TrialPreferences
     public bool EvidenceRecursive { get; set; } = true;
     public string EvidenceExclusions { get; set; } = "";
     public string GitDirectory { get; set; } = "";
+    public string DiagnosticsExecutable { get; set; } = "";
+    public bool AutoCollectOnVerdict { get; set; }
     public string LastProject { get; set; } = "";
     public string LastResultPath { get; set; } = "";
     public string TextExtensions { get; set; } = ".log .txt .csv .json .xml .ini";

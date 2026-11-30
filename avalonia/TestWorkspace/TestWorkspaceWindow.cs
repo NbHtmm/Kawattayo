@@ -92,7 +92,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         ConfigureEvidence();
         Opened += async (_, _) => await Work(_ => LoadLast());
         Closing += HandleTrialClosing;
-        Closed += (_, _) => { _lifetime.Cancel(); _saveTimer.Stop(); };
+        Closed += (_, _) => { _diagnostics?.Cancel(); _lifetime.Cancel(); _saveTimer.Stop(); };
         Refresh();
     }
 
@@ -105,7 +105,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         var menu = new MenuFlyout();
         foreach (var (label, execute) in new (string, Func<Task>)[]
         {
-            ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha), ("提出用エビデンスを開く", OpenSubmission)
+            ("試験の実行支援…", ConfigureDiagnostics), ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha), ("提出用エビデンスを開く", OpenSubmission)
         })
         {
             var item = new MenuItem { Header = label };
@@ -174,7 +174,8 @@ internal sealed partial class TestWorkspaceWindow : Window
         _fail = Button("不合格", () => Finish("不合格"));
         _pass[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource("合格"));
         _fail[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource("不合格"));
-        var actions = new DockPanel { Children = { Right(Bar(_pauseButton, _primary, _pass, _fail)), _status } };
+        _resumeDiagnostics = Button("実行観測を再開", ResumeDiagnostics);
+        var actions = new DockPanel { Children = { Right(Bar(_diagnosticsState, _resumeDiagnostics, _pauseButton, _primary, _pass, _fail)), _status } };
         var whole = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), RowSpacing = 6, Margin = new Thickness(8) };
         Place(whole, toolbar, 0, 0); Place(whole, Bar(_headline, _chooseGitCommit, _gitButton), 0, 1); Place(whole, grid, 0, 2); Place(whole, actions, 0, 3);
         return whole;
@@ -319,25 +320,33 @@ internal sealed partial class TestWorkspaceWindow : Window
 
     internal void AllowCloseForApplicationExit() => _allowClose = true;
 
-    internal Task<bool> SaveBeforeApplicationExit() => _busy ? Task.FromResult(false) : SaveAsync();
+    internal async Task<bool> SaveBeforeApplicationExit()
+    {
+        if (_busy)
+        {
+            return false;
+        }
+        await Work(_ => SealDiagnostics());
+        return await SaveAsync();
+    }
 
     /// @brief 保存中は閉じず、DB保存に成功したら閉じ直す。CSVの出力待ちは次回起動で再試行する。
     private async void HandleTrialClosing(object? sender, WindowClosingEventArgs args)
     {
-        if (_allowClose || !_busy && _saveInFlight is null && !_dirty && !_publishPending)
+        if (_allowClose || !_busy && _saveInFlight is null && !_dirty && !_publishPending && _diagnostics is null)
         {
             return;
         }
 
         args.Cancel = true;
         // 収集中は記録が未確定なので、閉じる操作は次回に委ねる。
-        if (_busy || !await SaveAsync())
+        if (!await SaveBeforeApplicationExit())
         {
             return;
         }
 
         _allowClose = true;
-        Close();
+        Dispatcher.UIThread.Post(Close);
     }
 
     /// @brief UI側で編集を止め、同じ試験票のDB・証跡・CSVをワーカーで順番に更新する。
@@ -427,11 +436,11 @@ internal sealed partial class TestWorkspaceWindow : Window
         catch (Exception e) { _status.Text = "提出用フォルダを開けません：" + e.Message; }
     }
 
-    private string CapturePath(string id)
+    private string CapturePath(string id, TrialRun? owner = null)
     {
         id = Guid.ParseExact(id, "N").ToString("N");
         var project = _project ?? throw new IOException("試験票を開いてください。");
-        var run = project.Runs.Values.SelectMany(x => x).FirstOrDefault(x => x.Captures.Any(c => c.Id == id)) ?? Active;
+        var run = owner ?? project.Runs.Values.SelectMany(x => x).FirstOrDefault(x => x.Captures.Any(c => c.Id == id)) ?? Active;
         if (run is not { EvidenceFolder.Length: > 0 }) return _store.LegacyCapturePath(id);
         if (project.PendingMoves.Length != 0) throw new IOException("エビデンスの反映を再試行してから開いてください。");
         return TrialFolders.Within(TrialFolders.Root(project.ResultPath), Path.Combine(run.EvidenceFolder, TrialFolders.CaptureName(run, id)));

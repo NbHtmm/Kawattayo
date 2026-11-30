@@ -52,6 +52,7 @@ internal sealed partial class TestWorkspaceWindow
             if (!await SaveAsync()) { runs.Remove(run); return; }
             _selectedBaseline = null;
             _pendingGit = null;
+            StartDiagnostics(run);
             BuildTree();
             Refresh();
             // DB保存後でも出力に失敗した場合は、再試行の案内を残す。
@@ -120,6 +121,7 @@ internal sealed partial class TestWorkspaceWindow
             { Label("記録と収集済みファイルは残します。中止理由を入力してください。"), reason,
               Button("中止を確定", () => { if (!string.IsNullOrWhiteSpace(reason.Text)) dialog.Close(true); return Task.CompletedTask; }) } };
         if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
+        await Work(_ => SealDiagnostics());
         run.StopReason = reason.Text!.Trim(); run.Completed = DateTimeOffset.UtcNow; _dirty = true;
         if (!await SaveAsync()) { run.StopReason = ""; run.Completed = null; return; }
         BuildTree(); Refresh();
@@ -134,6 +136,7 @@ internal sealed partial class TestWorkspaceWindow
     private async Task Pause()
     {
         if (Active is null || _busy) return;
+        await Work(_ => SealDiagnostics());
         if (await SaveAsync() && !_publishPending)
         {
             _status.Text = "中断しました。同じ項目を開くと下書きから再開できます。";
@@ -143,7 +146,15 @@ internal sealed partial class TestWorkspaceWindow
     private async Task Finish(string verdict)
     {
         if (Active is not { } run || _busy) return;
-        if (run.Captures.LastOrDefault(x => x.Outcome != "手動添付") is { Outcome: "収集失敗" or "一部成功" or "中止" })
+        if (_preferences.AutoCollectOnVerdict && BaselineIds(run).Length > 0)
+        {
+            // 表示中の証跡に関係なく、確定する実施そのものを対象にする。
+            if (!await CollectRun(run))
+            {
+                return;
+            }
+        }
+        if (run.Captures.LastOrDefault(x => x.Outcome is not ("手動添付" or "実行支援")) is { Outcome: "収集失敗" or "一部成功" or "中止" })
         {
             var dialog = Dialog("収集結果を確認", 500, 155);
             dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =
@@ -151,6 +162,7 @@ internal sealed partial class TestWorkspaceWindow
               Button("確認して確定", () => { dialog.Close(true); return Task.CompletedTask; }) } };
             if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
         }
+        await Work(_ => SealDiagnostics());
         string old = run.Verdict;
         run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
         if (!await SaveAsync()) { run.Verdict = old; run.Completed = null; return; }

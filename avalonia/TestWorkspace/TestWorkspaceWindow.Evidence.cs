@@ -157,6 +157,8 @@ internal sealed partial class TestWorkspaceWindow
         _collectEvidence.IsEnabled = !_busy && recording && usableBaseline;
         _pasteEvidence.IsEnabled = !_busy && recording;
         _eventLog.IsEnabled = !_busy && _evidenceRun is not null;
+        _resumeDiagnostics.IsVisible = Active is not null && _diagnostics is null && _preferences.DiagnosticsExecutable.Length != 0;
+        _resumeDiagnostics.IsEnabled = !_busy;
         _cancelCollection.IsVisible = _collection is not null;
         _evidenceSearchRow.IsVisible = _capture is not null;
         _query.IsEnabled = _searchEvidence.IsEnabled = !_busy && _capture is not null;
@@ -375,9 +377,27 @@ internal sealed partial class TestWorkspaceWindow
 
     private async Task Collect()
     {
-        if (Active is not { } run || _evidenceRun != run || _busy || RestoreBusy?.Invoke() == true || !await SaveAsync()) return;
+        if (Active is not { } run || _evidenceRun != run)
+        {
+            return;
+        }
+        await CollectRun(run);
+    }
+
+    /// @brief 手動と判定時の自動収集で同じ比較・保存経路を使う。
+    private async Task<bool> CollectRun(TrialRun run)
+    {
+        if (_busy || RestoreBusy?.Invoke() == true || !await SaveAsync())
+        {
+            return false;
+        }
         var baselines = BaselineIds(run);
-        if (baselines.Length == 0) { _status.Text = "この試行には収集基準がありません。収集元の設定は次の試行から適用されます。"; return; }
+        if (baselines.Length == 0)
+        {
+            _status.Text = "この試行には収集基準がありません。収集元の設定は次の試行から適用されます。";
+            return false;
+        }
+        bool saved = false;
         await Work(async stop =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -389,7 +409,7 @@ internal sealed partial class TestWorkspaceWindow
             {
                 var capture = await Task.Run(() => TrialEvidence.Collect(_checkpoints, baselines, id, CapturePath(id), linked.Token));
                 run.Captures.Add(capture); _dirty = true;
-                bool saved = await SaveAsync();
+                saved = await SaveAsync();
                 ShowCapture(run);
                 if (saved && !_publishPending)
                 {
@@ -398,6 +418,7 @@ internal sealed partial class TestWorkspaceWindow
             }
             finally { _collection = null; }
         });
+        return saved;
     }
 
     private Task ViewHistoricalEvidence()

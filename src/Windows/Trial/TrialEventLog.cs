@@ -47,6 +47,15 @@ internal static class TrialEventLog
         catch (TimeoutException e) { throw new IOException("イベントログの読み込みがタイムアウトしました。", e); }
     }
 
+    /// @brief 自動エビデンスには登録EXEのフルパスを本文に含むイベントだけを候補として残す。
+    internal static Entry[] ForExecutable(IEnumerable<Entry> entries, string executable)
+    {
+        var path = Path.GetFullPath(executable);
+        return entries.Where(entry => entry.Message.Split(['\r', '\n', '"'], StringSplitOptions.TrimEntries)
+            .Any(value => value.EndsWith(path, StringComparison.OrdinalIgnoreCase) &&
+                (value.Length == path.Length || char.IsWhiteSpace(value[^(path.Length + 1)])))).ToArray();
+    }
+
     internal static Entry[] Parse(string xml)
     {
         if (string.IsNullOrWhiteSpace(xml.TrimStart('\uFEFF')))
