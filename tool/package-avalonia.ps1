@@ -1,4 +1,4 @@
-﻿# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
+# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
 param(
     [string]$PublishDirectory,
     [string]$AssetsFile,
@@ -49,6 +49,7 @@ try {
         '使い方.md' = Join-Path $root 'avalonia/README.md'
         'LICENSE.txt' = Join-Path $root 'LICENSE'
         'licenses/Avalonia-LICENSE.txt' = Join-Path $root 'avalonia/Avalonia-LICENSE.txt'
+        'licenses/MicroCom-LICENSE.txt' = Join-Path $root 'avalonia/MicroCom-LICENSE.txt'
         'licenses/dotnet-LICENSE.txt' = $netLicense
         'licenses/dotnet-AOT-NOTICES.txt' = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
         'licenses/ANGLE-LICENSE.txt' = Find-PackageFile 'Avalonia.Angle.Windows.Natives' 'LICENSE'

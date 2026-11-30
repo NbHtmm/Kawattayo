@@ -40,4 +40,5 @@
     <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFiles="$(KawattayoBin)/かわったよ.exe" SkipUnchangedFiles="true" />
     <Message Importance="high" Text="Executable: $(KawattayoBin)/かわったよ.exe" />
   </Target>
+  <Import Project="EmbeddedLicenses.targets" />
 </Project>

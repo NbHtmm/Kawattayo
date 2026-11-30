@@ -40,7 +40,7 @@ internal sealed partial class DesktopWindow
         __status.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(__status, "");
         return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", __pin,
-            Button("設定…", () => ShowSettings()), BuildToolsMenu());
+            Button("設定…", () => ShowSettings()), Button("ヘルプ…", ShowHelp), BuildToolsMenu());
     }
 
     private void TogglePinned()

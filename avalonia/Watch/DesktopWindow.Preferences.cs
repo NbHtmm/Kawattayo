@@ -133,7 +133,7 @@ internal sealed partial class DesktopWindow
         WindowCommandBar.ApplyPalette(this, __state.DarkMode);
         FontSize = Math.Clamp(__state.TextSizePoints, 9, 22) * 4.0 / 3;
         Topmost = __state.Pinned;
-        foreach (var child in new[] { __targetsWindow, __settingsWindow, __historyWindow })
+        foreach (var child in new[] { __targetsWindow, __settingsWindow, __historyWindow, __helpWindow })
         {
             if (child is null) continue;
             WindowCommandBar.ApplyPalette(child, __state.DarkMode);
