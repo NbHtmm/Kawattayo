@@ -7,7 +7,7 @@ namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
-    private async Task ConfigureHook(WatchItem target)
+    private async Task ConfigureHook(WatchItem target, Window? owner = null)
     {
         var rule = __monitor.Hooks.Get(target.Id, target.Path);
         var use = new CheckBox { Content = "追加・更新時に実行する", IsChecked = rule is not null };
@@ -42,7 +42,7 @@ internal sealed partial class DesktopWindow
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap },
             status, Bar(save, Button("キャンセル", () => dialog.Close()))
         }}};
-        await dialog.ShowDialog(__targetsWindow?.IsActive == true ? __targetsWindow : this);
+        await dialog.ShowDialog(owner ?? (__targetsWindow?.IsActive == true ? __targetsWindow : this));
     }
 
     private static async Task BrowseHook(Window dialog, TextBox exe)

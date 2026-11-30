@@ -41,7 +41,7 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (trialWorkspace is null)
         {
-            trialWorkspace = new(checkpoints, AppContext.BaseDirectory, ShowCheckpointCreator, BuildToolsMenu, CommonSettingsButton)
+            trialWorkspace = new(checkpoints, AppContext.BaseDirectory, ShowCheckpointCreator, BuildToolsMenu, CommonSettingsButton, owner => ShowCommonSettings(owner, integrations: true))
             {
                 RestoreBusy = () => restoreWindow?.IsMutating == true
             };

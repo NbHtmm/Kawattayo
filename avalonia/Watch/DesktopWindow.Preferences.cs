@@ -11,6 +11,7 @@ internal sealed partial class DesktopWindow
 {
     private Button? __pauseOption;
     private Window? __commonSettingsWindow;
+    private TabControl? _commonSettingsTabs;
 
     private Control BuildPreferences()
     {
@@ -74,26 +75,35 @@ internal sealed partial class DesktopWindow
     private Button CommonSettingsButton(Window owner) =>
         Button("共通設定…", () => ShowCommonSettings(owner));
 
-    private void ShowCommonSettings(Window owner)
+    private void ShowCommonSettings(Window owner, bool integrations = false)
     {
         if (__commonSettingsWindow is { } existing)
         {
+            if (integrations && _commonSettingsTabs is { } tabs)
+            {
+                tabs.SelectedIndex = 1;
+            }
             FocusTool(existing);
             return;
         }
         var window = new Window
         {
-            Title = $"{AppDefaults.AppName} | 共通設定", Icon = Icon, Width = 490, Height = 230,
+            Title = $"{AppDefaults.AppName} | 共通設定", Icon = Icon, Width = 635, Height = 430,
             MinWidth = 380, MinHeight = 210, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        window.Content = WindowCommandBar.Wrap(window, new ScrollViewer
+        var appearance = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =
         {
-            Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children = {
-                new TextBlock { Text = "ここで変えた外観は、開いている画面にも反映されます。", TextWrapping = TextWrapping.Wrap },
-                BuildDisplayOptions() } }
-        }, "folder-bell-caption.png");
+            new TextBlock { Text = "ここで変えた外観は、開いている画面にも反映されます。", TextWrapping = TextWrapping.Wrap },
+            BuildDisplayOptions()
+        }}};
+        _commonSettingsTabs = new TabControl { Items =
+        {
+            new TabItem { Header = "表示", Content = appearance },
+            new TabItem { Header = "外部プログラム連携", Content = BuildIntegrationOptions(window) }
+        }, SelectedIndex = integrations ? 1 : 0 };
+        window.Content = WindowCommandBar.Wrap(window, _commonSettingsTabs, "folder-bell-caption.png");
         __commonSettingsWindow = window;
-        window.Closed += (_, _) => __commonSettingsWindow = null;
+        window.Closed += (_, _) => { __commonSettingsWindow = null; _commonSettingsTabs = null; };
         window.Show(owner);
     }
 

@@ -7,17 +7,29 @@ namespace ShareFileWatch;
 
 internal sealed partial class TestWorkspaceWindow
 {
+    private readonly Action<Window>? _openIntegrations;
+
+    private Task OpenGitSettings()
+    {
+        if (_openIntegrations is null)
+        {
+            return ConfigureGitFromCommon(this);
+        }
+        _openIntegrations(this);
+        return Task.CompletedTask;
+    }
+
     /// @brief 登録済みのローカルリポジトリを表示し、同じボタンから設定を開く。
     private void RefreshGitButton()
     {
         bool linked = !string.IsNullOrWhiteSpace(_preferences.GitDirectory);
         RefreshGitChooser(linked);
         _gitButton.Content = linked ? "Git連携済" : "Gitと連携";
-        ToolTip.SetTip(_gitButton, linked ? $"設定を変更：{_preferences.GitDirectory}" : "試験開始時にローカルリポジトリのSHAを記録");
+        ToolTip.SetTip(_gitButton, linked ? $"共通設定で連携先を変更：{_preferences.GitDirectory}" : "試験開始時にローカルリポジトリのSHAを記録");
     }
 
     /// @brief Git連携先を検証して保存する。既存の試験記録は書き換えない。
-    private async Task ConfigureGit()
+    internal async Task ConfigureGitFromCommon(Window owner)
     {
         if (_busy)
         {
@@ -79,7 +91,7 @@ internal sealed partial class TestWorkspaceWindow
         };
         dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 7, Children =
             { hint, Label("Gitリポジトリ"), folder, Bar(browse, save, unlink, cancel) } };
-        await dialog.ShowDialog(this);
+        await dialog.ShowDialog(owner);
     }
 
     private bool SaveGitDirectory(string path, TextBlock hint)

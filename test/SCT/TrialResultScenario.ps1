@@ -110,7 +110,7 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
             @(Read-TrialRows $result).Count -eq 1 -and (Get-FileHash -LiteralPath $spec).Hash -eq $specHash
         })
         if ((Read-TrialRows $restored | Select-Object -First 1).合否 -cne '合格') { throw 'Restored verdict is wrong' }
-        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, recent, older and manual SHA, insert, delete and recovery.')
+        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, recent, older and manual SHA, common settings and WinMerge argument handoff, insert, delete and recovery.')
     } finally { if ($p) { Stop-SctPreferenceFixture $p } }
 }
 
@@ -187,8 +187,9 @@ function Link-SctTrialGit($Process,$Workspace,[string]$Work) {
         if ($LASTEXITCODE -ne 0) { throw 'Cannot create fixture commit.' }
         $history[$n] = (& git -C $folder rev-parse HEAD).Trim()
     }
-    Invoke-SctUiButton $Workspace 'Gitと連携'
-    $dialog = Wait-SctUi 'Git setup' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    $common = Open-SctExternalIntegrations $Process $Workspace 'Gitと連携'
+    Assert-SctWinMergeIntegration $Process $common $Work
+    $dialog = Open-SctGitConfiguration $Process $common
     Set-SctCollectorText $dialog 'Gitリポジトリのパス' 'relative'
     Invoke-SctUiButton $dialog '連携する'
     [void](Wait-SctUi 'reject relative paths without saving' {
@@ -197,16 +198,72 @@ function Link-SctTrialGit($Process,$Workspace,[string]$Work) {
     Set-SctCollectorText $dialog 'Gitリポジトリのパス' $folder
     Invoke-SctUiButton $dialog '連携する'
     [void](Wait-SctUi 'Git linked' { Get-SctUiLabel $Workspace 'Git連携済' })
-    Invoke-SctUiButton $Workspace 'Git連携済'
-    $dialog = Wait-SctUi 'Git setup can be opened again' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    $common = Open-SctExternalIntegrations $Process $Workspace 'Git連携済'
+    $dialog = Open-SctGitConfiguration $Process $common
     $value = (Get-SctCollectorEdit $dialog 'Gitリポジトリのパス').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     if ($value.Current.Value -ine $folder) { throw 'The configured repository is not selected when editing.' }
     Invoke-SctUiButton $dialog '連携を解除'
     [void](Wait-SctUi 'Git unlinked' { Get-SctUiLabel $Workspace 'Gitと連携' })
-    Invoke-SctUiButton $Workspace 'Gitと連携'
-    $dialog = Wait-SctUi 'Git setup to reconnect' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    $common = Open-SctExternalIntegrations $Process $Workspace 'Gitと連携'
+    $dialog = Open-SctGitConfiguration $Process $common
     Set-SctCollectorText $dialog 'Gitリポジトリのパス' $folder
     Invoke-SctUiButton $dialog '連携する'
     [void](Wait-SctUi 'Git reconnected' { Get-SctUiLabel $Workspace 'Git連携済' })
     return $history
+}
+
+function Open-SctExternalIntegrations($Process,$Workspace,[string]$Caption) {
+    Invoke-SctUiButton $Workspace $Caption
+    Wait-SctUi 'common external integration tab' {
+        $common = Get-SctOwnedWindow $Process.Id 'かわったよ | 共通設定'
+        if ($common -and (Get-SctUiLabel $common 'Git連携設定を開く…')) { $common }
+    }
+}
+
+function Open-SctGitConfiguration($Process,$Common) {
+    Invoke-SctUiButton $Common 'Git連携設定を開く…'
+    Wait-SctUi 'Git setup from common settings' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+}
+
+function Assert-SctWinMergeIntegration($Process,$Common,[string]$Work) {
+    # 製品のコマンドを受け取る専用EXE。利用者が導入したWinMergeや設定は触らない。
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    if (!(Test-Path -LiteralPath $compiler)) { throw 'Fixture C# compiler unavailable.' }
+    $directory = Join-Path $Work 'comparison fixture'
+    [void][IO.Directory]::CreateDirectory($directory)
+    $program = Join-Path $directory 'Receiver.cs'
+    $exe = Join-Path $directory 'WinMergeU.exe'
+    $log = Join-Path $directory 'args.txt'
+    [IO.File]::WriteAllText($program, @"
+using System;
+using System.IO;
+internal static class Receiver {
+    private static void Main(string[] args) {
+        File.WriteAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "args.txt"), args);
+    }
+}
+"@)
+    & $compiler /nologo /target:winexe ("/out:" + $exe) $program
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the WinMerge integration receiver.' }
+    $left = Join-Path $directory '比較 左.txt'
+    $right = Join-Path $directory '比較 右.txt'
+    [IO.File]::WriteAllText($left,'before')
+    [IO.File]::WriteAllText($right,'after')
+    Set-SctCollectorText $Common 'WinMerge実行ファイルのパス' $exe
+    Invoke-SctUiButton $Common 'WinMerge設定を保存'
+    [void](Wait-SctUi 'WinMerge registration saved without launching' {
+        (Get-SctUiLabel $Common 'WinMergeを登録しました。') -and !(Test-Path -LiteralPath $log)
+    })
+    Invoke-SctUiButton $Common '2ファイルを比較…'
+    $dialog = Wait-SctUi 'compare two files' { Get-SctOwnedWindow $Process.Id 'WinMergeでファイルを比較' }
+    Set-SctCollectorText $dialog '比較ファイル（左）' $left
+    Set-SctCollectorText $dialog '比較ファイル（右）' $right
+    Invoke-SctUiButton $dialog 'WinMergeで開く'
+    [void](Wait-SctUi 'read-only options and separate paths received' {
+        (Test-Path -LiteralPath $log) -and
+            (([IO.File]::ReadAllLines($log) -join '|') -ceq (@('/wl','/wr','/u',$left,$right) -join '|'))
+    })
+    if ([IO.File]::ReadAllText($left) -cne 'before' -or [IO.File]::ReadAllText($right) -cne 'after') {
+        throw 'The comparison altered one of the fixture files.'
+    }
 }

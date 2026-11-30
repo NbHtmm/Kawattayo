@@ -288,6 +288,7 @@ internal sealed class AppState
     public bool CollectorPinned { get; set; }
     public bool CollectorRecursive { get; set; } = true;
     public string CollectorExclusions { get; set; } = "";
+    public string WinMergeExecutable { get; set; } = ""; //!< 外部比較ツールとして明示的に選んだローカル実行ファイル。
     public bool LowServerLoad { get; set; } = true;
     public bool WatchDirectoryTime { get; set; }
     public bool NotifyDeleted { get; set; }

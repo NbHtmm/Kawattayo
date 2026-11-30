@@ -43,7 +43,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     private readonly TextBlock _verdictLabel = Label("未確定");
 
 
-    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null)
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null, Action<Window>? openIntegrations = null)
     {
         _checkpoints = checkpoints;
         _store = new(dataDirectory);
@@ -52,6 +52,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         Width = 1600; Height = 930; MinWidth = 760; MinHeight = 540;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
+        _openIntegrations = openIntegrations;
         var commands = new List<Button> { WorkspaceSettingsMenu() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (createToolsMenu is not null) commands.Add(createToolsMenu());
@@ -145,7 +146,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         _pauseButton = Button("中断して保存", Pause);
         _primary = Button("試験開始", StartTrial);
         _primary.Classes.Add("accent");
-        _gitButton = Button("Gitと連携", ConfigureGit);
+        _gitButton = Button("Gitと連携", OpenGitSettings);
         _gitButton.Margin = new Thickness(8, 0, 4, 0);
         _chooseGitCommit = Button("SHAを選択 ▾", OpenRecentGitCommits);
         _saved.Margin = new Thickness(8, 0, 4, 0);
