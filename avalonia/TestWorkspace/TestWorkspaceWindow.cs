@@ -41,10 +41,9 @@ internal sealed partial class TestWorkspaceWindow : Window
     internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
     private readonly TextBlock _caseCount = Label("");
     private Button _primary = null!, _pauseButton = null!, _gitButton = null!;
-    private static readonly IBrush PanelBorder = new SolidColorBrush(Color.Parse("#3D4653"));
-    private static readonly IBrush HeaderBackground = new SolidColorBrush(Color.Parse("#262C35"));
 
-    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Action openCheckpointCreator, Func<Button>? createToolsMenu = null)
+
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Action openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null)
     {
         _checkpoints = checkpoints;
         _store = new(dataDirectory);
@@ -52,9 +51,12 @@ internal sealed partial class TestWorkspaceWindow : Window
         Title = "かわったよ | 試験ワークスペース";
         Width = 1600; Height = 930; MinWidth = 760; MinHeight = 540;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontSize = 13;
-        Content = WindowCommandBar.Wrap(this, BuildContent(), "collector-caption.png", createToolsMenu is null ? [] : [createToolsMenu()]);
-        WindowCommandBar.ApplyPalette(this, true);
+
+        var commands = new List<Button> { WorkspaceSettingsMenu() };
+        if (commonSettings is not null) commands.Add(commonSettings(this));
+        if (createToolsMenu is not null) commands.Add(createToolsMenu());
+        Content = WindowCommandBar.Wrap(this, BuildContent(), "collector-caption.png", commands.ToArray());
+
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Save(); };
         _cases.SelectionChanged += (_, _) => SelectCase();
         _filter.TextChanged += (_, _) => BuildTree();
@@ -86,15 +88,30 @@ internal sealed partial class TestWorkspaceWindow : Window
     private TrialRun? Current => Runs.LastOrDefault();
     private TrialRun? Active => Current is { Completed: null } run ? run : null;
 
+    private Button WorkspaceSettingsMenu()
+    {
+        var menu = new MenuFlyout();
+        foreach (var (label, execute) in new (string, Func<Task>)[]
+        {
+            ("収集元・Git設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes)
+        })
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += async (_, _) => await execute();
+            menu.Items.Add(item);
+        }
+        return new Button { Content = "設定…", Flyout = menu };
+    }
+
     private Control BuildContent()
     {
-        var toolbar = new WrapPanel { Children = { CreateImportMenu(), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("収集元・Git設定…", ConfigureTrialSources), Button("プレビュー設定…", EditPreviewTypes), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
+        var toolbar = new WrapPanel { Children = { CreateImportMenu(), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
         var grid = new Grid { ColumnSpacing = 1, ColumnDefinitions = new("1.18*,5,3.05*,5,1.32*") };
         grid.ColumnDefinitions[0].MinWidth = 170;
         grid.ColumnDefinitions[2].MinWidth = 280;
         grid.ColumnDefinitions[4].MinWidth = 215;
         var legend = Label("緑：合格　赤：不合格　青：実施中　灰：未判定・中止");
-        legend.FontSize = 11; legend.Margin = new Thickness(5, 3);
+        legend.Margin = new Thickness(5, 3);
         DockPanel.SetDock(legend, Dock.Bottom);
         _cases.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
         Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), Top(Bar(Button("挿入…", InsertCase), Button("削除…", DeleteCase))), legend, _cases } }), 0);
@@ -140,7 +157,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     }
 
     private static GridSplitter Split(bool horizontal) => new() { ResizeDirection = horizontal ? GridResizeDirection.Rows : GridResizeDirection.Columns,
-        Background = new SolidColorBrush(Color.Parse("#454B55")), HorizontalAlignment = horizontal ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
+        [!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.Splitter), HorizontalAlignment = horizontal ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
         VerticalAlignment = horizontal ? VerticalAlignment.Center : VerticalAlignment.Stretch, Width = horizontal ? double.NaN : 3, Height = horizontal ? 3 : double.NaN };
     private static TextBox Document() => new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
     private static TextBlock Label(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -155,8 +172,8 @@ internal sealed partial class TestWorkspaceWindow : Window
     {
         title.FontWeight = FontWeight.SemiBold;
         title.Margin = new Thickness(5, 3);
-        var header = new Border { Background = HeaderBackground, Child = title };
-        return new Border { BorderBrush = PanelBorder, BorderThickness = new Thickness(1), Margin = new Thickness(2),
+        var header = new Border { [!Border.BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelHeader), Child = title };
+        return new Border { [!Border.BorderBrushProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelBorder), BorderThickness = new Thickness(1), Margin = new Thickness(2),
             Child = new DockPanel { Children = { Top(header), body } } };
     }
     private static T Top<T>(T control) where T : Control { DockPanel.SetDock(control, Dock.Top); return control; }
@@ -199,7 +216,7 @@ internal sealed partial class TestWorkspaceWindow : Window
                 }
                 var item = TreeRow(c.Id + "  " + c.Title);
                 item.Tag = c;
-                item.Background = new SolidColorBrush(Color.Parse(verdict switch { "合格" => "#20382B", "不合格" => "#44272C", "実施中" => "#253958", _ => "#252932" }));
+                item[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource(verdict));
                 Avalonia.Automation.AutomationProperties.SetHelpText(item, verdict ?? "未判定");
                 parent.Items.Add(item);
                 visible++;

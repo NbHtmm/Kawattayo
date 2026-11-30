@@ -40,7 +40,7 @@ internal sealed partial class DesktopWindow
         __status.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(__status, "");
         return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", __pin,
-            Button("設定…", () => ShowSettings()), Button("ヘルプ…", ShowHelp), BuildToolsMenu());
+            Button("設定…", ShowSettings), CommonSettingsButton(this), Button("ヘルプ…", ShowHelp), BuildToolsMenu());
     }
 
     private void TogglePinned()
@@ -98,7 +98,8 @@ internal sealed partial class DesktopWindow
 
     private void ShowTargets()
     {
-        __targetsWindow ??= BuildChild("監視対象", BuildTargets(), 960, 530, Button("設定…", ShowSettings));
+        __targetsWindow ??= BuildChild("監視対象", BuildTargets(), 960, 530,
+            Button("設定…", ShowSettings), Button("共通設定…", () => ShowCommonSettings(__targetsWindow ?? this)));
         ShowChild(__targetsWindow);
     }
 
@@ -128,7 +129,7 @@ internal sealed partial class DesktopWindow
             Width = width, Height = height, MinWidth = 380, MinHeight = 260, ShowInTaskbar = false
         };
         window.Content = WindowCommandBar.Wrap(window, content, "folder-bell-caption.png", commands);
-        AddListStyle(window);
+        TableRowSurface.ApplyListStyle(window);
         // 非表示にすることで設定の入力や履歴の検索を再表示時にも維持する。
         window.Closing += (_, e) =>
         {
@@ -168,6 +169,7 @@ internal sealed partial class DesktopWindow
 
     private void CloseChildWindows()
     {
+        __commonSettingsWindow?.Close();
         __settingsWindow?.Close();
         __targetsWindow?.Close();
         __historyWindow?.Close();

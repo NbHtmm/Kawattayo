@@ -123,19 +123,4 @@ internal static class WindowCommandBar
         button.Height = 30;
         button.FontSize = 13;
     }
-
-    internal static void ApplyPalette(Window window, bool dark)
-    {
-        window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
-        var background = new SolidColorBrush(Color.Parse(dark ? "#20242B" : "#F5F6F8"));
-        window.Background = background;
-        if (window.Content is Panel panel)
-        {
-            panel.Background = background;
-        }
-        else if (window.Content is TabControl tabs)
-        {
-            tabs.Background = background;
-        }
-    }
 }

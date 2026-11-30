@@ -10,13 +10,14 @@ namespace ShareFileWatch;
 internal sealed partial class DesktopWindow
 {
     private Button? __pauseOption;
+    private Window? __commonSettingsWindow;
 
     private Control BuildPreferences()
     {
         var body = new StackPanel { Spacing = 8, Margin = new Thickness(10, 6) };
         body.Children.Add(BuildMonitoringOptions());
         body.Children.Add(BuildNotificationOptions());
-        body.Children.Add(BuildDisplayOptions());
+
         body.Children.Add(BuildExclusionOptions());
         return new ScrollViewer { Content = body };
     }
@@ -68,6 +69,32 @@ internal sealed partial class DesktopWindow
         Bar(SettingLabel("安定待ち（秒）"), seconds),
         new TextBlock { Text = "サイズと更新日時を巡回ごとに比較します。未読一覧にはすぐ表示されます。",
             TextWrapping = TextWrapping.Wrap });
+    }
+
+    private Button CommonSettingsButton(Window owner) =>
+        Button("共通設定…", () => ShowCommonSettings(owner));
+
+    private void ShowCommonSettings(Window owner)
+    {
+        if (__commonSettingsWindow is { } existing)
+        {
+            FocusTool(existing);
+            return;
+        }
+        var window = new Window
+        {
+            Title = $"{AppDefaults.AppName} | 共通設定", Icon = Icon, Width = 490, Height = 230,
+            MinWidth = 380, MinHeight = 210, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        window.Content = WindowCommandBar.Wrap(window, new ScrollViewer
+        {
+            Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children = {
+                new TextBlock { Text = "ここで変えた外観は、開いている画面にも反映されます。", TextWrapping = TextWrapping.Wrap },
+                BuildDisplayOptions() } }
+        }, "folder-bell-caption.png");
+        __commonSettingsWindow = window;
+        window.Closed += (_, _) => __commonSettingsWindow = null;
+        window.Show(owner);
     }
 
     private Control BuildDisplayOptions()
@@ -130,14 +157,7 @@ internal sealed partial class DesktopWindow
 
     private void ApplyAppearance()
     {
-        WindowCommandBar.ApplyPalette(this, __state.DarkMode);
-        FontSize = Math.Clamp(__state.TextSizePoints, 9, 22) * 4.0 / 3;
+        if (Application.Current is { } app) DesktopAppearance.Apply(app, __state);
         Topmost = __state.Pinned;
-        foreach (var child in new[] { __targetsWindow, __settingsWindow, __historyWindow, __helpWindow })
-        {
-            if (child is null) continue;
-            WindowCommandBar.ApplyPalette(child, __state.DarkMode);
-            child.FontSize = FontSize;
-        }
     }
 }

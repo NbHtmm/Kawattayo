@@ -44,14 +44,16 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
         $settings = Open-SctPreferenceWindow $main $p
 
         $poll = Get-SctPreferenceValue $settings '監視間隔（秒）'
-        $size = Get-SctPreferenceValue $settings '文字サイズ（pt）'
+        $common = Open-SctCommonSettings $main $p
+        $size = Get-SctPreferenceValue $common '文字サイズ（pt）'
         if ($poll.Current.Value -ne 5 -or $size.Current.Value -ne 10) { throw 'The fixture did not load its original UI values.' }
         $poll.SetValue(37)
         $size.SetValue(17)
         [void](Wait-SctUi 'updated numeric values' {
             (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -eq 37 -and
-                (Get-SctPreferenceValue $settings '文字サイズ（pt）').Current.Value -eq 17
+                (Get-SctPreferenceValue $common '文字サイズ（pt）').Current.Value -eq 17
         })
+        $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         $targets.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         if (!$p.CloseMainWindow() -or !$p.WaitForExit(7000) -or $p.ExitCode -ne 0) {
@@ -76,12 +78,18 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
         $history.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         $targets = Open-SctTargetsWindow $main $p
         $settings = Open-SctPreferenceWindow $main $p
+        $common = Open-SctCommonSettings $main $p
         if (!(Get-SctUiLabel $targets $newName) -or (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -ne 37 -or
-            (Get-SctPreferenceValue $settings '文字サイズ（pt）').Current.Value -ne 17) {
+            (Get-SctPreferenceValue $common '文字サイズ（pt）').Current.Value -ne 17) {
             throw 'Reopened application did not restore edited target and numeric settings.'
         }
     } finally { Stop-SctPreferenceFixture $p }
     [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS: display name, interval and text size restored; target ID/path, unread and history retained.')
+}
+
+function Open-SctCommonSettings($Owner,$Process) {
+    Invoke-SctUiButton $Owner '共通設定…'
+    Wait-SctUi 'common settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 共通設定' }
 }
 
 function Open-SctPreferenceWindow($Main,$Process) {

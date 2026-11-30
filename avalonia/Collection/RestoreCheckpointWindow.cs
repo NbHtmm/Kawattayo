@@ -26,7 +26,7 @@ internal sealed class RestoreCheckpointWindow : Window
     private bool _busy;
     internal bool IsMutating { get; private set; }
 
-    internal RestoreCheckpointWindow(RestoreCheckpoint service, Func<bool> blocked, bool dark)
+    internal RestoreCheckpointWindow(RestoreCheckpoint service, Func<bool> blocked)
     {
         _service = service; _blocked = blocked;
         Title = "かわったよ | チェックポイント管理";
@@ -54,7 +54,7 @@ internal sealed class RestoreCheckpointWindow : Window
         DockPanel.SetDock(left, Dock.Top); body.Children.Add(left);
         DockPanel.SetDock(_status, Dock.Bottom); body.Children.Add(_status); body.Children.Add(_results);
         Content = WindowCommandBar.Wrap(this, body, "collector-caption.png");
-        WindowCommandBar.ApplyPalette(this, dark);
+
         Closing += (_, e) => { if (IsMutating) e.Cancel = true; };
         Closed += (_, _) => _closing.Cancel();
         Opened += async (_, _) => await Run(LoadLists);

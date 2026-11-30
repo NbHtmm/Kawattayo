@@ -24,18 +24,20 @@ internal sealed class CollectorWindow : Window
     internal Func<bool>? RestoreBusy { get; set; }
     internal Action? OpenRestore { get; set; }
     private CheckpointInfo? preview;
-    private Window? _appearanceSettings;
+    private Window? _collectionSettings;
 
     internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Button>? tools = null,
-        AppState? preferences = null, Action? savePreferences = null)
+        AppState? preferences = null, Action? savePreferences = null, Func<Window, Button>? commonSettings = null)
     {
         this.checkpoints = checkpoints;
+        recursive.IsChecked = preferences?.CollectorRecursive ?? true;
+        exclusions.Text = preferences?.CollectorExclusions ?? "";
         // Placeholders disappear after input; keep the fields named for assistive technology.
         Avalonia.Automation.AutomationProperties.SetName(name, "チェックポイント名");
         Avalonia.Automation.AutomationProperties.SetName(root, "比較対象パス");
         Avalonia.Automation.AutomationProperties.SetName(exclusions, "除外パターン");
         saved.ItemTemplate = new FuncDataTemplate<CheckpointInfo>((item, _) => item is null ? null : new TextBlock { Text = CheckpointLabels.Describe(item) });
-        results.ItemTemplate = new FuncDataTemplate<CheckpointDifference>((item, _) => item is null ? null : new TextBlock { Text = CheckpointLabels.Describe(item) });
+
         Title = "かわったよ · 差分収集";
         using (var icon = GetType().Assembly.GetManifestResourceStream("collector.ico"))
             if (icon is not null) Icon = new WindowIcon(icon);
@@ -64,7 +66,7 @@ internal sealed class CollectorWindow : Window
         {
             new TextBlock { Text = "1. チェックポイントを作る", FontWeight = Avalonia.Media.FontWeight.SemiBold },
             name, new WrapPanel { Children = { browse, browseFiles } }, root,
-            recursive, exclusions, create,
+            create,
             new TextBlock { Text = "2. チェックポイントと比較する", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold },
             new DockPanel { LastChildFill = true, Children = { Right(compare), Right(reload), saved } },
             new TextBlock { Text = "3. 一覧からダウンロードする項目を選ぶ", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold },
@@ -77,12 +79,13 @@ internal sealed class CollectorWindow : Window
         }};
         DockPanel.SetDock(fields, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
-        var body = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, results } };
-        Content = tools is not null && preferences is not null && savePreferences is not null
-            ? WindowCommandBar.Wrap(this, body, "collector-caption.png", CreatePin(preferences, savePreferences),
-                Command("設定…", () => { ShowAppearanceSettings(preferences, savePreferences); return Task.CompletedTask; }), tools())
-            : tools is null ? body : WindowCommandBar.Wrap(this, body, "collector-caption.png", tools());
-        if (preferences is not null) WindowCommandBar.ApplyPalette(this, preferences.CollectorDarkMode);
+        var body = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, CollectorResultsTable.Build(results, () => preview) } };
+        var commands = new List<Button>();
+        if (preferences is not null && savePreferences is not null) commands.Add(CreatePin(preferences, savePreferences));
+        commands.Add(Command("設定…", () => { ShowCollectionSettings(preferences, savePreferences); return Task.CompletedTask; }));
+        if (commonSettings is not null) commands.Add(commonSettings(this));
+        if (tools is not null) commands.Add(tools());
+        Content = WindowCommandBar.Wrap(this, body, "collector-caption.png", commands.ToArray());
         Opened += async (_, _) => await Run(stop => Reload(stop));
         Closing += (_, e) => { if (RestoreBusy?.Invoke() == true) e.Cancel = true; else work?.Cancel(); };
         saved.SelectionChanged += (_, _) => { ClearPreview(); UpdateButtons(); };
@@ -106,23 +109,38 @@ internal sealed class CollectorWindow : Window
         return pin;
     }
 
-    private void ShowAppearanceSettings(AppState preferences, Action save)
+    private void ShowCollectionSettings(AppState? preferences, Action? save)
     {
-        if (_appearanceSettings is { } current) { current.Activate(); return; }
-        var dark = new CheckBox { Content = "ダークモード", IsChecked = preferences.CollectorDarkMode };
-        var dialog = new Window { Title = "差分収集 | 設定", Width = 420, Height = 165, Icon = Icon,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        dialog.Content = WindowCommandBar.Wrap(dialog, new StackPanel { Margin = new Thickness(16), Children = { dark } }, "collector-caption.png");
-        WindowCommandBar.ApplyPalette(dialog, preferences.CollectorDarkMode);
-        dark.IsCheckedChanged += (_, _) =>
+        if (_collectionSettings is { } current) { current.Activate(); return; }
+        var dialog = new Window { Title = "差分収集 | 設定", Width = 560, Height = 275, MinWidth = 425, MinHeight = 230,
+            Icon = Icon, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var nested = new CheckBox { Content = recursive.Content, IsChecked = recursive.IsChecked };
+        var patterns = new TextBox { Text = exclusions.Text, AcceptsReturn = true, MinHeight = 60 };
+        Avalonia.Automation.AutomationProperties.SetName(patterns, "除外パターン");
+        var hint = new TextBlock { Text = "新しく作るチェックポイントに適用されます。保存済みの設定は変わりません。",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        var apply = Command("適用", () =>
         {
-            preferences.CollectorDarkMode = dark.IsChecked == true;
-            WindowCommandBar.ApplyPalette(this, preferences.CollectorDarkMode);
-            WindowCommandBar.ApplyPalette(dialog, preferences.CollectorDarkMode);
-            save();
-        };
-        _appearanceSettings = dialog;
-        dialog.Closed += (_, _) => _appearanceSettings = null;
+            try { _ = FileExclusions.Parse(patterns.Text ?? ""); }
+            catch (ArgumentException ex) { hint.Text = ex.Message; return Task.CompletedTask; }
+            recursive.IsChecked = nested.IsChecked;
+            exclusions.Text = patterns.Text;
+            if (preferences is not null)
+            {
+                preferences.CollectorRecursive = recursive.IsChecked == true;
+                preferences.CollectorExclusions = exclusions.Text ?? "";
+                save?.Invoke();
+            }
+            dialog.Close();
+            return Task.CompletedTask;
+        });
+        dialog.Content = WindowCommandBar.Wrap(dialog, new ScrollViewer { Content = new StackPanel
+        {
+            Margin = new Thickness(12), Spacing = 6,
+            Children = { hint, nested, new TextBlock { Text = "除外パターン（1行に1つ）" }, patterns, apply }
+        } }, "collector-caption.png");
+        _collectionSettings = dialog;
+        dialog.Closed += (_, _) => _collectionSettings = null;
         dialog.Show(this);
     }
 

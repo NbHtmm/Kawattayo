@@ -233,7 +233,7 @@ internal sealed partial class TestWorkspaceWindow
 
     private Window Dialog(string title, int width, int height) => new()
     {
-        Title = title, Width = width, Height = height, MinWidth = 360, FontSize = FontSize,
-        RequestedThemeVariant = RequestedThemeVariant, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        Title = title, Width = width, Height = height, MinWidth = 360,
+        WindowStartupLocation = WindowStartupLocation.CenterOwner
     };
 }

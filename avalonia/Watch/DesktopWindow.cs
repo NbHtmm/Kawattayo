@@ -71,7 +71,7 @@ internal sealed partial class DesktopWindow : Window
             };
         }
         Content = BuildMainPage();
-        AddListStyle(this);
+        TableRowSurface.ApplyListStyle(this);
         ApplyAppearance();
         __monitor.RowsChanged += Refresh;
         __monitor.ProgressChanged += RefreshStatus;
@@ -119,12 +119,6 @@ internal sealed partial class DesktopWindow : Window
         foreach (var control in controls) { control.Margin = new Thickness(0, 0, 6, 3); panel.Children.Add(control); }
         return panel;
     }
-    private static void AddListStyle(Window window) =>
-        window.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
-        {
-            Setters = { new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(4, 1)) }
-        });
     private void ToggleDetails()
     {
         __detailsBox.IsVisible = !__detailsBox.IsVisible;

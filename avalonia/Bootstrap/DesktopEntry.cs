@@ -59,7 +59,11 @@ internal sealed class DesktopApp : Application
     private static MonitorSession CreateMonitor(string directory) =>
         new(StateStore.BesideExecutable(directory), new AvaloniaMonitorTimer(), new AvaloniaMonitorTimer());
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        Styles.Add(new FluentTheme());
+        DesktopAppearance.Install(this);
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {

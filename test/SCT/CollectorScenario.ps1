@@ -99,7 +99,11 @@ function Invoke-SctCollectorCreation([string]$Package,[string]$Work) {
             $view = Wait-SctCollector $p ([int]$restart)
             if (!$restart) {
                 Set-SctCollectorText $view 'チェックポイント名' $checkpointName
-                Set-SctCollectorText $view '除外パターン' '*.tmp'
+                Invoke-SctUiButton $view '設定…'
+                $options = Wait-SctUi 'collector options' { Get-SctOwnedWindow $p.Id '差分収集 | 設定' }
+                Set-SctCollectorText $options '除外パターン' '*.tmp'
+                Invoke-SctUiButton $options '適用'
+                [void](Wait-SctUi 'collector options closed' { !(Get-SctOwnedWindow $p.Id '差分収集 | 設定') })
                 Invoke-SctUiButton $view 'フォルダを追加…'
                 $picker = Wait-SctUi 'collector source picker' { Get-SctOwnedWindow $p.Id '比較するフォルダ' }
                 Submit-SctNativePicker $picker $p.Id $source

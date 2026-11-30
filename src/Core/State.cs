@@ -286,7 +286,8 @@ internal sealed class AppState
     public bool Pinned { get; set; }
     public int MonitorEntryLimit { get; set; } = AppDefaults.DefaultEntryLimit;
     public bool CollectorPinned { get; set; }
-    public bool CollectorDarkMode { get; set; }
+    public bool CollectorRecursive { get; set; } = true;
+    public string CollectorExclusions { get; set; } = "";
     public bool LowServerLoad { get; set; } = true;
     public bool WatchDirectoryTime { get; set; }
     public bool NotifyDeleted { get; set; }

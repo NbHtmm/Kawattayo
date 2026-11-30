@@ -15,7 +15,7 @@ internal sealed partial class TestWorkspaceWindow
     private readonly ListBox _files = new();
     private readonly ListBox _hits = new();
     private readonly TextBox _query = new() { PlaceholderText = "収集済みログを検索", MinWidth = 150 };
-    private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas"), FontSize = 12 };
+    private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas") };
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
     private readonly TextBlock _evidenceTitle = Label("エビデンス");
     private readonly TextBlock _evidenceNote = Label("");
@@ -54,8 +54,8 @@ internal sealed partial class TestWorkspaceWindow
             Top(Bar(_query, Button("検索", () => Search(_query.Text)), Button("検索結果を閉じる", () => { _hits.IsVisible = false; return Task.CompletedTask; }))),
             Top(_evidenceNote), Top(_hits), preview } }, 2);
         _evidenceBody.Children.Add(Top(second)); _evidenceBody.Children.Add(panes);
-        return new Border { BorderBrush = PanelBorder, BorderThickness = new Thickness(1), Margin = new Thickness(2),
-            Child = new DockPanel { Children = { Top(new Border { Background = HeaderBackground, Child = header }), _evidenceBody } } };
+        return new Border { [!Border.BorderBrushProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelBorder), BorderThickness = new Thickness(1), Margin = new Thickness(2),
+            Child = new DockPanel { Children = { Top(new Border { [!Border.BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelHeader), Child = header }), _evidenceBody } } };
     }
 
     private void SetEvidenceExpanded(bool expanded)
