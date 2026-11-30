@@ -165,6 +165,9 @@ internal sealed partial class CommunicationMapWindow
 
         var content = new Grid { RowDefinitions = new("Auto,*") };
         SetRow(content, scope, 0);
+        // 余白のあるウィンドウでも、図と背景は同じ左上原点を使う。
+        _canvas.HorizontalAlignment = HorizontalAlignment.Left;
+        _canvas.VerticalAlignment = VerticalAlignment.Top;
         SetRow(content, new Grid { Children = { backdrop, _canvas } }, 1);
         var view = new ScrollViewer
         {

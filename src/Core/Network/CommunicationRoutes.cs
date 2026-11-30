@@ -27,7 +27,7 @@ internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
 /// @brief 相手の位置に合わせてピンを並べ、直線を優先しつつ箱と交差を避ける。
 internal static class CommunicationRoutes
 {
-    private const int Column = 319, Row = 142, Margin = 24, BoxWidth = 158, BoxHeight = 84;
+    private const int Column = 257, Row = 106, Margin = 24, BoxWidth = 138, BoxHeight = 60;
     // 外部レーンと手元のPCの二つのレーンの間で、描画側にも同じ境界を使う。
     internal const int ExternalZoneStart = Margin + (Column * 2) - (Column - BoxWidth) / 2;
     private static readonly int[] TrackOffsets = [20, 37, 54, 71];
@@ -134,8 +134,11 @@ internal static class CommunicationRoutes
     private static void RouteEdge(MapEdge edge, Dictionary<string, MapBox> boxes, int slots,
         Dictionary<string, MapPoint[]> routes, Dictionary<string, Segment[]> occupied, bool preferStraight, MapPoint[]? keep = null)
     {
-        var a = boxes[edge.LeftNode].Pins[edge.LeftPin];
-        var b = boxes[edge.RightNode].Pins[edge.RightPin];
+        var leftBox = boxes[edge.LeftNode];
+        var rightBox = boxes[edge.RightNode];
+        var a = leftBox.Pins[edge.LeftPin];
+        var b = rightBox.Pins[edge.RightPin];
+        bool internalOnly = leftBox.X < ExternalZoneStart && rightBox.X < ExternalZoneStart;
         var best = keep;
         Segment[] bestSegments = keep is null ? [] : Segments(keep);
         int bestCost = keep is null ? int.MaxValue : RouteCost(bestSegments, occupied.Values);
@@ -143,6 +146,11 @@ internal static class CommunicationRoutes
         {
             // 同じ通信口に戻る候補が一点に縮んだ場合は、折り返す別候補を選ぶ。
             if (path.Length < 2)
+            {
+                continue;
+            }
+            // 両端がこの PC の通信は、迂回しても外部エリアに出さない。
+            if (internalOnly && path.Any(p => p.X >= ExternalZoneStart))
             {
                 continue;
             }

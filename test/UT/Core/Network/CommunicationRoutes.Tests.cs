@@ -111,6 +111,26 @@ public sealed class CommunicationRoutesTests
         Assert.Equal(new[] { a.Point, b.Point }, drawing.Routes["line"]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_InternalDetoursStayLeftOfExternalBoundary(bool preferStraight)
+    {
+        var graph = new MapGraph([new("upper", "Upper", null, [Pin("a", 100), Pin("out", 101)]),
+            new("lower", "Lower", null, [Pin("b", 200)]), new("blocking", "Blocking", null, []),
+            new("remote:192.0.2.10", "External", null, [Pin("in", 443)])],
+            [new("internal", "upper", "a", "lower", "b", MapServer.Unknown),
+             new("external", "upper", "out", "remote:192.0.2.10", "in", MapServer.Unknown)], 0);
+        var drawing = CommunicationRoutes.Route(graph, new Dictionary<string, (int, int)>
+        {
+            ["upper"] = (1, 0), ["blocking"] = (1, 1), ["lower"] = (1, 2), ["remote:192.0.2.10"] = (2, 1)
+        }, preferStraight);
+
+        Assert.All(drawing.Routes["internal"], p => Assert.True(p.X < CommunicationRoutes.ExternalZoneStart));
+        Assert.True(drawing.Routes["internal"].Length > 2);
+        Assert.Contains(drawing.Routes["external"], p => p.X >= CommunicationRoutes.ExternalZoneStart);
+    }
+
     [Fact]
     public void Route_VerticalConnectionDetoursAroundOccupiedMiddleSlot()
     {

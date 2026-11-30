@@ -135,11 +135,11 @@ internal sealed partial class CommunicationMapWindow
             var processId = Hint(pid);
             processId.FontSize = 12;
             processId.TextWrapping = TextWrapping.NoWrap;
-            content = new StackPanel { Spacing = 4, Children = { name, processId } };
+            content = new StackPanel { Spacing = 2, Children = { name, processId } };
         }
         var button = new Button
         {
-            Width = box.Width, Height = box.Height, Padding = new Thickness(14, 5),
+            Width = box.Width, Height = box.Height, Padding = new Thickness(10, 4),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(10),
             Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : LocalNodeSurface),
