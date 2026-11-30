@@ -6,93 +6,225 @@ internal sealed record MapBox(int X, int Y, int Width, int Height, IReadOnlyDict
 internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
     IReadOnlyDictionary<string, MapPoint[]> Routes, int Width, int Height);
 
-/// @brief 各ピンを箱の左右に割り当て、箱の間の通路で直交配線する。
+/// @brief 相手の位置に合わせてピンを並べ、交差と重なりの少ない直交経路を選ぶ。
 internal static class CommunicationRoutes
 {
     private const int Column = 296, Row = 140, Margin = 26, BoxWidth = 174, BoxHeight = 96;
+    private static readonly int[] TrackOffsets = [14, 27, 40];
 
     internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
     {
+        var boxes = BuildBoxes(graph, places);
+        int slots = places.Count == 0 ? 0 : places.Values.Max(p => p.Slot) + 1;
+        var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
+        var occupied = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
+        var edges = graph.Edges.OrderByDescending(e => Math.Abs(places[e.LeftNode].Lane - places[e.RightNode].Lane))
+            .ThenBy(e => e.Key, StringComparer.Ordinal).ToArray();
+        foreach (var edge in edges)
+        {
+            RouteEdge(edge, boxes, slots, routes, occupied);
+        }
+        // 後から足した線と交差した先行ルートにも、同じ配置のまま別経路を一度試す。
+        foreach (var edge in edges)
+        {
+            var current = occupied[edge.Key];
+            occupied.Remove(edge.Key);
+            if (ConflictCost(current, occupied.Values) > 0)
+            {
+                RouteEdge(edge, boxes, slots, routes, occupied, routes[edge.Key]);
+            }
+            else
+            {
+                occupied.Add(edge.Key, current);
+            }
+        }
+        return new(boxes, routes, Margin * 2 + Column * 2 + BoxWidth + 48,
+            Math.Max(275, Margin * 2 + Math.Max(0, slots - 1) * Row + BoxHeight + 25));
+    }
+
+    /// @brief 同じ側のピンを相手の行順にし、同じ行なら大きな迂回線を上に逃がす。
+    private static Dictionary<string, MapBox> BuildBoxes(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
+    {
+        var ends = graph.Edges.SelectMany(e => new[] { (Node: e.LeftNode, Pin: e.LeftPin, Peer: e.RightNode, PeerPin: e.RightPin),
+            (Node: e.RightNode, Pin: e.RightPin, Peer: e.LeftNode, PeerPin: e.LeftPin) }).ToLookup(e => (e.Node, e.Pin));
         var boxes = new Dictionary<string, MapBox>(StringComparer.Ordinal);
-        var ends = graph.Edges.SelectMany(e => new[] { (Node: e.LeftNode, Pin: e.LeftPin, Peer: e.RightNode),
-            (Node: e.RightNode, Pin: e.RightPin, Peer: e.LeftNode) }).ToLookup(e => (e.Node, e.Pin));
         foreach (var node in graph.Nodes)
         {
-            var place = places[node.Key];
-            int x = Margin + place.Lane * Column;
-            int y = Margin + place.Slot * Row;
-            var left = new List<string>();
-            var right = new List<string>();
-            foreach (var pin in node.Pins.OrderBy(p => p.Protocol).ThenBy(p => p.Endpoint.Port).ThenBy(p => p.Key, StringComparer.Ordinal))
+            var (lane, slot) = places[node.Key];
+            int x = Margin + lane * Column, y = Margin + slot * Row;
+            var ranked = node.Pins.Select(pin =>
             {
-                var peers = ends[(node.Key, pin.Key)].Select(e => places[e.Peer].Lane - place.Lane).ToArray();
-                // 接続先が多い側を優先する。同じ列の接続と未接続ピンは右側に集める。
-                bool onRight = peers.Count(d => d >= 0) >= peers.Count(d => d < 0);
-                (onRight ? right : left).Add(pin.Key);
-            }
+                var links = ends[(node.Key, pin.Key)].ToArray();
+                var peers = links.Select(e => places[e.Peer]).ToArray();
+                bool right = peers.Count(p => p.Lane >= lane) >= peers.Count(p => p.Lane < lane);
+                double rank = peers.Length == 0 ? slot + .75 :
+                    peers.Average(p => p.Slot - (p.Slot == slot ? .2 * Math.Abs(p.Lane - lane) : 0));
+                // 並行線では両端が同じ順に並ぶよう、一方の箱のピンを共通の基準にする。
+                string order = links.Length == 1 && string.CompareOrdinal(node.Key, links[0].Peer) > 0
+                    ? links[0].Peer + "/" + links[0].PeerPin : node.Key + "/" + pin.Key;
+                return (Pin: pin, Right: right, Rank: rank, Order: order);
+            }).OrderBy(p => p.Rank).ThenBy(p => p.Order, StringComparer.Ordinal)
+                .ThenBy(p => p.Pin.Endpoint.Port).ThenBy(p => p.Pin.Key, StringComparer.Ordinal).ToArray();
             var pins = new Dictionary<string, MapPinPlacement>(StringComparer.Ordinal);
-            PlacePins(pins, left, x, y, false);
-            PlacePins(pins, right, x + BoxWidth, y, true);
+            PlacePins(pins, ranked.Where(p => !p.Right).Select(p => p.Pin.Key).ToArray(), x, y, false);
+            PlacePins(pins, ranked.Where(p => p.Right).Select(p => p.Pin.Key).ToArray(), x + BoxWidth, y, true);
             boxes.Add(node.Key, new(x, y, BoxWidth, BoxHeight, pins));
         }
-        var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
-        int slotCount = places.Count == 0 ? 0 : places.Values.Max(p => p.Slot) + 1;
-        var used = new Dictionary<(MapPoint, MapPoint), int>();
-        foreach (var edge in graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal))
+        return boxes;
+    }
+
+    private static void PlacePins(Dictionary<string, MapPinPlacement> pins, string[] keys, int x, int y, bool right)
+    {
+        for (int i = 0; i < keys.Length; i++)
         {
-            var a = boxes[edge.LeftNode].Pins[edge.LeftPin];
-            var b = boxes[edge.RightNode].Pins[edge.RightPin];
-            var route = FindRoute(a, b, boxes.Values, slotCount, used);
-            routes.Add(edge.Key, route);
-            foreach (var segment in Segments(route))
+            pins.Add(keys[i], new(new(x, y + 12 + (BoxHeight - 24) * (i + 1) / (keys.Length + 1)), right));
+        }
+    }
+
+    /// @brief 交差の罰点を距離・折れの増加より重くする。再探索では現在の経路より悪くしない。
+    private static void RouteEdge(MapEdge edge, Dictionary<string, MapBox> boxes, int slots,
+        Dictionary<string, MapPoint[]> routes, Dictionary<string, Segment[]> occupied, MapPoint[]? keep = null)
+    {
+        var a = boxes[edge.LeftNode].Pins[edge.LeftPin];
+        var b = boxes[edge.RightNode].Pins[edge.RightPin];
+        var best = keep;
+        Segment[] bestSegments = keep is null ? [] : Segments(keep);
+        int bestCost = keep is null ? int.MaxValue : RouteCost(bestSegments, occupied.Values);
+        foreach (var path in Candidates(a, b, slots))
+        {
+            // 同じ通信口に戻る候補が一点に縮んだ場合は、折り返す別候補を選ぶ。
+            if (path.Length < 2)
             {
-                used[segment] = used.GetValueOrDefault(segment) + 1;
+                continue;
+            }
+            var segments = Segments(path);
+            if (segments.Any(s => boxes.Values.Any(s.Hits)))
+            {
+                continue;
+            }
+            int cost = RouteCost(segments, occupied.Values);
+            if (cost < bestCost)
+            {
+                best = path;
+                bestSegments = segments;
+                bestCost = cost;
             }
         }
-        return new(boxes, routes, Margin * 2 + Column * 2 + BoxWidth + 24,
-            Math.Max(275, Margin * 2 + Math.Max(0, slotCount - 1) * Row + BoxHeight + 25));
+        routes[edge.Key] = best ?? throw new InvalidOperationException("通行可能な配線経路がありません。");
+        occupied.Add(edge.Key, bestSegments);
     }
 
-    private static void PlacePins(Dictionary<string, MapPinPlacement> pins, List<string> keys, int x, int y, bool right)
-    {
-        for (int i = 0; i < keys.Count; i++)
-        {
-            pins.Add(keys[i], new(new(x, y + 12 + (BoxHeight - 24) * (i + 1) / (keys.Count + 1)), right));
-        }
-    }
-
-    private static MapPoint[] FindRoute(MapPinPlacement a, MapPinPlacement b, IEnumerable<MapBox> boxes,
-        int slots, Dictionary<(MapPoint, MapPoint), int> used)
+    /// @brief 縦のレーンに複数トラックを作り、水平通路を少しずらした経路も候補にする。
+    private static IEnumerable<MapPoint[]> Candidates(MapPinPlacement a, MapPinPlacement b, int slots)
     {
         var start = a.Point;
         var end = b.Point;
-        int ax = start.X + (a.Right ? 16 : -16);
-        int bx = end.X + (b.Right ? 16 : -16);
-        var rows = Enumerable.Range(0, slots + 1).Select(i => Margin - 13 + Row * i)
-            .Concat(new[] { start.Y, end.Y }).Distinct();
-        // 箱の間の水平通路と列の外側の縦通路だけを候補にして、箱内部には配線しない。
-        return rows.Select(y => new[] { start, new(ax, start.Y), new(ax, y), new(bx, y), new(bx, end.Y), end })
-            .Where(path => !HitsBox(path, boxes))
-            .OrderBy(path => Segments(path).Sum(s => Math.Abs(s.Item1.X - s.Item2.X) +
-                Math.Abs(s.Item1.Y - s.Item2.Y) + used.GetValueOrDefault(s) * 20))
-            .First();
-    }
-
-    private static IEnumerable<(MapPoint, MapPoint)> Segments(MapPoint[] points)
-    {
-        for (int i = 0; i + 1 < points.Length; i++)
+        var rows = Enumerable.Range(0, slots + 1)
+            .SelectMany(i => new[] { Margin - 16 + Row * i, Margin - 6 + Row * i })
+            .OrderBy(y => Math.Abs(start.Y - y) + Math.Abs(end.Y - y))
+            .ThenBy(y => Math.Abs((start.Y + end.Y) / 2 - y)).ThenBy(y => y)
+            .Take(8).Concat([start.Y, end.Y]).Distinct().ToArray();
+        foreach (int offA in TrackOffsets)
         {
-            var a = points[i];
-            var b = points[i + 1];
-            if (a != b)
+            int ax = Track(start.X, a.Right, offA);
+            foreach (int offB in TrackOffsets)
             {
-                yield return a.X < b.X || a.X == b.X && a.Y < b.Y ? (a, b) : (b, a);
+                int bx = Track(end.X, b.Right, offB);
+                foreach (int y in rows)
+                {
+                    yield return Simplify([start, new(ax, start.Y), new(ax, y), new(bx, y), new(bx, end.Y), end]);
+                }
             }
         }
     }
 
-    private static bool HitsBox(MapPoint[] route, IEnumerable<MapBox> boxes) =>
-        Segments(route).Any(s => boxes.Any(b => s.Item1.X == s.Item2.X
-            ? s.Item1.X > b.X && s.Item1.X < b.X + b.Width && s.Item1.Y < b.Y + b.Height && s.Item2.Y > b.Y
-            : s.Item1.Y > b.Y && s.Item1.Y < b.Y + b.Height && s.Item1.X < b.X + b.Width && s.Item2.X > b.X));
+    private static int Track(int x, bool right, int offset) => right ? x + offset : Math.Max(4, x - offset);
+
+    /// @brief 重複点や引き返しを取り除き、描画側が両端の実際の進行方向を読める形にする。
+    private static MapPoint[] Simplify(MapPoint[] points)
+    {
+        var result = new List<MapPoint>(points.Length);
+        foreach (var point in points)
+        {
+            if (result.Count >= 2 && ((result[^2].X == point.X && result[^1].X == point.X) ||
+                (result[^2].Y == point.Y && result[^1].Y == point.Y)))
+            {
+                result.RemoveAt(result.Count - 1);
+            }
+            if (result.Count == 0 || result[^1] != point)
+            {
+                result.Add(point);
+            }
+        }
+        return result.ToArray();
+    }
+
+    private static Segment[] Segments(MapPoint[] path)
+    {
+        var result = new Segment[path.Length - 1];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var a = path[i];
+            var b = path[i + 1];
+            bool ordered = a.X < b.X || (a.X == b.X && a.Y < b.Y);
+            result[i] = ordered ? new(a, b, i == 0, i == result.Length - 1)
+                : new(b, a, i == result.Length - 1, i == 0);
+        }
+        return result;
+    }
+
+    private static int RouteCost(Segment[] segments, IEnumerable<Segment[]> occupied) =>
+        segments.Sum(s => s.Length) + 12 * segments.Length + ConflictCost(segments, occupied);
+
+    private static int ConflictCost(Segment[] segments, IEnumerable<Segment[]> occupied)
+    {
+        int cost = 0;
+        foreach (var other in occupied)
+        {
+            foreach (var a in segments)
+            {
+                foreach (var b in other)
+                {
+                    cost += a.Conflict(b);
+                }
+            }
+        }
+        return cost;
+    }
+
+    private readonly record struct Segment(MapPoint A, MapPoint B, bool AtPortA, bool AtPortB)
+    {
+        private bool Vertical => A.X == B.X;
+        internal int Length => B.X - A.X + B.Y - A.Y;
+
+        internal bool Hits(MapBox box) => Vertical
+            ? A.X > box.X && A.X < box.X + box.Width && A.Y < box.Y + box.Height && B.Y > box.Y
+            : A.Y > box.Y && A.Y < box.Y + box.Height && A.X < box.X + box.Width && B.X > box.X;
+
+        /// @brief 完全一致だけでなく部分重複・直交・折れ点への接触を区別する。
+        internal int Conflict(Segment other)
+        {
+            if (Vertical != other.Vertical)
+            {
+                var v = Vertical ? this : other;
+                var h = Vertical ? other : this;
+                return v.A.X >= h.A.X && v.A.X <= h.B.X && h.A.Y >= v.A.Y && h.A.Y <= v.B.Y ? 950 : 0;
+            }
+            if (Vertical && A.X == other.A.X)
+            {
+                return Overlap(A.Y, B.Y, other.A.Y, other.B.Y) * 9;
+            }
+            if (!Vertical && A.Y == other.A.Y)
+            {
+                int overlap = Overlap(A.X, B.X, other.A.X, other.B.X);
+                // 同じピンから分岐する線の短い共通部分は交差として扱わない。
+                bool sameStem = (AtPortA && other.AtPortA && A == other.A) || (AtPortB && other.AtPortB && B == other.B);
+                return Math.Max(0, overlap - (sameStem ? TrackOffsets[0] : 0)) * 9;
+            }
+            return 0;
+        }
+
+        private static int Overlap(int from1, int to1, int from2, int to2) =>
+            Math.Max(0, Math.Min(to1, to2) - Math.Max(from1, from2));
+    }
 }
