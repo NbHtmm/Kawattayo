@@ -29,6 +29,7 @@ internal sealed partial class CommunicationMapWindow
     private const string RemoteScopeColor = "Map.RemoteScope";
     private const string ObserveActiveColor = "Map.ObserveActive";
     private const string ObserveWarningColor = "Map.ObserveWarning";
+    private const string LocalZone = "Map.LocalZone";
     private const string RemoteZone = "Map.RemoteZone";
     private const string RemoteSurface = "Map.RemoteSurface";
     private readonly TextBlock _mapCount = Label("プロセス未選択"); //!< 現在の図に表示している件数
@@ -85,7 +86,8 @@ internal sealed partial class CommunicationMapWindow
         [RemoteScopeColor] = Brush.Parse(dark ? "#D3B8FF" : "#654389"),
         [ObserveActiveColor] = Brush.Parse(dark ? "#70E0A4" : "#176A42"),
         [ObserveWarningColor] = Brush.Parse(dark ? "#FFC978" : "#8C4409"),
-        [RemoteZone] = Brush.Parse(dark ? "#1D1823" : "#F1EBF7"),
+        [LocalZone] = Brush.Parse(dark ? "#152331" : "#EAF3FD"),
+        [RemoteZone] = Brush.Parse(dark ? "#281D33" : "#F3E9FA"),
         [RemoteSurface] = Brush.Parse(dark ? "#39294B" : "#E5D8F2")
     };
 
@@ -140,12 +142,35 @@ internal sealed partial class CommunicationMapWindow
     /// @brief 図の背景を描画と分離し、スクロール範囲に関係なく閲覧領域を覆う。
     private Control GraphPane()
     {
+        // 見出し・境界・ノードを同じ座標でスクロールさせる。
+        var scope = new Grid { ColumnDefinitions = new("*,*") };
+        var local = MapScopeHeading("内部（このPC）", LocalScopeColor, LocalZone);
+        var remote = MapScopeHeading("外部（別ホスト）", RemoteScopeColor, RemoteZone);
+        remote.BorderThickness = new Thickness(1, 0, 0, 1);
+        Grid.SetColumn(remote, 1);
+        scope.Children.Add(local);
+        scope.Children.Add(remote);
+
+        var backdrop = new MapDotGrid(this) { IsHitTestVisible = false };
+        void UpdateScopes()
+        {
+            bool showRemote = _externalToggle.IsChecked == true;
+            remote.IsVisible = showRemote;
+            scope.ColumnDefinitions[0].Width = showRemote ? new GridLength(CommunicationRoutes.ExternalZoneStart) : GridLength.Star;
+            scope.ColumnDefinitions[1].Width = showRemote ? GridLength.Star : new GridLength(0);
+            backdrop.InvalidateVisual();
+        }
+        _externalToggle.IsCheckedChanged += (_, _) => UpdateScopes();
+        UpdateScopes();
+
+        var content = new Grid { RowDefinitions = new("Auto,*") };
+        SetRow(content, scope, 0);
+        SetRow(content, new Grid { Children = { backdrop, _canvas } }, 1);
         var view = new ScrollViewer
         {
-            Content = _canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
-        var viewport = new Grid { Children = { new MapDotGrid(this), view } };
         var legend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal };
         AddLegend(legend, "● TCP", TcpColor);
         AddLegend(legend, "◆ UDP", UdpColor);
@@ -158,10 +183,21 @@ internal sealed partial class CommunicationMapWindow
             Children = { SectionTitle("接続トポロジー"), _mapCount } };
         _mapCount.Classes.Add("map-muted");
         SetRow(panel, heading, 0);
-        SetRow(panel, viewport, 1);
+        SetRow(panel, view, 1);
         SetRow(panel, _traceStrip, 2);
         SetRow(panel, legend, 3);
         return Card(panel);
+    }
+
+    private static Border MapScopeHeading(string title, string accent, string background)
+    {
+        var label = SectionTitle(title);
+        label.Bind(TextBlock.ForegroundProperty, DesktopAppearance.Resource(accent));
+        var heading = new Border { Child = label, Padding = new Thickness(12, 6),
+            BorderThickness = new Thickness(0, 0, 0, 1), IsHitTestVisible = false };
+        heading.Bind(Border.BackgroundProperty, DesktopAppearance.Resource(background));
+        heading.Bind(Border.BorderBrushProperty, DesktopAppearance.Resource(accent));
+        return heading;
     }
 
     /// @brief 色と記号を併記し、色だけに意味を持たせない。
@@ -205,7 +241,13 @@ internal sealed partial class CommunicationMapWindow
         public override void Render(DrawingContext context)
         {
             var area = new Rect(Bounds.Size);
-            context.FillRectangle(_owner.MapBrush(CanvasSurface), area);
+            context.FillRectangle(_owner.MapBrush(LocalZone), area);
+            int boundary = CommunicationRoutes.ExternalZoneStart;
+            if (_owner._externalToggle.IsChecked == true && area.Width > boundary)
+            {
+                context.FillRectangle(_owner.MapBrush(RemoteZone), new Rect(boundary, 0, area.Width - boundary, area.Height));
+                context.DrawLine(new Pen(_owner.MapBrush(RemoteScopeColor)), new Point(boundary + .5, 0), new Point(boundary + .5, area.Height));
+            }
             var dot = _owner.MapBrush(GridDot);
             for (double y = 12; y < area.Height; y += 18)
             {

@@ -23,7 +23,6 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
-        DrawScopeBands(graph, drawing);
         bool edgeSelected = graph.Edges.Any(e => e.Key == _selected);
         foreach (var edge in graph.Edges.OrderBy(e => e.Key == _selected))
         {
@@ -37,21 +36,6 @@ internal sealed partial class CommunicationMapWindow
         }
         UpdateTraceOverlay();
         AdvancePulses();
-    }
-
-    /// @brief PC外のレーンを薄い帯で区切る。ルーターや経路の存在は表さない。
-    private void DrawScopeBands(MapGraph graph, MapDrawing drawing)
-    {
-        // 外部ノードが表示中のときだけ、帯と見出しを敷く。
-        if (!graph.Nodes.Any(IsExternal))
-        {
-            return;
-        }
-        int boundary = CommunicationRoutes.ExternalZoneStart;
-        var zone = new Border { Width = drawing.Width - boundary, Height = drawing.Height,
-            Background = MapBrush(RemoteZone), BorderBrush = MapBrush(RemoteScopeColor),
-            BorderThickness = new Thickness(1, 0, 0, 0), IsHitTestVisible = false };
-        AddAt(new Point(boundary, 0), zone);
     }
 
     private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
