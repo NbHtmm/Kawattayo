@@ -14,13 +14,14 @@ internal sealed partial class TestWorkspaceWindow : Window
     private readonly TestWorkspaceStore _store;
     private readonly Action _openCheckpointCreator;
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly TextBlock _headline = Label("CSVを読み込んでください");
+    private readonly TextBlock _headline = Label("試験項目をインポートしてください");
     private readonly TextBlock _status = Label("");
     private readonly TextBlock _resultTitle = Label("試験結果");
     private readonly TextBox _procedure = Document();
     private readonly TextBox _criteria = Document();
     private readonly TextBox _result = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 100, PlaceholderText = "実測値・観測結果・判定の根拠" };
     private readonly TextBlock _saved = Label("");
+    private Button _retrySave = null!;
     private readonly TextBox _filter = new() { PlaceholderText = "試験番号・項目名" };
     private readonly CheckBox _unfinished = new() { Content = "未判定のみ" };
     private readonly TreeView _cases = new();
@@ -34,7 +35,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     private TrialPreferences _preferences = new();
     private TrialProject? _project;
     private TrialCase? _case;
-    private string _key = "";
+    private string? _resultRevision;
     private bool _refreshing, _dirty, _busy;
     internal Func<bool>? RestoreBusy { get; set; }
     internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
@@ -65,11 +66,18 @@ internal sealed partial class TestWorkspaceWindow : Window
             run.Result = _result.Text ?? ""; _dirty = true; _saved.Text = "保存待ち";
             _saveTimer.Stop(); _saveTimer.Start();
         };
+        _verdict.SelectionChanged += (_, _) =>
+        {
+            if (_refreshing || Active is not { } run || _verdict.SelectedItem is not string verdict || run.Verdict == verdict) return;
+            run.Verdict = verdict; _dirty = true; Save();
+        };
         _history.SelectionChanged += (_, _) => RefreshHistoryDetails();
         _oldDefects.SelectionChanged += (_, _) => ShowOldDefect();
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_result, "TrialResultText");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_verdict, "TrialVerdict");
         ConfigureEvidence();
         Opened += (_, _) => LoadLast();
-        Closing += (_, args) => { if (!Save()) args.Cancel = true; };
+        Closing += (_, args) => { if (_busy || !Save()) args.Cancel = true; };
         Closed += (_, _) => { _lifetime.Cancel(); _saveTimer.Stop(); };
         Refresh();
     }
@@ -80,7 +88,7 @@ internal sealed partial class TestWorkspaceWindow : Window
 
     private Control BuildContent()
     {
-        var toolbar = new WrapPanel { Children = { Button("CSVを開く", Import), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("収集元・Git設定…", ConfigureTrialSources), Button("プレビュー設定…", EditPreviewTypes), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
+        var toolbar = new WrapPanel { Children = { CreateImportMenu(), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("収集元・Git設定…", ConfigureTrialSources), Button("プレビュー設定…", EditPreviewTypes), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
         var grid = new Grid { ColumnSpacing = 1, ColumnDefinitions = new("1.18*,5,3.05*,5,1.32*") };
         grid.ColumnDefinitions[0].MinWidth = 170;
         grid.ColumnDefinitions[2].MinWidth = 280;
@@ -89,12 +97,12 @@ internal sealed partial class TestWorkspaceWindow : Window
         legend.FontSize = 11; legend.Margin = new Thickness(5, 3);
         DockPanel.SetDock(legend, Dock.Bottom);
         _cases.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
-        Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), legend, _cases } }), 0);
+        Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), Top(Bar(Button("挿入…", InsertCase), Button("削除…", DeleteCase))), legend, _cases } }), 0);
         Place(grid, Split(false), 1);
         var reading = new Grid { ColumnDefinitions = new("*,5,*") };
-        Place(reading, Section("試験手順（原文）", _procedure), 0);
+        Place(reading, Section("試験手順", new DockPanel { Children = { Top(Button("手順・規格を編集…", EditCase)), _procedure } }), 0);
         Place(reading, Split(false), 1);
-        Place(reading, Section("試験規格（原文）", _criteria), 2);
+        Place(reading, Section("試験規格", _criteria), 2);
         var center = new Grid { RowDefinitions = new("1.17*,5,1*") };
         var evidenceSplitter = Split(true);
         Place(center, reading, 0, 0); Place(center, evidenceSplitter, 0, 1);
@@ -108,8 +116,14 @@ internal sealed partial class TestWorkspaceWindow : Window
         }), 0, 2);
         Place(grid, center, 2);
         Place(grid, Split(false), 3);
+        _retrySave = Button("保存を再試行", () =>
+        {
+            if (Save()) { _retrySave.IsVisible = false; _status.Text = "結果CSVを保存しました。"; }
+            return Task.CompletedTask;
+        });
+        _retrySave.IsVisible = false;
         var right = new StackPanel { Spacing = 7, Children = {
-            Section(_resultTitle, new StackPanel { Spacing = 4, Children = { Bar(Label("判定"), _verdict, _saved), _result } }),
+            Section(_resultTitle, new StackPanel { Spacing = 4, Children = { Bar(Label("判定"), _verdict, _saved, _retrySave), _result } }),
             Section("今回の不具合", new StackPanel { Children = { Button("追加…", AddDefect), _defects } }),
             Section("実施履歴", new StackPanel { Children = { _history, Button("選択した回のエビデンスを閲覧", ViewHistoricalEvidence) } }),
             Section(_oldTitle, new StackPanel { Children = { _oldDefects, _oldDetails } }) } };
@@ -151,40 +165,6 @@ internal sealed partial class TestWorkspaceWindow : Window
     private static void Place(Grid grid, Control control, int column, int row = 0)
     {
         Grid.SetColumn(control, column); Grid.SetRow(control, row); grid.Children.Add(control);
-    }
-
-    private void LoadLast()
-    {
-        try
-        {
-            _preferences = _store.Preferences();
-            _key = _preferences.LastProject;
-            if (_key.Length > 0) _project = _store.Load(_key);
-            BuildTree();
-            Refresh();
-        }
-        catch (Exception e) { _status.Text = e.Message; }
-    }
-
-    private async Task Import()
-    {
-        if (_busy || !Save()) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new() { Title = "試験仕様CSVを開く", AllowMultiple = false,
-            FileTypeFilter = [new("CSV") { Patterns = ["*.csv"] }] });
-        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
-        await Work(async stop =>
-        {
-            var bytes = await TrialEvidence.ReadBounded(path, TrialEvidence.MaxTextBytes, stop);
-            var cases = await Task.Run(() => TrialCsv.Parse(bytes), stop);
-            string key = TestWorkspaceStore.ProjectKey(path, bytes);
-            var next = _store.Load(key) ?? new TrialProject { CsvPath = path, Cases = cases };
-            _store.Save(key, next);
-            _preferences.LastProject = key;
-            _store.Save(_preferences);
-            _key = key; _project = next; _case = null;
-            BuildTree(); Refresh();
-            _status.Text = $"{cases.Length} 件を読み込みました。";
-        });
     }
 
     private void BuildTree()
@@ -263,7 +243,7 @@ internal sealed partial class TestWorkspaceWindow : Window
             _gitButton.IsEnabled = Active is not null;
             _resultTitle.Text = run is null ? "試験結果" : $"試験結果（第{run.Number}回）";
             _result.IsReadOnly = Active is null; _result.Text = run?.Result ?? "";
-            _saved.Text = Active is null ? "" : "下書き保存済み";
+            _saved.Text = _dirty ? "未保存" : Active is null ? "" : "CSV保存済み";
             _verdict.IsEnabled = Active is not null; _verdict.SelectedItem = run?.Verdict ?? "未確定";
             _defects.ItemsSource = run?.Defects.Select((d, i) => $"{i + 1}. {d.Text}").ToArray() ?? [];
             _history.ItemsSource = Runs.AsEnumerable().Reverse().Select(x => new ListBoxItem { Content = $"第{x.Number}回  {RunState(x)}  {x.Started.ToLocalTime():MM/dd HH:mm}  {ShortSha(x.Sha)}", Tag = x }).ToArray();
@@ -299,9 +279,19 @@ internal sealed partial class TestWorkspaceWindow : Window
         if (!_dirty || _project is null) return true;
         try
         {
-            _store.Save(_key, _project); _dirty = false; _saved.Text = "下書き保存済み"; return true;
+            _resultRevision = TrialResultFiles.Save(_project, _resultRevision);
+            _dirty = false;
+            _retrySave.IsVisible = false;
+            _saved.Text = "CSV保存済み";
+            return true;
         }
-        catch (Exception e) { _saved.Text = "未保存"; _status.Text = $"保存できません：{e.Message}"; return false; }
+        catch (Exception e)
+        {
+            _retrySave.IsVisible = true;
+            _saved.Text = "未保存";
+            _status.Text = $"結果CSVを保存できません。Excelなどで開いていれば閉じて再試行してください：{e.Message}";
+            return false;
+        }
     }
 
     private async Task Work(Func<CancellationToken, Task> task)

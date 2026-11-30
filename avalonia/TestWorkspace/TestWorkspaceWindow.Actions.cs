@@ -176,6 +176,7 @@ internal sealed partial class TestWorkspaceWindow
     {
         if (_busy || Active is not { } run) return;
         var value = new TextBox { Text = run.Sha, PlaceholderText = "試験したビルドのフルコミットSHA" };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(value, "TrialShaText");
         var hint = Label("別のビルドを試験している場合は、そのビルド自身のSHAを入力してください。");
         var dialog = Dialog("試験したGitコミット", 610, 250);
         var choose = Button("ローカルリポジトリのHEADを読み込む…", async () =>

@@ -28,6 +28,7 @@ internal sealed class TrialRun
 internal sealed class TrialProject
 {
     public string CsvPath { get; set; } = "";
+    public string ResultPath { get; set; } = "";
     public TrialCase[] Cases { get; set; } = [];
     public Dictionary<string, List<TrialRun>> Runs { get; set; } = [];
 }
@@ -38,11 +39,13 @@ internal sealed class TrialPreferences
     public string EvidenceExclusions { get; set; } = "";
     public string GitDirectory { get; set; } = "";
     public string LastProject { get; set; } = "";
+    public string LastResultPath { get; set; } = "";
     public string TextExtensions { get; set; } = ".log .txt .csv .json .xml .ini";
     public string ImageExtensions { get; set; } = ".png .jpg .jpeg .bmp .gif .webp";
 }
 
 [JsonSerializable(typeof(TrialProject))]
+[JsonSerializable(typeof(List<TrialRun>))]
 [JsonSerializable(typeof(TrialPreferences))]
 internal sealed partial class TrialJson : JsonSerializerContext;
 

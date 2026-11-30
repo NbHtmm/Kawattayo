@@ -5,19 +5,13 @@ namespace ShareFileWatch;
 
 internal static class TrialCsv
 {
-    private static readonly string[] Headers = ["試験番号", "試験大", "試験中", "試験小", "詳細項目", "試験手順", "試験規格"];
+    internal static readonly string[] Headers = ["試験番号", "試験大", "試験中", "試験小", "詳細項目", "試験手順", "試験規格"];
 
     internal static TrialCase[] Parse(byte[] bytes)
     {
         var rows = ReadRows(Decode(bytes)).ToArray();
         if (rows.Length < 2) throw new IOException("CSVに試験項目がありません。");
-        var header = rows[0];
-        foreach (string name in Headers)
-        {
-            int count = header.Count(value => value.Trim() == name);
-            if (count != 1) throw new IOException($"CSV 1行目：列「{name}」が{(count == 0 ? "ありません" : "重複しています")}。");
-        }
-        var columns = Headers.Select(name => Array.FindIndex(header, value => value.Trim() == name)).ToArray();
+        var columns = ReadColumns(rows[0], Headers);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<TrialCase>();
         for (int index = 1; index < rows.Length; index++)
@@ -26,15 +20,43 @@ internal static class TrialCsv
             if (row.All(string.IsNullOrWhiteSpace)) continue;
             if (row.Length <= columns.Max())
                 throw new IOException($"CSV レコード {index + 1}：{row.Length + 1}列目以降が不足しています。");
-            var v = columns.Select(i => row[i]).ToArray();
-            var id = v[0].Trim();
-            if (!Regex.IsMatch(id, @"^[^-]+-[^-]+-[^-]+-[^-]+$", RegexOptions.CultureInvariant) ||
-                id.Any(char.IsControl) || !ids.Add(id))
-                throw new IOException($"CSV レコード {index + 1}、{columns[0] + 1}列目：試験番号の形式または重複を確認してください：{id}");
-            result.Add(new(id, v[1], v[2], v[3], v[4], v[5], v[6]));
+            result.Add(CreateCase(columns.Select(i => row[i]).ToArray(), ids, index + 1));
         }
         return result.Count > 0 ? result.ToArray() : throw new IOException("CSVに試験項目がありません。");
     }
+
+    internal static int[] ReadColumns(string[] header, string[] required)
+    {
+        foreach (string name in required)
+        {
+            int count = header.Count(value => value.Trim() == name);
+            if (count != 1) throw new IOException($"CSV 1行目：列「{name}」が{(count == 0 ? "ありません" : "重複しています")}。");
+        }
+        return required.Select(name => Array.FindIndex(header, value => value.Trim() == name)).ToArray();
+    }
+
+    internal static TrialCase CreateCase(string[] values, HashSet<string> ids, int record)
+    {
+        var id = values[0].Trim();
+        if (!ValidId(id) || !ids.Add(id))
+            throw new IOException($"CSV レコード {record}：試験番号の形式または重複を確認してください：{id}");
+        return new(id, values[1], values[2], values[3], values[4], values[5], values[6]);
+    }
+
+    internal static bool ValidId(string id) =>
+        Regex.IsMatch(id, @"^[^-]+-[^-]+-[^-]+-[^-]+$", RegexOptions.CultureInvariant) &&
+        !id.Any(char.IsControl) && id.Split('-').All(x => !string.IsNullOrWhiteSpace(x));
+
+    internal static byte[] EncodeRows(IEnumerable<string[]> rows)
+    {
+        var content = new StringBuilder();
+        foreach (var row in rows)
+            content.AppendJoin(',', row.Select(Escape)).Append("\r\n");
+        return [..Encoding.UTF8.GetPreamble(), ..Encoding.UTF8.GetBytes(content.ToString())];
+    }
+
+    private static string Escape(string field) => field.Contains(',') || field.Contains('"') || field.Contains('\r') || field.Contains('\n')
+        ? "\"" + field.Replace("\"", "\"\"") + "\"" : field;
 
     internal static string Decode(byte[] bytes)
     {
@@ -50,7 +72,7 @@ internal static class TrialCsv
     }
 
     // 引用中の改行・空行は、Excelのセル内の表示と対応するようそのまま残す。
-    private static IEnumerable<string[]> ReadRows(string text)
+    internal static IEnumerable<string[]> ReadRows(string text)
     {
         var row = new List<string>();
         var cell = new StringBuilder();
