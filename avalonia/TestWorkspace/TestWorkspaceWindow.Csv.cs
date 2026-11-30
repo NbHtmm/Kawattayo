@@ -20,7 +20,7 @@ internal sealed partial class TestWorkspaceWindow
         void Add(string title, Func<Task> action)
         {
             var item = new MenuItem { Header = title };
-            item.Click += async (_, _) => await action();
+            item.Click += async (_, _) => await RunUiAction(action);
             menu.Items.Add(item);
         }
     }
@@ -71,7 +71,8 @@ internal sealed partial class TestWorkspaceWindow
             else if (compare)
             {
                 if (_project is not { } current) throw new IOException("先に比較元の試験票を開いてください。");
-                var next = await ReviewImport(current, TrialCsv.Parse(bytes, allowEmpty: true));
+                var source = await ReadSpecification(bytes, allowEmpty: true, stop);
+                var next = await ReviewImport(current, source);
                 if (next is not null) await ShowProjectAsync(next, "CSVの差分を適用しました。", true);
             }
             else if (TrialResultCsv.IsProjection(bytes) || TrialResultCsv.IsResult(bytes))
@@ -83,10 +84,26 @@ internal sealed partial class TestWorkspaceWindow
         });
     }
 
+    private async Task<TrialCase[]> ReadSpecification(byte[] bytes, bool allowEmpty, CancellationToken stop)
+    {
+        var settings = _preferences.CsvImport;
+        try
+        {
+            var result = await Task.Run(() => TrialCsv.Parse(bytes, allowEmpty, settings), stop);
+            AppLog.Info("trial.csv.specification.parsed");
+            return result;
+        }
+        catch (Exception error) when (error is IOException or ArgumentException)
+        {
+            AppLog.Warning("trial.csv.specification.invalid", error);
+            throw;
+        }
+    }
+
     private async Task OpenSpecification(string path, byte[] bytes)
     {
         var result = TrialResultFiles.ResultPath(path);
-        var source = TrialCsv.Parse(bytes);
+        var source = await ReadSpecification(bytes, allowEmpty: false, _lifetime.Token);
         if (File.Exists(TrialSheetFiles.Database(result)) || File.Exists(result))
         {
             var project = await Task.Run(() => _projects.Open(result));

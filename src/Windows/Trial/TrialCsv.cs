@@ -7,26 +7,72 @@ internal static class TrialCsv
 {
     internal static readonly string[] Headers = ["試験番号", "試験大", "試験中", "試験小", "詳細項目", "試験手順", "試験規格"];
 
-    internal static TrialCase[] Parse(byte[] bytes, bool allowEmpty = false)
+    internal static TrialCase[] Parse(byte[] bytes, bool allowEmpty = false, TrialCsvImportOptions? options = null)
     {
+        options ??= new();
+        options.Validate();
         var rows = ReadRows(Decode(bytes)).ToArray();
-        if (rows.Length == 0 || !allowEmpty && rows.Length < 2) throw new IOException("CSVに試験項目がありません。");
-        var columns = ReadColumns(rows[0], Headers);
-        int sourceIdColumn = Array.FindIndex(rows[0], v => v.Trim() == "項目ID");
+        if (rows.Length == 0)
+            throw new IOException("CSVに試験項目がありません。");
+
+        var mapping = ResolveMapping(rows, options);
+        // ファイルから大きく外れる開始位置を、差分取り込みでの全件削除候補にしない。
+        if (options.DataStart - 1 > rows.Length)
+            throw new IOException($"CSV レコード {options.DataStart}：データ開始位置がファイルの範囲外です。");
+
+        int requiredIndex = mapping.Take(Headers.Length).Max();
+        int sourceIdColumn = mapping[^1];
+        if (options.SourceIdColumn is not null)
+            requiredIndex = Math.Max(requiredIndex, sourceIdColumn);
+
         var sourceIds = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<TrialCase>();
-        for (int index = 1; index < rows.Length; index++)
+        for (int index = options.DataStart - 1; index < rows.Length; index++)
         {
             var row = rows[index];
             if (row.All(string.IsNullOrWhiteSpace)) continue;
-            if (row.Length <= columns.Max())
+            if (row.Length <= requiredIndex)
                 throw new IOException($"CSV レコード {index + 1}：{row.Length + 1}列目以降が不足しています。");
             string sourceId = sourceIdColumn >= 0 && sourceIdColumn < row.Length ? row[sourceIdColumn].Trim() : "";
-            if (sourceId.Length != 0 && !sourceIds.Add(sourceId)) throw new IOException("CSVの項目IDが重複しています：" + sourceId);
-            result.Add(CreateCase(columns.Select(i => row[i]).ToArray(), ids, index + 1) with { SourceId = sourceId });
+            if (sourceId.Length != 0 && !sourceIds.Add(sourceId))
+                throw new IOException($"CSV レコード {index + 1}：項目IDが重複しています：{sourceId}");
+            result.Add(CreateCase(mapping.Take(Headers.Length).Select(i => row[i]).ToArray(), ids, index + 1) with { SourceId = sourceId });
         }
         return allowEmpty || result.Count > 0 ? result.ToArray() : throw new IOException("CSVに試験項目がありません。");
+    }
+
+    /// <summary>明示番号を優先し、未指定の項目だけ見出しで解決する。</summary>
+    private static int[] ResolveMapping(string[][] rows, TrialCsvImportOptions options)
+    {
+        int?[] columns = options.Columns;
+        if (options.HeaderRecord is not { } headerRecord)
+            return columns.Select(number => number.GetValueOrDefault() - 1).ToArray();
+        if (headerRecord > rows.Length)
+            throw new IOException($"CSV レコード {headerRecord}：指定した見出しがありません。");
+
+        var names = Headers.Append("項目ID").ToArray();
+        var header = rows[headerRecord - 1];
+        var result = columns.Select((number, index) =>
+            number is { } specified ? specified - 1 : FindHeader(header, names[index], headerRecord, index == Headers.Length)).ToArray();
+        if (result.Where(index => index >= 0).Distinct().Count() != result.Count(index => index >= 0))
+            throw new IOException($"CSV レコード {headerRecord}：見出しと列番号の設定が同じ列を指しています。");
+        return result;
+    }
+
+    private static int FindHeader(string[] header, string name, int record, bool optional)
+    {
+        int found = -1;
+        for (int column = 0; column < header.Length; column++)
+        {
+            if (header[column].Trim() != name) continue;
+            if (found >= 0)
+                throw new IOException($"CSV レコード {record}：列「{name}」が重複しています。");
+            found = column;
+        }
+        if (found < 0 && !optional)
+            throw new IOException($"CSV レコード {record}：列「{name}」がありません。");
+        return found;
     }
 
     internal static int[] ReadColumns(string[] header, string[] required)

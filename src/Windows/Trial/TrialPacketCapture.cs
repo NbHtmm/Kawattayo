@@ -61,6 +61,7 @@ internal sealed class TrialPacketCapture
             {
                 throw new IOException("開始したログまたは全体取得の状態を確認できません。");
             }
+            AppLog.Info("trial.packet_capture.started");
             return new(commands, directory, options, filterName);
         }
         catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or Win32Exception)
@@ -76,7 +77,8 @@ internal sealed class TrialPacketCapture
             }
             catch (Exception cleanup)
             {
-                throw new IOException($"パケット取得の状態を確認できません。Pktmonを確認してください：{cleanup.Message}", e);
+                AppLog.Error("trial.packet_capture.start_cleanup_failed", cleanup);
+                throw new IOException($"パケット取得の状態を確認できません。Pktmonを確認してください：{cleanup.Message} 一時保存先：{directory}", e);
             }
             throw;
         }
@@ -187,12 +189,21 @@ internal sealed class TrialPacketCapture
             while (await Task.WhenAny(_finish.Task, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) != _finish.Task)
             {
                 // 循環上書きはしない。区間または容量の目安に達したらここまでの記録を残す。
-                reason = _options.StopReason(stopwatch.Elapsed, Logs().Sum(path => new FileInfo(path).Length), disk.AvailableFreeSpace);
+                long free = disk.AvailableFreeSpace;
+                long used = _options.SizeBytes is not null && free >= PacketCaptureOptions.FreeSpaceReserve
+                    ? Logs().Sum(path => new FileInfo(path).Length) : 0;
+                reason = _options.StopReason(stopwatch.Elapsed, used, free);
                 if (reason is not null)
                 {
                     break;
                 }
             }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            // 容量照会が失敗したら継続せず停止し、停止済みの原本と理由を回収する。
+            AppLog.Warning("trial.packet_capture.storage_check_failed", e);
+            reason = "容量を確認できないため停止しました：" + e.Message;
         }
         finally
         {
@@ -203,10 +214,12 @@ internal sealed class TrialPacketCapture
                 catch (Exception e) when (e is IOException or TimeoutException or Win32Exception)
                 {
                     // 後片付けだけ失敗しても、取得済みの原本は保存できるようにする。
+                    AppLog.Warning("trial.packet_capture.filter_cleanup_failed", e);
                     stopOutput += Environment.NewLine + "フィルターを自動解除できません：" + e.Message;
                 }
             }
         }
+        AppLog.Info(reason is null ? "trial.packet_capture.stopped" : "trial.packet_capture.auto_stopped");
         return (reason, stopOutput);
     }
 
@@ -253,6 +266,7 @@ internal sealed class TrialPacketCapture
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // 別の分割ファイルは続け、移動できなかった原本の場所を表示する。
+                AppLog.Warning("trial.packet_capture.archive_failed", e);
                 artifacts.Add(new(name, "", "収集失敗", $"{e.Message} 一時ファイル：{log}"));
                 continue;
             }
@@ -264,8 +278,9 @@ internal sealed class TrialPacketCapture
                 artifacts.Add(new(Path.GetFileName(pcap), Path.GetFileName(pcap), "収集済み", null,
                     Sha256: TrialEvidence.Digest(pcap)));
             }
-            catch (Exception e) when (e is IOException or Win32Exception or TimeoutException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or TimeoutException)
             {
+                AppLog.Warning("trial.packet_capture.convert_failed", e);
                 artifacts.Add(new(Path.GetFileName(pcap), "", "収集失敗", e.Message));
             }
         }
@@ -288,6 +303,7 @@ internal sealed class TrialPacketCapture
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            AppLog.Warning("trial.packet_capture.summary_failed", e);
             artifacts.Add(new(name, "", "収集失敗", e.Message));
         }
     }

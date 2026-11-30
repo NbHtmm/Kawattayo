@@ -229,9 +229,9 @@ internal sealed partial class TestWorkspaceWindow
             await Search(query);
         };
         var defectFromCriteria = new MenuItem { Header = "選択箇所から不具合を追加…" };
-        defectFromCriteria.Click += async (_, _) => await AddDefect();
+        defectFromCriteria.Click += async (_, _) => await RunUiAction(AddDefect);
         var defectFromProcedure = new MenuItem { Header = "選択箇所から不具合を追加…" };
-        defectFromProcedure.Click += async (_, _) => await AddDefect();
+        defectFromProcedure.Click += async (_, _) => await RunUiAction(AddDefect);
         _criteria.ContextMenu = new ContextMenu { Items = { find, defectFromCriteria } };
         _procedure.ContextMenu = new ContextMenu { Items = { defectFromProcedure } };
         _baseline.SelectionChanged += (_, _) =>
@@ -409,6 +409,18 @@ internal sealed partial class TestWorkspaceWindow
             try
             {
                 var capture = await Task.Run(() => TrialEvidence.Collect(_checkpoints, baselines, id, CapturePath(id), linked.Token));
+                if (capture.Outcome is "収集失敗" or "一部成功")
+                {
+                    AppLog.Warning("trial.evidence.collection_incomplete");
+                }
+                else if (capture.Outcome == "中止")
+                {
+                    AppLog.Info("trial.evidence.collection_cancelled");
+                }
+                else
+                {
+                    AppLog.Info("trial.evidence.collected");
+                }
                 run.Captures.Add(capture); _dirty = true;
                 saved = await SaveAsync();
                 ShowCapture(run);

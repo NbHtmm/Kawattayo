@@ -33,8 +33,9 @@ internal sealed partial class TestWorkspaceWindow
         var packets = new CheckBox { Content = "試験中はこのPC全体のパケットを全長で保存（管理者権限が必要）",
             IsChecked = _preferences.CaptureAllPackets };
         var limits = _preferences.PacketCapture ?? new();
-        var minutes = PacketField("取得時間（分）", limits.Minutes.ToString(), "PacketMinutes");
-        var size = PacketField("保存容量（MiB）", limits.SizeMiB.ToString(), "PacketSizeMiB");
+        var minutes = PacketField("取得時間（分）", limits.Minutes?.ToString() ?? "", "PacketMinutes");
+        var size = PacketField("保存容量（MiB）", limits.SizeMiB?.ToString() ?? "", "PacketSizeMiB");
+        minutes.PlaceholderText = size.PlaceholderText = "空欄：上限なし";
         var address = PacketField("IPv4 / IPv6 / CIDR（任意）", limits.Address, "PacketAddress");
         var port = PacketField("ポート（任意）", limits.Port?.ToString() ?? "", "PacketPort");
         var protocol = new ComboBox { ItemsSource = new[] { "指定なし", "TCP", "UDP", "ICMP", "ICMPv6" },
@@ -70,7 +71,7 @@ internal sealed partial class TestWorkspaceWindow
             auto, packets,
             Bar(FieldColumn("取得時間（分）", minutes), FieldColumn("保存容量（MiB）", size)),
             Bar(FieldColumn("IPv4 / IPv6 / CIDR（任意）", address), FieldColumn("ポート（任意）", port), FieldColumn("プロトコル", protocol)),
-            Label("フィルターなしはPC全体。入力した条件はすべて一致が必要です。指定しても登録外アプリの通信が含まれる場合があります。古い記録は上書きしません。"),
+            Label("フィルターなしはPC全体。入力した条件はすべて一致が必要です。指定しても登録外アプリの通信が含まれる場合があります。古い記録は上書きしません。時間と容量を空欄にしても、ディスクの空きが少なくなれば停止します。"),
             hint, save
         } } };
         if (await dialog.ShowDialog<string[]?>(this) is not { } selected || updatedOptions is null)
@@ -85,10 +86,12 @@ internal sealed partial class TestWorkspaceWindow
         try { await Task.Run(() => _store.Save(_preferences)); }
         catch (Exception e)
         {
+            AppLog.Error("trial.diagnostics.settings.save_failed", e);
             (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets, _preferences.PacketCapture) = before;
             _status.Text = "実行支援の設定を保存できません：" + e.Message;
             return;
         }
+        AppLog.Info("trial.diagnostics.settings.saved");
         _status.Text = "実行支援の設定を保存しました。次の試験から適用します。";
     }
 
@@ -122,9 +125,9 @@ internal sealed partial class TestWorkspaceWindow
                 throw new IOException("ネットワーク上の一時フォルダにはパケットを保存しません。");
             }
             var options = (_preferences.PacketCapture ?? new()).Validate();
-            if (stagingDisk.AvailableFreeSpace < options.SizeBytes + PacketCaptureOptions.FreeSpaceReserve)
+            if (stagingDisk.AvailableFreeSpace < options.RequiredFreeSpace)
             {
-                throw new IOException($"一時フォルダのドライブに {options.SizeMiB + 512} MiB以上の空きが必要です。");
+                throw new IOException($"一時フォルダのドライブに {options.RequiredFreeSpace / PacketCaptureOptions.MiB} MiB以上の空きが必要です。");
             }
             var directory = Path.Combine(temporary, "Kawattayo-packets-" + Guid.NewGuid().ToString("N"));
             _packetCapture = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, directory, _lifetime.Token, options);
@@ -132,6 +135,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
         {
+            AppLog.Warning("trial.packet_capture.start_failed", e);
             _packetError = e.Message;
             _diagnosticsState.Text = "パケット取得を開始できません：" + e.Message;
         }
@@ -150,7 +154,11 @@ internal sealed partial class TestWorkspaceWindow
             _diagnosticsState.Text = $"観測中：登録EXE {_diagnostics.Targets.Count} 件（第{run.Number}回）";
             ToolTip.SetTip(_diagnosticsState, string.Join(Environment.NewLine, _diagnostics.Targets));
         }
-        catch (ArgumentException e) { _diagnosticsState.Text = "観測を開始できません：" + e.Message; }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warning("trial.process_diagnostics.start_failed", e);
+            _diagnosticsState.Text = "観測を開始できません：" + e.Message;
+        }
     }
 
     /// @brief 試験が終わる前に観測を停止し、既存のエビデンス保存の経路へ取り込む。
@@ -184,6 +192,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
         {
+            AppLog.Error("trial.packet_capture.save_failed", e);
             string detail = e.Message + (capture is null ? "" : " 一時保存先：" + capture.RecoveryDirectory);
             artifacts = [new("PC全体のパケット", "", "収集失敗", detail)];
             _diagnosticsState.Text = detail;
@@ -220,6 +229,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
+            AppLog.Warning("trial.process_diagnostics.save_failed", e);
             artifacts.Add(new(TrialProcessDiagnostics.FileName, "", "収集失敗", e.Message));
             _diagnosticsState.Text = "実行ログを保存できません：" + e.Message;
         }
@@ -257,6 +267,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or System.Xml.XmlException)
         {
+            AppLog.Warning("trial.event_log.collect_failed", e);
             return new(file, "", "収集失敗", e.Message);
         }
     }

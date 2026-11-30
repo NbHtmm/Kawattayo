@@ -43,7 +43,10 @@ internal sealed partial class TestWorkspaceWindow
                         run.GitNote = "開始時に未コミットの変更があります。";
                 }
                 catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                { run.GitNote = $"Git取得失敗：{e.Message}"; }
+                {
+                    AppLog.Warning("trial.git.head_failed", e);
+                    run.GitNote = $"Git取得失敗：{e.Message}";
+                }
             }
             stop.ThrowIfCancellationRequested();
             run.Started = DateTimeOffset.Now;
@@ -53,6 +56,7 @@ internal sealed partial class TestWorkspaceWindow
             _selectedBaseline = null;
             _pendingGit = null;
             await StartDiagnostics(run);
+            AppLog.Info("trial.run.started");
             BuildTree();
             Refresh();
             // DB保存後でも出力に失敗した場合は、再試行の案内を残す。
@@ -166,6 +170,7 @@ internal sealed partial class TestWorkspaceWindow
         string old = run.Verdict;
         run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
         if (!await SaveAsync()) { run.Verdict = old; run.Completed = null; return; }
+        AppLog.Info("trial.run.verdict_saved");
         BuildTree(); Refresh();
         if (!_publishPending) _status.Text = $"第{run.Number}回の判定「{verdict}」を記録しました。";
         return;

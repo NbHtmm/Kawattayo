@@ -29,13 +29,27 @@ public sealed class PacketCaptureOptionsTests
     }
 
     [Fact]
+    public void BlankLimits_AreIndependentAndDoNotDisableLowSpaceStop()
+    {
+        var unlimited = PacketCaptureOptions.Parse(" ", "", "", "", "");
+        Assert.Null(unlimited.Minutes);
+        Assert.Null(unlimited.SizeMiB);
+        Assert.Equal(unlimited, unlimited.Validate());
+        Assert.Equal(PacketCaptureOptions.FreeSpaceReserve, unlimited.RequiredFreeSpace);
+        Assert.Null(unlimited.StopReason(TimeSpan.FromDays(3), long.MaxValue, unlimited.RequiredFreeSpace));
+        Assert.NotNull(unlimited.StopReason(TimeSpan.Zero, 0, unlimited.RequiredFreeSpace - 1));
+        Assert.Null(PacketCaptureOptions.Parse("1", "", "", "", "").SizeBytes);
+        Assert.Null(PacketCaptureOptions.Parse("", "64", "", "", "").Minutes);
+    }
+
+    [Fact]
     public void StopReason_UsesConfiguredBoundariesIndependentlyOfReserve()
     {
         var options = new PacketCaptureOptions(32, 1024);
         long free = PacketCaptureOptions.FreeSpaceReserve;
-        Assert.Null(options.StopReason(TimeSpan.FromMinutes(31), options.SizeBytes - 1, free));
+        Assert.Null(options.StopReason(TimeSpan.FromMinutes(31), options.SizeBytes!.Value - 1, free));
         Assert.Contains("32分", options.StopReason(TimeSpan.FromMinutes(32), 0, free));
-        Assert.Contains("1024 MiB", options.StopReason(TimeSpan.Zero, options.SizeBytes, free));
+        Assert.Contains("1024 MiB", options.StopReason(TimeSpan.Zero, options.SizeBytes!.Value, free));
         Assert.Contains("空き容量", options.StopReason(TimeSpan.Zero, 0, free - 1));
     }
 }

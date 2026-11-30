@@ -105,11 +105,11 @@ internal sealed partial class TestWorkspaceWindow : Window
         var menu = new MenuFlyout();
         foreach (var (label, execute) in new (string, Func<Task>)[]
         {
-            ("試験の実行支援…", ConfigureDiagnostics), ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha), ("提出用エビデンスを開く", OpenSubmission)
+            ("試験の実行支援…", ConfigureDiagnostics), ("CSV取り込み設定…", ConfigureCsvImport), ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha), ("提出用エビデンスを開く", OpenSubmission)
         })
         {
             var item = new MenuItem { Header = label };
-            item.Click += async (_, _) => await execute();
+            item.Click += async (_, _) => await RunUiAction(execute);
             menu.Items.Add(item);
         }
         return new Button { Content = "設定…", Flyout = menu };
@@ -186,12 +186,27 @@ internal sealed partial class TestWorkspaceWindow : Window
         VerticalAlignment = horizontal ? VerticalAlignment.Center : VerticalAlignment.Stretch, Width = horizontal ? double.NaN : 3, Height = horizontal ? 3 : double.NaN };
     private static TextBox Document() => new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
     private static TextBlock Label(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-    private static Button Button(string text, Func<Task> action)
+    private Button Button(string text, Func<Task> action)
     {
         var button = new Button { Content = text, Padding = new Thickness(8, 4), Margin = new Thickness(0, 0, 4, 0) };
-        button.Click += async (_, _) => await action();
+        button.Click += async (_, _) => await RunUiAction(action);
         return button;
     }
+    /// @brief ダイアログやファイル選択の非同期エラーをUIイベントの外へ漏らさない。
+    private async Task RunUiAction(Func<Task> action)
+    {
+        try { await action(); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            AppLog.Error("trial.ui.action.failed", e);
+            if (!_lifetime.IsCancellationRequested)
+            {
+                _status.Text = "操作を完了できません：" + e.Message;
+            }
+        }
+    }
+
     private static Border Section(string text, Control body) => Section(Label(text), body);
     private static Border Section(TextBlock title, Control body)
     {
@@ -396,11 +411,13 @@ internal sealed partial class TestWorkspaceWindow : Window
             try
             {
                 await Task.Run(() => _projects.Save(project));
+                AppLog.Info("trial.database.saved");
                 _dirty = false;
                 _publishPending = true;
             }
             catch (Exception e)
             {
+                AppLog.Error("trial.database.save_failed", e);
                 _retrySave.IsVisible = true;
                 _saved.Text = "未保存";
                 _status.Text = "試験DBに保存できません：" + e.Message;
@@ -411,12 +428,14 @@ internal sealed partial class TestWorkspaceWindow : Window
         try
         {
             await Task.Run(() => _projects.Publish(project));
+            AppLog.Info("trial.evidence.published");
             _publishPending = false;
             _retrySave.IsVisible = false;
             _saved.Text = "保存済み";
         }
         catch (Exception e)
         {
+            AppLog.Warning("trial.evidence.publish_failed", e);
             _retrySave.IsVisible = true;
             _saved.Text = "出力待ち";
             _status.Text = "試験DBは保存済み。エビデンス・CSVの反映を再試行してください：" + e.Message;
@@ -427,13 +446,17 @@ internal sealed partial class TestWorkspaceWindow : Window
     private async Task OpenSubmission()
     {
         if (_project is not { } project || _busy || !await SaveAsync() || _publishPending) return;
-        var dir = TrialFolders.Within(TrialFolders.Root(project.ResultPath), TrialFolders.Published);
         try
         {
+            var dir = TrialFolders.Within(TrialFolders.Root(project.ResultPath), TrialFolders.Published);
             Directory.CreateDirectory(dir);
             WindowsShell.OpenFolder(dir);
         }
-        catch (Exception e) { _status.Text = "提出用フォルダを開けません：" + e.Message; }
+        catch (Exception e)
+        {
+            AppLog.Warning("trial.evidence.open_failed", e);
+            _status.Text = "提出用フォルダを開けません：" + e.Message;
+        }
     }
 
     private string CapturePath(string id, TrialRun? owner = null)
@@ -453,7 +476,14 @@ internal sealed partial class TestWorkspaceWindow : Window
         RefreshEvidenceActions();
         try { await task(_lifetime.Token); }
         catch (OperationCanceledException) { }
-        catch (Exception e) { if (!_lifetime.IsCancellationRequested) _status.Text = e.Message; }
+        catch (Exception e)
+        {
+            AppLog.Error("trial.work.failed", e);
+            if (!_lifetime.IsCancellationRequested)
+            {
+                _status.Text = e.Message;
+            }
+        }
         finally { _busy = false; RefreshEvidenceActions(); }
     }
 }

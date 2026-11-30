@@ -10,8 +10,10 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
     [IO.File]::WriteAllText($log,'initial')
     $spec = Join-Path $Work 'diagnostics.csv'
     [IO.File]::WriteAllLines($spec,@(
-        '試験番号,試験大,試験中,試験小,詳細項目,試験手順,試験規格',
-        '01-01-01-01,起動,観測,診断,動作記録,アプリの稼働中に収集する,記録が保存される'
+        '試験計画書',
+        '試験大,事例番号,試験中,試験小,詳細項目,試験規格,検証操作',
+        'ここは説明行なので読み飛ばす',
+        '起動,01-01-01-01,観測,診断,動作記録,記録が保存される,アプリの稼働中に収集する'
     ),[Text.UTF8Encoding]::new($true))
     $exe = Join-Path $app 'かわったよ.exe'
     $stderr = Join-Path $Work 'gui-stderr.txt'
@@ -22,6 +24,15 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         Invoke-SctUiButton $main 'ツール ▾'
         Invoke-TrialMenuItem $p.Id '試験ワークスペース'
         $trial = Wait-SctUi 'trial workspace' { Get-SctOwnedWindow $p.Id 'かわったよ | 試験ワークスペース' }
+        Invoke-SctUiButton $trial '設定…'
+        Invoke-TrialMenuItem $p.Id 'CSV取り込み設定…'
+        $mapping = Wait-SctUi 'CSV import mapping' { Get-SctOwnedWindow $p.Id 'CSV取り込み設定' }
+        Set-TrialValue $mapping 'CsvHeaderRecord' '2'
+        Set-TrialValue $mapping 'CsvFirstDataRecord' '4'
+        Set-TrialValue $mapping 'CsvColumn1' '2'
+        Set-TrialValue $mapping 'CsvColumn6' '7'
+        Invoke-SctUiButton $mapping '保存'
+        [void](Wait-SctUi 'CSV import mapping saved' { Get-SctUiLabel $trial 'CSV取り込み設定を保存しました。次の取り込みから適用します。' })
         Open-TrialCsvDialog $p.Id $trial 'CSVを選択…' '試験項目または結果CSVを選択' $spec
         Select-TrialCase $trial '01-01-01-01  動作記録'
 
@@ -54,8 +65,19 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
                 throw ('Packet setting was not saved: ' + $pair[0])
             }
         }
+        Set-TrialValue $reopened 'PacketMinutes' ''
+        Set-TrialValue $reopened 'PacketSizeMiB' ''
         Invoke-SctUiButton $reopened '保存'
         [void](Wait-SctUi 'settings dialog closed' { !(Get-SctOwnedWindow $p.Id '試験の実行支援') })
+        Invoke-SctUiButton $trial '設定…'
+        Invoke-TrialMenuItem $p.Id '試験の実行支援…'
+        $unlimited = Wait-SctUi 'unlimited packet settings' { Get-SctOwnedWindow $p.Id '試験の実行支援' }
+        foreach ($fieldId in 'PacketMinutes','PacketSizeMiB') {
+            $value = (Get-TrialControl $unlimited $fieldId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if (-not [string]::IsNullOrEmpty($value)) { throw ('Blank/unlimited packet limit did not persist: ' + $fieldId) }
+        }
+        Invoke-SctUiButton $unlimited '保存'
+        [void](Wait-SctUi 'unlimited dialog closed' { !(Get-SctOwnedWindow $p.Id '試験の実行支援') })
 
         $editor = Open-SctCheckpointCreator $p $trial
         Set-SctCollectorText $editor 'チェックポイント名' 'before run'
@@ -76,6 +98,9 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
             $row.合否 -ceq '合格' -and $row.エビデンス
         })
         $row = Read-TrialRows (Join-Path $Work 'diagnostics_result.csv')
+        if ($row.試験手順 -cne 'アプリの稼働中に収集する' -or $row.試験規格 -cne '記録が保存される') {
+            throw 'Configured import mapping did not preserve the standard result CSV columns.'
+        }
         $evidence = Join-Path $Work $row.エビデンス
         $samples = Get-ChildItem -LiteralPath $evidence -Recurse -File -Filter 'process-diagnostics.csv'
         $events = Get-ChildItem -LiteralPath $evidence -Recurse -File -Filter 'application-events.txt'
@@ -88,7 +113,7 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         if (!$guiSample -or !$helperSample -or !$missing -or [long]$guiSample.working_set_bytes -le 0) { throw 'The registered executables were not distinguished by their full paths.' }
         if ([IO.File]::ReadAllText($copied.FullName) -cne [IO.File]::ReadAllText($log) -or
             !([IO.File]::ReadAllText($events.FullName).Contains('登録EXEの完全パス'))) { throw 'The collection output is inconsistent.' }
-        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS: enabled diagnostics and verdict-triggered collection exported the process, event log, and original log without a manual collection click.')
+        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS: mapped CSV import, saved unlimited capture settings, and enabled diagnostics and verdict-triggered collection exported the process, event log, and original log without a manual collection click.')
     } finally {
         if ($helper) {
             try { if (!$helper.HasExited) { $helper.Kill(); [void]$helper.WaitForExit(5000) } }
