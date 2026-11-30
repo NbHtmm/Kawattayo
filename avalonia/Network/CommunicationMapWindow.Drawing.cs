@@ -140,6 +140,18 @@ internal sealed partial class CommunicationMapWindow
         var name = SectionTitle(node.Name);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.TextWrapping = TextWrapping.NoWrap;
+        // 同じ EXE の複数起動を区別するため、PID は名前と別の行に表示する。
+        string label = node.Name;
+        Control content = name;
+        if (node.Process is { } process)
+        {
+            string pid = $"PID {process.Pid}";
+            label = $"{node.Name} / {pid}";
+            var processId = Hint(pid);
+            processId.FontSize = 12;
+            processId.TextWrapping = TextWrapping.NoWrap;
+            content = new StackPanel { Spacing = 4, Children = { name, processId } };
+        }
         var button = new Button
         {
             Width = box.Width, Height = box.Height, Padding = new Thickness(14, 5),
@@ -148,10 +160,10 @@ internal sealed partial class CommunicationMapWindow
             Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
             BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : IsExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
             BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
-            Content = name
+            Content = content
         };
-        AutomationProperties.SetName(button, node.Name);
-        ToolTip.SetTip(button, node.Name);
+        AutomationProperties.SetName(button, label);
+        ToolTip.SetTip(button, label);
         button.Click += (_, _) => Select(node.Key);
         if (node.Process?.Path is { } path)
         {
