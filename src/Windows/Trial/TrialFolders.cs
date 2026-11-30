@@ -5,7 +5,6 @@ using System.Text.Json;
 
 namespace ShareFileWatch;
 
-internal sealed record TrialFolderMove(string From, string Stage, string To);
 internal sealed record TrialManifestFile(string File, string CapturedAt, DateTimeOffset? OriginalLastWriteUtc, string Sha256);
 internal sealed record TrialRunManifest(string ItemId, string RunId, int RunNumber, string NumberAtRun, int Revision,
     DateTimeOffset Started, DateTimeOffset? Completed, string Verdict, TrialManifestFile[] Files);
@@ -221,15 +220,6 @@ internal static class TrialFolders
         }
     }
 
-    private static void WriteNew(string path, byte[] content)
-    {
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { output.Write(content); output.Flush(true); }
-            File.Move(temp, path);
-        }
-        finally { File.Delete(temp); }
-    }
+    private static void WriteNew(string path, byte[] content) =>
+        DurableFile.Publish(path, DurableFile.WriteMode.New, output => output.Write(content));
 }

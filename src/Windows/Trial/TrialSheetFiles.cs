@@ -258,18 +258,8 @@ internal static class TrialSheetFiles
 
     private static void CopyFile(string source, string target, CancellationToken stop)
     {
-        string temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                input.CopyToAsync(output, stop).GetAwaiter().GetResult();
-                output.Flush(true);
-            }
-            File.Move(temp, target);
-        }
-        finally { File.Delete(temp); }
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        DurableFile.Publish(target, DurableFile.WriteMode.New, output => input.CopyToAsync(output, stop).GetAwaiter().GetResult());
     }
 
     internal static TrialProject Restore(byte[] bytes, string result)

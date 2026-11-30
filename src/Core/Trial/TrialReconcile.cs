@@ -109,6 +109,8 @@ internal static class TrialReconcile
         }).ToArray();
     }
 
+    internal static bool ValidSha(string text) => text.Length is 40 or 64 && text.All(Uri.IsHexDigit);
+
     internal static TrialRun? Latest(TrialCase item, IEnumerable<TrialRun> runs) =>
         runs.LastOrDefault(r => r.Completed is not null && r.Verdict is "合格" or "不合格" &&
             (r.Specification?.Revision ?? 1) == item.Revision);

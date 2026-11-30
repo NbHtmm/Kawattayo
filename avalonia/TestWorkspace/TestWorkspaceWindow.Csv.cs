@@ -33,7 +33,7 @@ internal sealed partial class TestWorkspaceWindow
         {
             if (_preferences.LastResultPath.Length != 0)
             {
-                var previousResult = TrialSheetFiles.Open(_preferences.LastResultPath);
+                var previousResult = _projects.Open(_preferences.LastResultPath);
                 ShowProject(previousResult, "前回の試験票を開きました。", previousResult.Generation == 0);
             }
             else if (_preferences.LastProject.Length != 0 && _store.Load(_preferences.LastProject) is { } previous &&
@@ -61,7 +61,7 @@ internal sealed partial class TestWorkspaceWindow
             if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
             if (!restore && !compare && Path.GetExtension(path).Equals(".kwtest", StringComparison.OrdinalIgnoreCase))
             {
-                var existing = TrialSheetFiles.Open(Path.ChangeExtension(path, ".csv"));
+                var existing = _projects.Open(Path.ChangeExtension(path, ".csv"));
                 ShowProject(existing, "試験DBを開きました。");
                 return;
             }
@@ -76,7 +76,7 @@ internal sealed partial class TestWorkspaceWindow
             }
             else if (TrialResultCsv.IsProjection(bytes) || TrialResultCsv.IsResult(bytes))
             {
-                var existing = TrialSheetFiles.Open(path);
+                var existing = _projects.Open(path);
                 ShowProject(existing, "試験票を開きました。", existing.Generation == 0);
             }
             else await OpenSpecification(path, bytes);
@@ -89,7 +89,7 @@ internal sealed partial class TestWorkspaceWindow
         var source = TrialCsv.Parse(bytes);
         if (File.Exists(TrialSheetFiles.Database(result)) || File.Exists(result))
         {
-            var project = TrialSheetFiles.Open(result);
+            var project = _projects.Open(result);
             if (project.Source.Select(c => c with { ItemKey = "", Revision = 1 }).SequenceEqual(source))
             {
                 ShowProject(project, "既存の試験票を開きました。", project.Generation == 0);
@@ -112,7 +112,7 @@ internal sealed partial class TestWorkspaceWindow
         {
             // Opening a different project must not replace the current UI until its DB commit succeeds.
             if (project.Generation == 0) TrialSheetFiles.ImportLegacyEvidence(project, _store.LegacyCapturePath);
-            TrialSheetFiles.Save(project);
+            _projects.Save(project);
         }
         _project = project; _case = null; _dirty = false; _publishPending = true;
         _preferences.LastResultPath = project.ResultPath;

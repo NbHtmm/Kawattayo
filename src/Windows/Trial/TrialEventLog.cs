@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Xml;
@@ -35,39 +34,17 @@ internal static class TrialEventLog
         {
             throw new ArgumentException("ApplicationまたはSystemログを選んでください。");
         }
-        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wevtutil.exe"))
-        {
-            CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
-            RedirectStandardError = true, StandardOutputEncoding = Encoding.Unicode, StandardErrorEncoding = Encoding.Unicode
-        };
-        foreach (var arg in new[] { "qe", channel, "/q:" + Query(start, end), "/c:" + Limit, "/rd:true", "/f:RenderedXml", "/e:Events", "/uni:true" })
-        {
-            info.ArgumentList.Add(arg);
-        }
-        using var process = Process.Start(info) ?? throw new IOException("Windowsイベントログを読み込めません。");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "wevtutil.exe"),
+            ["qe", channel, "/q:" + Query(start, end), "/c:" + Limit, "/rd:true", "/f:RenderedXml", "/e:Events", "/uni:true"],
+            OutputEncoding: Encoding.Unicode, ErrorEncoding: Encoding.Unicode);
         try
         {
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var error = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            if (process.ExitCode != 0)
-            {
-                var detail = (await error).Trim();
-                throw new IOException(detail.Length == 0 ? $"イベントログを取得できません（コード {process.ExitCode}）。" : detail);
-            }
-            return Parse(await output);
+            var result = await WindowsCommandRunner.Shared.RunAsync(command, TimeSpan.FromSeconds(10), stop).ConfigureAwait(false);
+            if (result.ExitCode == 0) return Parse(result.StandardOutput);
+            var detail = result.StandardError.Trim();
+            throw new IOException(detail.Length == 0 ? $"イベントログを取得できません（コード {result.ExitCode}）。" : detail);
         }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill();
-            }
-            stop.ThrowIfCancellationRequested();
-            throw new IOException("イベントログの読み込みがタイムアウトしました。");
-        }
+        catch (TimeoutException e) { throw new IOException("イベントログの読み込みがタイムアウトしました。", e); }
     }
 
     internal static Entry[] Parse(string xml)

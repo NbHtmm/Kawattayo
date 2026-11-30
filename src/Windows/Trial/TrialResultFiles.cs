@@ -46,29 +46,19 @@ internal static class TrialResultFiles
             exists && !string.Equals(expectedRevision, Revision(ReadBytes(path)), StringComparison.Ordinal))
             throw new IOException("CSVが別の操作で更新されたか、既に存在します。上書きせず保存を中止しました。");
 
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        var backup = path + ".bak";
+        if (exists)
         {
-            WriteDurably(temp, bytes);
-            if (exists)
-            {
-                // 直接切り詰めず、完全な新ファイルと直前の世代をOSに入れ替えさせる。
-                File.Replace(temp, path, path + ".bak");
-            }
-            else
-            {
-                // 初回から復元用ファイルを用意する。既存のバックアップは上書きしない。
-                WriteDurably(path + ".bak", bytes);
-                File.Move(temp, path);
-            }
+            DurableFile.Publish(path, DurableFile.WriteMode.ReplaceWithBackup, output => output.Write(bytes), backup);
         }
-        finally { File.Delete(temp); }
-    }
-
-    private static void WriteDurably(string path, byte[] bytes)
-    {
-        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        output.Write(bytes);
-        output.Flush(flushToDisk: true);
+        else
+        {
+            // 初回から復元ファイルを置く。前回の起動で同一のバックアップまで作成していれば再開できる。
+            if (!File.Exists(backup))
+                DurableFile.Publish(backup, DurableFile.WriteMode.New, output => output.Write(bytes));
+            else if (!ReadBytes(backup).AsSpan().SequenceEqual(bytes))
+                throw new IOException("既存のバックアップは上書きしません。");
+            DurableFile.Publish(path, DurableFile.WriteMode.New, output => output.Write(bytes));
+        }
     }
 }

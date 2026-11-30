@@ -56,26 +56,27 @@ internal sealed class MonitoringCache(string database, Func<IWatchCacheWriter> o
         bool inventoryChanged = removed.Length != 0;
         using (var db = openWriter())
         {
-            db.Exec("BEGIN IMMEDIATE");
-            db.CreateWatchCache();
-            foreach (var id in removed) db.RemoveTarget(id);
-            foreach (var item in changed)
+            SqlTransaction.Run(db.Exec, write: true, () =>
             {
-                __savedTargets.TryGetValue(item.Id, out var prior);
-                string? id = null;
-                if (item.Inventory is not null)
+                db.CreateWatchCache();
+                foreach (var id in removed) db.RemoveTarget(id);
+                foreach (var item in changed)
                 {
-                    id = prior?.SnapshotId is { } existing && ReferenceEquals(prior.Inventory, item.Inventory)
-                        ? existing : db.Write(item.Inventory);
+                    __savedTargets.TryGetValue(item.Id, out var prior);
+                    string? id = null;
+                    if (item.Inventory is not null)
+                    {
+                        id = prior?.SnapshotId is { } existing && ReferenceEquals(prior.Inventory, item.Inventory)
+                            ? existing : db.Write(item.Inventory);
+                    }
+                    inventoryChanged |= id != prior?.SnapshotId;
+                    var target = CachedTarget.Capture(item, id);
+                    db.WriteTarget(target, prior);
+                    committed.Add(target);
                 }
-                inventoryChanged |= id != prior?.SnapshotId;
-                var target = CachedTarget.Capture(item, id);
-                db.WriteTarget(target, prior);
-                committed.Add(target);
-            }
-            if (historyChanged) db.WriteHistory(state.History);
-            if (inventoryChanged) db.Prune(db.ReferencedSnapshots());
-            db.Exec("COMMIT");
+                if (historyChanged) db.WriteHistory(state.History);
+                if (inventoryChanged) db.Prune(db.ReferencedSnapshots());
+            });
         }
 
         // SQLite のコミットが成功して初めてメモリ上の保存済み基準を更新する。

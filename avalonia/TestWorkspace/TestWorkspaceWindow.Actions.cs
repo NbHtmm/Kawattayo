@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -206,25 +205,18 @@ internal sealed partial class TestWorkspaceWindow
         run.Sha = value.Text!.Trim().ToLowerInvariant(); run.GitNote = hint.Text ?? ""; _dirty = true; Save(); Refresh();
     }
 
-    internal static bool ValidSha(string text) => text.Length is 40 or 64 && text.All(Uri.IsHexDigit);
+    internal static bool ValidSha(string text) => TrialReconcile.ValidSha(text);
 
     private static async Task<string> ReadGit(string directory, string[] args)
     {
-        var start = new ProcessStartInfo("git") { CreateNoWindow = true, UseShellExecute = false,
-            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, WorkingDirectory = directory };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var process = Process.Start(start) ?? throw new IOException("Gitを起動できません。");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var error = process.StandardError.ReadToEndAsync(timeout.Token);
-        try { await process.WaitForExitAsync(timeout.Token); }
-        catch (OperationCanceledException)
+        try
         {
-            if (!process.HasExited) process.Kill();
-            throw new IOException("Gitの応答がタイムアウトしました。");
+            var result = await WindowsCommandRunner.Shared.RunAsync(
+                new("git", args, directory, System.Text.Encoding.UTF8), TimeSpan.FromSeconds(8), CancellationToken.None);
+            if (result.ExitCode != 0) throw new IOException(result.StandardError.Trim());
+            return result.StandardOutput;
         }
-        if (process.ExitCode != 0) throw new IOException((await error).Trim());
-        return await output;
+        catch (TimeoutException e) { throw new IOException("Gitの応答がタイムアウトしました。", e); }
     }
 
     private Window Dialog(string title, int width, int height) => new()

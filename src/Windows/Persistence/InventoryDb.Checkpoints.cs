@@ -64,8 +64,7 @@ internal sealed partial class InventoryDb
     internal void SaveCheckpoint(CheckpointInfo info, Dictionary<string, Fingerprint> files, CancellationToken stop)
     {
         EnsureCheckpoints();
-        Exec("BEGIN IMMEDIATE");
-        try
+        SqlTransaction.Run(Exec, write: true, () =>
         {
             using var insert = new Statement(this, "INSERT INTO checkpoints VALUES(?,?,?,?,?,?)");
             insert.Text(1, info.Id); insert.Text(2, info.Name); insert.Text(3, info.Root);
@@ -88,9 +87,7 @@ internal sealed partial class InventoryDb
                 row.Number(5, unchecked((long)f.Bytes)); row.Run();
             }
             stop.ThrowIfCancellationRequested();
-            Exec("COMMIT");
-        }
-        catch { Exec("ROLLBACK"); throw; }
+        });
     }
 
     private static CheckpointInfo ReadInfo(Statement row) => new(row.Text(0), row.Text(1), row.Text(2),

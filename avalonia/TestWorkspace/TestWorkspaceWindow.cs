@@ -12,6 +12,7 @@ internal sealed partial class TestWorkspaceWindow : Window
 {
     private readonly Checkpoints _checkpoints;
     private readonly TestWorkspaceStore _store;
+    private readonly ITrialProjectStore _projects;
     private readonly Func<Window, Task> _openCheckpointCreator;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TextBlock _headline = Label("試験項目をインポートしてください");
@@ -43,10 +44,11 @@ internal sealed partial class TestWorkspaceWindow : Window
     private readonly TextBlock _verdictLabel = Label("未確定");
 
 
-    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null, Action<Window>? openIntegrations = null, Func<string>? winMergeExecutable = null)
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null, Action<Window>? openIntegrations = null, Func<string>? winMergeExecutable = null, ITrialProjectStore? projects = null)
     {
         _checkpoints = checkpoints;
         _store = new(dataDirectory);
+        _projects = projects ?? new WindowsTrialProjectStore();
         _openCheckpointCreator = openCheckpointCreator;
         Title = "かわったよ | 試験ワークスペース";
         Width = 1600; Height = 930; MinWidth = 760; MinHeight = 540;
@@ -317,7 +319,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         if (_project is null || !_dirty && !_publishPending) return true;
         if (_dirty)
         {
-            try { TrialSheetFiles.Save(_project); _dirty = false; _publishPending = true; }
+            try { _projects.Save(_project); _dirty = false; _publishPending = true; }
             catch (Exception e)
             {
                 _retrySave.IsVisible = true;
@@ -328,7 +330,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         }
         try
         {
-            TrialSheetFiles.Publish(_project);
+            _projects.Publish(_project);
             _publishPending = false;
             _retrySave.IsVisible = false;
             _saved.Text = "保存済み";

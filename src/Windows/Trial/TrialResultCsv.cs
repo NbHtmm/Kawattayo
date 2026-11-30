@@ -69,7 +69,7 @@ internal static class TrialResultCsv
                 throw new IOException($"結果CSV レコード {i + 1}：実施履歴の順序または内容が無効です。");
             if (runs.LastOrDefault() is { } latest)
             {
-                if (v[7] is not ("" or "合格" or "不合格") || v[9].Length != 0 && !TestWorkspaceWindow.ValidSha(v[9]))
+                if (v[7] is not ("" or "合格" or "不合格") || v[9].Length != 0 && !TrialReconcile.ValidSha(v[9]))
                     throw new IOException($"結果CSV レコード {i + 1}：合否またはGit SHAが無効です。");
                 latest.Verdict = v[7].Length == 0 ? "未確定" : v[7];
                 latest.Result = Unprotect(v[8]); latest.Sha = v[9]; latest.StopReason = Unprotect(v[13]);

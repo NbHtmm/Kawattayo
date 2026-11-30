@@ -19,11 +19,10 @@ internal sealed partial class InventoryDb
     internal (string Header, string[] Items, (string Key, string Run)[] Runs)? ReadTrialSheet()
     {
         EnsureTrialSheet();
-        Exec("BEGIN");
-        try
+        return SqlTransaction.Run<(string Header, string[] Items, (string Key, string Run)[] Runs)?>(Exec, write: false, () =>
         {
             using var sheet = new Statement(this, "SELECT payload FROM trial_sheet WHERE id=1");
-            if (!sheet.Next()) { Exec("COMMIT"); return null; }
+            if (!sheet.Next()) return null;
             string header = sheet.Text(0);
             List<string> items = [];
             using var list = new Statement(this, "SELECT payload FROM trial_items ORDER BY archived, position");
@@ -31,10 +30,8 @@ internal sealed partial class InventoryDb
             List<(string, string)> runs = [];
             using var attempts = new Statement(this, "SELECT item_id,payload FROM trial_runs ORDER BY item_id,run_number");
             while (attempts.Next()) runs.Add((attempts.Text(0), attempts.Text(1)));
-            Exec("COMMIT");
             return (header, items.ToArray(), runs.ToArray());
-        }
-        catch { Exec("ROLLBACK"); throw; }
+        });
     }
 
     internal void WriteTrialSheet(long expected, long generation, string header,
@@ -42,8 +39,7 @@ internal sealed partial class InventoryDb
         IEnumerable<(string Key, string RunId, int Number, string Run)> runs)
     {
         EnsureTrialSheet();
-        Exec("BEGIN IMMEDIATE");
-        try
+        SqlTransaction.Run(Exec, write: true, () =>
         {
             using var existing = new Statement(this, "SELECT generation FROM trial_sheet WHERE id=1");
             if ((existing.Next() ? existing.Number(0) : 0) != expected)
@@ -68,8 +64,6 @@ internal sealed partial class InventoryDb
             }
             using var sheet = new Statement(this, "INSERT OR REPLACE INTO trial_sheet VALUES(1,?,?)");
             sheet.Number(1, generation); sheet.Text(2, header); sheet.Run();
-            Exec("COMMIT");
-        }
-        catch { Exec("ROLLBACK"); throw; }
+        });
     }
 }
