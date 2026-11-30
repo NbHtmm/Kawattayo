@@ -203,7 +203,7 @@ internal sealed partial class DesktopWindow : Window
     {
         __summary.Text = $"未読 {__state.Items.Sum(x => (long)x.Unread):N0} 件";
         __registered.Text = $"登録 {__state.Items.Count:N0} 件";
-        if (__pin is not null) __pin.Content = __state.Pinned ? "最前面 ON" : "最前面 OFF";
+        if (__pin is not null) WindowCommandBar.SetPin(__pin, __state.Pinned);
         if (__pause is not null) __pause.Content = __state.Paused ? "監視を再開" : "照会を中断";
         if (__pauseOption is not null) __pauseOption.Content = __state.Paused ? "監視を再開" : "一時停止";
         int unavailable = __state.Items.Count(item => item.Error is not null);

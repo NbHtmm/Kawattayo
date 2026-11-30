@@ -284,6 +284,8 @@ internal sealed class WatchItem
 internal sealed class AppState
 {
     public bool Pinned { get; set; }
+    public bool CollectorPinned { get; set; }
+    public bool CollectorDarkMode { get; set; }
     public bool LowServerLoad { get; set; } = true;
     public bool WatchDirectoryTime { get; set; }
     public bool NotifyDeleted { get; set; }

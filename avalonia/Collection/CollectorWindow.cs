@@ -22,8 +22,10 @@ internal sealed class CollectorWindow : Window
     internal Func<bool>? RestoreBusy { get; set; }
     internal Action? OpenRestore { get; set; }
     private CheckpointInfo? preview;
+    private Window? _appearanceSettings;
 
-    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Button>? tools = null)
+    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Button>? tools = null,
+        AppState? preferences = null, Action? savePreferences = null)
     {
         this.checkpoints = checkpoints;
         // Placeholders disappear after input; keep the fields named for assistive technology.
@@ -72,12 +74,50 @@ internal sealed class CollectorWindow : Window
         DockPanel.SetDock(fields, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
         var body = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, results } };
-        Content = tools is null ? body : WindowCommandBar.Wrap(this, body, "collector-caption.png", tools());
+        Content = tools is not null && preferences is not null && savePreferences is not null
+            ? WindowCommandBar.Wrap(this, body, "collector-caption.png", CreatePin(preferences, savePreferences),
+                Command("設定…", () => { ShowAppearanceSettings(preferences, savePreferences); return Task.CompletedTask; }), tools())
+            : tools is null ? body : WindowCommandBar.Wrap(this, body, "collector-caption.png", tools());
+        if (preferences is not null) WindowCommandBar.ApplyPalette(this, preferences.CollectorDarkMode);
         Opened += async (_, _) => await Run(stop => Reload(stop));
         Closing += (_, e) => { if (RestoreBusy?.Invoke() == true) e.Cancel = true; else work?.Cancel(); };
         saved.SelectionChanged += (_, _) => { ClearPreview(); UpdateButtons(); };
         results.SelectionChanged += (_, _) => UpdateButtons();
         UpdateButtons();
+    }
+
+    private Button CreatePin(AppState preferences, Action save)
+    {
+        var pin = new Button();
+        Topmost = preferences.CollectorPinned;
+        WindowCommandBar.SetPin(pin, Topmost);
+        pin.Click += (_, _) =>
+        {
+            Topmost = preferences.CollectorPinned = !Topmost;
+            WindowCommandBar.SetPin(pin, Topmost);
+            save();
+        };
+        return pin;
+    }
+
+    private void ShowAppearanceSettings(AppState preferences, Action save)
+    {
+        if (_appearanceSettings is { } current) { current.Activate(); return; }
+        var dark = new CheckBox { Content = "ダークモード", IsChecked = preferences.CollectorDarkMode };
+        var dialog = new Window { Title = "差分収集 | 設定", Width = 420, Height = 165, Icon = Icon,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        dialog.Content = WindowCommandBar.Wrap(dialog, new StackPanel { Margin = new Thickness(16), Children = { dark } }, "collector-caption.png");
+        WindowCommandBar.ApplyPalette(dialog, preferences.CollectorDarkMode);
+        dark.IsCheckedChanged += (_, _) =>
+        {
+            preferences.CollectorDarkMode = dark.IsChecked == true;
+            WindowCommandBar.ApplyPalette(this, preferences.CollectorDarkMode);
+            WindowCommandBar.ApplyPalette(dialog, preferences.CollectorDarkMode);
+            save();
+        };
+        _appearanceSettings = dialog;
+        dialog.Closed += (_, _) => _appearanceSettings = null;
+        dialog.Show(this);
     }
 
     private static Control Right(Control control)

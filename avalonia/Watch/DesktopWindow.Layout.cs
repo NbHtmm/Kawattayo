@@ -24,8 +24,7 @@ internal sealed partial class DesktopWindow
     private Control BuildMainPage()
     {
         __pin = Button("", TogglePinned);
-        var commands = Bar(Button("↻ 更新", () => _ = __monitor.Scan()), __pin,
-            Button("履歴", ShowHistory), Button("設定…", () => ShowSettings()));
+        var commands = Bar(Button("↻ 更新", () => _ = __monitor.Scan()), Button("履歴", ShowHistory));
         commands.HorizontalAlignment = HorizontalAlignment.Right;
         __summary.VerticalAlignment = VerticalAlignment.Center;
         var header = new DockPanel { LastChildFill = true };
@@ -41,13 +40,15 @@ internal sealed partial class DesktopWindow
         __status.VerticalAlignment = VerticalAlignment.Center;
         __status.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(__status, "");
-        return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", BuildToolsMenu());
+        return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", __pin,
+            Button("設定…", () => ShowSettings()), BuildToolsMenu());
     }
 
     private void TogglePinned()
     {
         __state.Pinned = !__state.Pinned;
         ApplyAppearance();
+        WindowCommandBar.SetPin(__pin!, __state.Pinned);
         __monitor.UpdateSettings();
     }
 

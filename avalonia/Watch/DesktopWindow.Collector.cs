@@ -19,7 +19,7 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (collector is null)
         {
-            collector = new(checkpoints, ShowFromTray, BuildToolsMenu);
+            collector = new(checkpoints, ShowFromTray, BuildToolsMenu, __state, () => __monitor.UpdateSettings());
             collector.RestoreBusy = () => restoreWindow?.IsMutating == true;
             collector.OpenRestore = ShowRestoreManager;
             collector.Closed += (_, _) =>
@@ -56,7 +56,7 @@ internal sealed partial class DesktopWindow
         if (restoreWindow is null)
         {
             restoreWindow = new(new RestoreCheckpoint(AppContext.BaseDirectory),
-                () => collector?.CollectionBusy == true || trialWorkspace?.HasOpenTrial == true, false);
+                () => collector?.CollectionBusy == true || trialWorkspace?.HasOpenTrial == true, __state.CollectorDarkMode);
             restoreWindow.Closed += (_, _) => restoreWindow = null;
             restoreWindow.Show(window);
         }
