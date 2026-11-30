@@ -10,7 +10,10 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    private static readonly Geometry RouterGlyph = Geometry.Parse("M1,4 L11,4 L11,10 L1,10 Z M3,7 L8,7 L6,5 M8,7 L6,9 M3,2 L3,4 M9,2 L9,4");
+    // 角丸の本体、アンテナ2本と状態灯。通信方向の矢印とは違うシルエットにする。
+    private static readonly Geometry RouterGlyph = Geometry.Parse(
+        "M2,8 H22 Q23,8 23,9 V15 Q23,16 22,16 H2 Q1,16 1,15 V9 Q1,8 2,8 Z " +
+        "M5,8 V2 M19,8 V2 M5,12 H7 M10,12 H12 M16,12 H20");
     private readonly StackPanel _traceStrip = new() { IsVisible = false, Spacing = 4, Margin = new Thickness(10, 4) };
     private readonly Dictionary<IPAddress, MapTraceResult> _traceResults = [];
     private readonly List<Control> _traceMarkers = [];
@@ -169,9 +172,10 @@ internal sealed partial class CommunicationMapWindow
         bool destination = result.Reached && hop.Number == result.Hops.Length;
         var icon = destination ? Label("◎") : hop.Address is null ? Label("?") : null;
         Control glyph = icon is not null ? icon : new Avalonia.Controls.Shapes.Path { Data = RouterGlyph,
-            Width = 13, Height = 12, Stretch = Stretch.Uniform, Stroke = MapBrush(RemoteScopeColor),
+            Width = 22, Height = 14, Stretch = Stretch.Uniform, Stroke = MapBrush(RemoteScopeColor),
             StrokeThickness = 1, VerticalAlignment = VerticalAlignment.Center };
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { glyph, label } };
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Children = { glyph, label } };
         ToolTip.SetTip(content, destination ? "宛先" : hop.Address is null ? "応答なし" : "応答した中継点（ルーター）");
         return content;
     }
@@ -183,19 +187,22 @@ internal sealed partial class CommunicationMapWindow
         {
             length += Math.Abs(route[i].X - route[i - 1].X) + Math.Abs(route[i].Y - route[i - 1].Y);
         }
-        int visible = Math.Min(result.Hops.Length, Math.Max(0, (int)(length / 38) - 1));
+        // 宛先の箱は既に図にあるので、線上には中継点だけを追加する。
+        int hopCount = Math.Max(0, result.Hops.Length - (result.Reached ? 1 : 0));
+        int visible = Math.Min(hopCount, Math.Max(0, (int)(length / 51) - 1));
         for (int i = 0; i < visible; i++)
         {
             // 短い線では点の重なりを避け、すべてのホップは下の横スクロール欄に残す。
-            int index = (i + 1) * result.Hops.Length / visible - 1;
+            int index = (i + 1) * hopCount / visible - 1;
             var hop = result.Hops[index];
             var point = MapFlowMotion.Sample(route, (i + 1.0) / (visible + 1), reverse: false);
             IBrush color = MapBrush(hop.Address is null ? Muted : RemoteScopeColor);
             var caption = new TextBlock { Text = hop.Number.ToString(), Foreground = color, FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var marker = new Border { Width = 34, Height = 20, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1.5),
+            double markerWidth = hop.Address is null ? 30 : 43;
+            var marker = new Border { Width = markerWidth, Height = 25, CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1.5),
                 BorderBrush = color, Background = MapBrush(CanvasSurface), Child = TraceHopCaption(hop, result, caption), IsHitTestVisible = false };
-            AddAt(new Point(point.X - 17, point.Y - 10), marker);
+            AddAt(new Point(point.X - markerWidth / 2, point.Y - 12.5), marker);
             _traceMarkers.Add(marker);
         }
     }

@@ -24,11 +24,12 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         DrawScopeBands(graph, drawing);
-        foreach (var edge in graph.Edges)
+        bool edgeSelected = graph.Edges.Any(e => e.Key == _selected);
+        foreach (var edge in graph.Edges.OrderBy(e => e.Key == _selected))
         {
             var points = drawing.Routes[edge.Key];
             _pulseRoutes.Add(edge.Key, points);
-            DrawEdge(graph, edge, points);
+            DrawEdge(graph, edge, points, edgeSelected && edge.Key != _selected);
         }
         foreach (var node in graph.Nodes)
         {
@@ -41,7 +42,6 @@ internal sealed partial class CommunicationMapWindow
     /// @brief PC外のレーンを薄い帯で区切る。ルーターや経路の存在は表さない。
     private void DrawScopeBands(MapGraph graph, MapDrawing drawing)
     {
-        AddAt(new Point(26, 2), ScopeLabel("この PC", external: false));
         // 外部ノードが表示中のときだけ、帯と見出しを敷く。
         if (!graph.Nodes.Any(IsExternal))
         {
@@ -52,14 +52,6 @@ internal sealed partial class CommunicationMapWindow
             Background = MapBrush(RemoteZone), BorderBrush = MapBrush(RemoteScopeColor),
             BorderThickness = new Thickness(1, 0, 0, 0), IsHitTestVisible = false };
         AddAt(new Point(boundary, 0), zone);
-        AddAt(new Point(boundary + 14, 2), ScopeLabel("別ホスト（LAN・インターネット）", external: true));
-    }
-
-    private TextBlock ScopeLabel(string text, bool external)
-    {
-        var caption = SectionTitle(text);
-        caption.Foreground = MapBrush(external ? RemoteScopeColor : LocalScopeColor);
-        return caption;
     }
 
     private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
@@ -67,10 +59,14 @@ internal sealed partial class CommunicationMapWindow
     private static string NodeScope(MapNode node) => IsExternal(node) ? "別ホスト" :
         node.Process is null ? "この PC・プロセス不明" : "この PC・プロセス";
 
-    private void DrawEdge(MapGraph graph, MapEdge edge, MapPoint[] points)
+    private void DrawEdge(MapGraph graph, MapEdge edge, MapPoint[] points, bool dimmed)
     {
         Point[] path = points.Select(p => new Point(p.X, p.Y)).ToArray();
         IBrush color = ProtocolBrush(edge.Protocol);
+        if (dimmed && color is ISolidColorBrush brush)
+        {
+            color = new SolidColorBrush(brush.Color, 0.38);
+        }
         bool selected = _selected == edge.Key;
         // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
         if (selected)
@@ -141,11 +137,10 @@ internal sealed partial class CommunicationMapWindow
             Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
             BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : IsExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
             BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
-            Content = new StackPanel { Spacing = 5,
-                Children = { ScopeLabel(NodeScope(node), IsExternal(node)), name, NodePortSummary(node) } }
+            Content = name
         };
         AutomationProperties.SetName(button, node.Name);
-        ToolTip.SetTip(button, node.Process?.Path ?? node.Name);
+        ToolTip.SetTip(button, node.Name);
         button.Click += (_, _) => Select(node.Key);
         if (node.Process?.Path is { } path)
         {
@@ -186,18 +181,6 @@ internal sealed partial class CommunicationMapWindow
             dot.Click += (_, _) => Select(key);
             AddAt(new Point(position.Point.X - 6, position.Point.Y - 6), dot);
         }
-    }
-
-    /// @brief 別ホストの箱はポート名の候補を短く出す。全件は右ペインで確認できる。
-    private static TextBlock NodePortSummary(MapNode node)
-    {
-        string label = node.Process is { } process ? $"PID {process.Pid}  /  ポート {node.Pins.Length}" : $"ポート {node.Pins.Length}";
-        string? service = node.Process is null
-            ? node.Pins.Select(p => MapPortNames.Resolve(p.Protocol, p.Endpoint.Port)).FirstOrDefault(name => name is not null) : null;
-        var text = Hint(service is null ? label : label + " · " + service + "候補");
-        text.TextWrapping = TextWrapping.NoWrap;
-        text.TextTrimming = TextTrimming.CharacterEllipsis;
-        return text;
     }
 
     /// @brief 線の相手両端に用途名と既知ポートを表示する。ラベルは識別キーには使わない。
@@ -251,6 +234,7 @@ internal sealed partial class CommunicationMapWindow
         }
         _details.Children.Add(Hint(NodeScope(node)));
         _details.Children.Add(SectionTitle(node.Name));
+        _details.Children.Add(Hint($"ポート数: {node.Pins.Length}"));
         if (node.Process is { } process)
         {
             _details.Children.Add(Label($"PID {process.Pid}"));

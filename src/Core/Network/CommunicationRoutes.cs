@@ -9,10 +9,10 @@ internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
 /// @brief 相手の位置に合わせてピンを並べ、交差と重なりの少ない直交経路を選ぶ。
 internal static class CommunicationRoutes
 {
-    private const int Column = 296, Row = 140, Margin = 26, BoxWidth = 174, BoxHeight = 96;
+    private const int Column = 319, Row = 142, Margin = 24, BoxWidth = 158, BoxHeight = 84;
     // 外部レーンと手元のPCの二つのレーンの間で、描画側にも同じ境界を使う。
     internal const int ExternalZoneStart = Margin + (Column * 2) - (Column - BoxWidth) / 2;
-    private static readonly int[] TrackOffsets = [14, 27, 40];
+    private static readonly int[] TrackOffsets = [20, 37, 54, 71];
 
     internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
     {
@@ -40,7 +40,7 @@ internal static class CommunicationRoutes
                 occupied.Add(edge.Key, current);
             }
         }
-        return new(boxes, routes, Margin * 2 + Column * 2 + BoxWidth + 48,
+        return new(boxes, routes, Margin * 2 + Column * 2 + BoxWidth + 80,
             Math.Max(275, Margin * 2 + Math.Max(0, slots - 1) * Row + BoxHeight + 25));
     }
 
@@ -122,7 +122,7 @@ internal static class CommunicationRoutes
         var start = a.Point;
         var end = b.Point;
         var rows = Enumerable.Range(0, slots + 1)
-            .SelectMany(i => new[] { Margin - 16 + Row * i, Margin - 6 + Row * i })
+            .SelectMany(i => new[] { Margin - 16 + Row * i, Margin - 4 + Row * i })
             .OrderBy(y => Math.Abs(start.Y - y) + Math.Abs(end.Y - y))
             .ThenBy(y => Math.Abs((start.Y + end.Y) / 2 - y)).ThenBy(y => y)
             .Take(8).Concat([start.Y, end.Y]).Distinct().ToArray();
@@ -223,7 +223,11 @@ internal static class CommunicationRoutes
                 bool sameStem = (AtPortA && other.AtPortA && A == other.A) || (AtPortB && other.AtPortB && B == other.B);
                 return Math.Max(0, overlap - (sameStem ? TrackOffsets[0] : 0)) * 9;
             }
-            return 0;
+            // 同じ向きに長く並ぶ線は、12 DIP未満の隙間に集中しないようにする。
+            int gap = Vertical ? Math.Abs(A.X - other.A.X) : Math.Abs(A.Y - other.A.Y);
+            int overlapLength = Vertical ? Overlap(A.Y, B.Y, other.A.Y, other.B.Y)
+                : Overlap(A.X, B.X, other.A.X, other.B.X);
+            return gap < 12 ? Math.Min(250, overlapLength * (12 - gap) / 12) : 0;
         }
 
         private static int Overlap(int from1, int to1, int from2, int to2) =>

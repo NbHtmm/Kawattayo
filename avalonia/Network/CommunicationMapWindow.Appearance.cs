@@ -66,15 +66,15 @@ internal sealed partial class CommunicationMapWindow
     private static ResourceDictionary MapPalette(bool dark) => new()
     {
         [Surface] = Brush.Parse(dark ? "#1D2633" : "#FFFFFF"),
-        [CanvasSurface] = Brush.Parse(dark ? "#141D2A" : "#F3F7FB"),
+        [CanvasSurface] = Brush.Parse(dark ? "#11151C" : "#F7F8FA"),
         [Divider] = Brush.Parse(dark ? "#374557" : "#D6E0EC"),
         [Muted] = Brush.Parse(dark ? "#AEC0D5" : "#52657A"),
         [AccentSurface] = Brush.Parse(dark ? "#244361" : "#DCEEFF"),
         [AccentText] = Brush.Parse(dark ? "#D2EBFF" : "#164D7C"),
-        [GridDot] = Brush.Parse(dark ? "#314055" : "#CFDCE9"),
+        [GridDot] = Brush.Parse(dark ? "#202A36" : "#E1E7ED"),
         [PulseRim] = Brush.Parse(dark ? "#FFFFFF" : "#202731"),
-        [TcpColor] = Brush.Parse(dark ? "#65C7FF" : "#135DAB"),
-        [UdpColor] = Brush.Parse(dark ? "#FFBC62" : "#9D420D"),
+        [TcpColor] = Brush.Parse(dark ? "#63CBFF" : "#075CAB"),
+        [UdpColor] = Brush.Parse(dark ? "#FFB354" : "#9C4200"),
         [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
         [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
         [LocalNodeBorder] = Brush.Parse(dark ? "#829197" : "#67737B"),
@@ -83,8 +83,8 @@ internal sealed partial class CommunicationMapWindow
         [RemoteScopeColor] = Brush.Parse(dark ? "#D3B8FF" : "#654389"),
         [ObserveActiveColor] = Brush.Parse(dark ? "#70E0A4" : "#176A42"),
         [ObserveWarningColor] = Brush.Parse(dark ? "#FFC978" : "#8C4409"),
-        [RemoteZone] = Brush.Parse(dark ? "#291F38" : "#EEE5F9"),
-        [RemoteSurface] = Brush.Parse(dark ? "#433356" : "#FFFAFF")
+        [RemoteZone] = Brush.Parse(dark ? "#1D1823" : "#F1EBF7"),
+        [RemoteSurface] = Brush.Parse(dark ? "#282031" : "#FDF9FF")
     };
 
     /// @brief 描画準備と色見本で同じテーマのブラシを使う。
@@ -150,6 +150,7 @@ internal sealed partial class CommunicationMapWindow
         AddLegend(legend, "→ 観測した向き", Muted);
         AddLegend(legend, "●移動＝新しい送受信", Muted);
         AddLegend(legend, "S / C 推定した役割", Muted);
+        AddLegend(legend, "紫枠＝別ホスト", RemoteScopeColor);
         var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
         var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,
             Children = { SectionTitle("接続トポロジー"), _mapCount } };

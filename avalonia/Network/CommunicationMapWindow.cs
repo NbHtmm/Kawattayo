@@ -33,7 +33,7 @@ internal sealed partial class CommunicationMapWindow : Window
     {
         Title = "かわったよ | 通信マップ";
         AutomationProperties.SetAutomationId(this, "CommunicationMap");
-        Width = 1350;
+        Width = 1440;
         Height = 790;
         MinWidth = 755;
         MinHeight = 500;
@@ -46,6 +46,15 @@ internal sealed partial class CommunicationMapWindow : Window
         _timer.Tick += async (_, _) => await Refresh();
         _trafficTimer.Tick += (_, _) => ObserveTrafficTick();
         _motionTimer.Tick += (_, _) => AdvancePulses();
+        _canvas.PointerPressed += (_, args) =>
+        {
+            // 図の背景だけで選択を解除する。ピンや線に対する操作とは分ける。
+            if (ReferenceEquals(args.Source, _canvas) && args.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
+            {
+                _selected = null;
+                Render(true);
+            }
+        };
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); _traceWork?.Cancel(); };
     }
