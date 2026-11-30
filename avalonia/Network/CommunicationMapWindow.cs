@@ -44,6 +44,8 @@ internal sealed partial class CommunicationMapWindow : Window
         ApplyDisplayPreferences();
         UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
+        _trafficTimer.Tick += (_, _) => ObserveTrafficTick();
+        _motionTimer.Tick += (_, _) => AdvancePulses();
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); };
     }
@@ -58,6 +60,7 @@ internal sealed partial class CommunicationMapWindow : Window
             if (_paused)
             {
                 _status.Text = "表示を一時停止中";
+                ClearPulses();
             }
             else
             {
@@ -132,7 +135,7 @@ internal sealed partial class CommunicationMapWindow : Window
             {
                 return;
             }
-            CollectTraffic(data);
+            var batch = CollectTraffic(data, refreshScope: true);
             await EnsureAutomaticObservation(data);
             // 非同期の開始処理中に閉じられた場合はGUIを更新しない。
             if (_closed)
@@ -146,6 +149,7 @@ internal sealed partial class CommunicationMapWindow : Window
             _snapshot = data;
             FillProcesses();
             Render();
+            ShowFlowEvents(batch);
         }
         catch (Exception e)
         {

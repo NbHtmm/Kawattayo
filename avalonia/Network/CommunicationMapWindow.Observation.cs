@@ -133,6 +133,7 @@ internal sealed partial class CommunicationMapWindow
                 return;
             }
             _observer = observer;
+            _trafficTimer.Start();
             _observerIdentities = scope;
             _anchorPid = anchorPid;
             _autoSession = automatic;
@@ -169,12 +170,12 @@ internal sealed partial class CommunicationMapWindow
         _ = Refresh();
     }
 
-    private void CollectTraffic(MapSnapshot snapshot)
+    private MapTraffic[] CollectTraffic(MapSnapshot snapshot, bool refreshScope = false)
     {
-        var now = snapshot.Observed;
+        var now = DateTimeOffset.Now;
         if (_observer is not { } observer)
         {
-            return;
+            return [];
         }
         var batch = observer.Drain().Where(m =>
             snapshot.Processes.TryGetValue(m.Pid, out var current) &&
@@ -187,7 +188,7 @@ internal sealed partial class CommunicationMapWindow
             _recentTraffic.RemoveRange(0, _recentTraffic.Count - 4096);
         }
         // PIDの再利用を避けるため、今回までのイベントは前回の開始時刻で照合してから対象を更新する。
-        if (_autoSession)
+        if (_autoSession && refreshScope)
         {
             _observerIdentities = EligibleIdentities(snapshot);
             observer.UpdateScope(_observerIdentities.Keys);
@@ -207,12 +208,15 @@ internal sealed partial class CommunicationMapWindow
             }
         }
         UpdateObservationStatus();
+        return batch;
     }
 
     private void StopObservation()
     {
         var observer = _observer;
         _observer = null;
+        _trafficTimer.Stop();
+        ClearPulses();
         observer?.Dispose();
         _autoSession = false;
         _observationNotice = "";

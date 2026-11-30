@@ -17,6 +17,7 @@ internal sealed partial class CommunicationMapWindow
     private const string AccentSurface = "Map.AccentSurface";
     private const string AccentText = "Map.AccentText";
     private const string GridDot = "Map.GridDot";
+    private const string PulseRim = "Map.PulseRim";
     private const string TcpColor = "Map.Tcp";
     private const string UdpColor = "Map.Udp";
     private const string SelectionColor = "Map.Selection";
@@ -71,12 +72,13 @@ internal sealed partial class CommunicationMapWindow
         [AccentSurface] = Brush.Parse(dark ? "#244361" : "#DCEEFF"),
         [AccentText] = Brush.Parse(dark ? "#D2EBFF" : "#164D7C"),
         [GridDot] = Brush.Parse(dark ? "#314055" : "#CFDCE9"),
+        [PulseRim] = Brush.Parse(dark ? "#FFFFFF" : "#202731"),
         [TcpColor] = Brush.Parse(dark ? "#65C7FF" : "#135DAB"),
         [UdpColor] = Brush.Parse(dark ? "#FFBC62" : "#9D420D"),
         [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
         [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
-        [LocalNodeBorder] = Brush.Parse(dark ? "#6F99BA" : "#527DA3"),
-        [RemoteNodeBorder] = Brush.Parse(dark ? "#AC91D1" : "#8663AB"),
+        [LocalNodeBorder] = Brush.Parse(dark ? "#829197" : "#67737B"),
+        [RemoteNodeBorder] = Brush.Parse(dark ? "#C5A6DA" : "#88679C"),
         [LocalScopeColor] = Brush.Parse(dark ? "#8BCBF9" : "#275B89"),
         [RemoteScopeColor] = Brush.Parse(dark ? "#D3B8FF" : "#654389"),
         [ObserveActiveColor] = Brush.Parse(dark ? "#70E0A4" : "#176A42"),
@@ -146,6 +148,7 @@ internal sealed partial class CommunicationMapWindow
         AddLegend(legend, "● TCP", TcpColor);
         AddLegend(legend, "◆ UDP", UdpColor);
         AddLegend(legend, "→ 観測した向き", Muted);
+        AddLegend(legend, "●移動＝新しい送受信", Muted);
         AddLegend(legend, "S / C 推定した役割", Muted);
         var panel = new Grid { RowDefinitions = new("Auto,*,Auto") };
         var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,

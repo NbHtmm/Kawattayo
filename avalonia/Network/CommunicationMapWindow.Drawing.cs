@@ -14,6 +14,7 @@ internal sealed partial class CommunicationMapWindow
     {
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset));
         _canvas.Children.Clear();
+        _pulseRoutes.Clear();
         _canvas.Width = drawing.Width;
         _canvas.Height = drawing.Height;
         if (graph.Nodes.Length == 0)
@@ -24,12 +25,15 @@ internal sealed partial class CommunicationMapWindow
         DrawScopeBands(graph, drawing);
         foreach (var edge in graph.Edges)
         {
-            DrawEdge(graph, edge, drawing.Routes[edge.Key]);
+            var points = drawing.Routes[edge.Key];
+            _pulseRoutes.Add(edge.Key, points);
+            DrawEdge(graph, edge, points);
         }
         foreach (var node in graph.Nodes)
         {
             DrawNode(node, drawing.Boxes[node.Key]);
         }
+        AdvancePulses();
     }
 
     /// @brief PC外のレーンを薄い帯で区切る。ルーターや経路の存在は表さない。
@@ -74,11 +78,6 @@ internal sealed partial class CommunicationMapWindow
         }
         var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = selected ? 3 : 2.35,
             IsHitTestVisible = false };
-        // UDPは破線も使い、選択色やテーマに関係なくTCPと区別する。
-        if (edge.Protocol == "UDP")
-        {
-            stroke.StrokeDashArray = new Avalonia.Collections.AvaloniaList<double>(4, 2);
-        }
         _canvas.Children.Add(stroke);
         // 目に見える線より広い当たり判定にして、細い線でも選択できるようにする。
         var hit = new Polyline { Points = path, Stroke = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), StrokeThickness = 12 };
@@ -301,7 +300,7 @@ internal sealed partial class CommunicationMapWindow
             _details.Children.Add(Label($"クライアント（推定）: {client.Name}"));
         }
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
-            "矢印は直近の観測窓でデータが確認できた向きです。"));
+            "矢印は直近の観測方向です。動く点は新しい送受信を示します。"));
         _details.Children.Add(Hint("通信マップは経路の確認用です。パケットの詳細は試験ワークスペースで確認してください。"));
     }
 }
