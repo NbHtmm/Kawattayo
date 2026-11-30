@@ -43,7 +43,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     private readonly TextBlock _verdictLabel = Label("未確定");
 
 
-    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null, Action<Window>? openIntegrations = null)
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null, Action<Window>? openIntegrations = null, Func<string>? winMergeExecutable = null)
     {
         _checkpoints = checkpoints;
         _store = new(dataDirectory);
@@ -53,6 +53,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         _openIntegrations = openIntegrations;
+        _winMergeExecutable = winMergeExecutable ?? (() => "");
         var commands = new List<Button> { WorkspaceSettingsMenu() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (createToolsMenu is not null) commands.Add(createToolsMenu());

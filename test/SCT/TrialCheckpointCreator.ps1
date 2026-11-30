@@ -51,7 +51,7 @@
         })
         Assert-SctEvidencePanel $p $trial $Work $folderA $folderB
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-            'PASS SCT-TW-09: dark creator and mixed baseline, cancel, collection summary, preview, search, collapse and historical view.')
+            'PASS SCT-TW-09: dark creator and mixed baseline, cancel, collection summary, preview, search, collapse, embedded event log, evidence diff and historical view.')
     } finally { Stop-SctPreferenceFixture $p }
 }
 
@@ -121,6 +121,8 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
     [void](Wait-SctUi 'evidence expanded with same collection' {
         Get-SctUiLabel $Trial '保存 2 件  ·  削除 1 件  ·  未保存 0 件'
     })
+    Assert-SctEmbeddedEventLog $Process $Trial
+    Assert-SctEvidenceDiff $Process $Trial $Work $First
     Invoke-SctUiButton $Trial '合格'
     [void](Wait-SctUi 'first run complete' { Get-SctUiLabel $Trial '再試験を開始' })
     Invoke-SctUiButton $Trial '再試験を開始'
@@ -139,5 +141,53 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
     [void](Wait-SctUi 'failed outcome completes and saves in one click' {
         $row = Read-TrialRows (Join-Path $Work 'sample-test_result.csv')
         $row.合否 -ceq '不合格' -and $row.完了日時
+    })
+}
+
+function Assert-SctEmbeddedEventLog($Process,$Trial) {
+    Invoke-SctUiButton $Trial 'イベントログ…'
+    $dialog = Wait-SctUi 'embedded event log window' { Get-SctOwnedWindow $Process.Id '試験のWindowsイベントログ' }
+    [void](Wait-SctUi 'log query finished' {
+        $button = Get-SctUiLabel $dialog '再読込'
+        $button -and $button.Current.IsEnabled
+    })
+    $timeResult = Get-SctUiLabel $dialog '試験時間内に重大・エラー・警告は見つかりませんでした。'
+    if (!$timeResult) {
+        # 試験時間内の偶発イベントは本文を取得せずに件数表示だけを確認する。
+        $timeResult = Get-SctUiLabel $dialog '重大・エラー・警告：' -Prefix
+    }
+    if (!$timeResult) {
+        $err = Get-SctUiLabel $dialog '読み込めません：' -Prefix
+        throw ('No event query result: ' + $err.Current.Name)
+    }
+    Invoke-SctUiButton $dialog '閉じる'
+    [void](Wait-SctUi 'event dialog closed' { !(Get-SctOwnedWindow $Process.Id '試験のWindowsイベントログ') })
+}
+
+function Assert-SctEvidenceDiff($Process,$Trial,[string]$Work,[string]$First) {
+    $common = Open-SctExternalIntegrations $Process $Trial 'Gitと連携'
+    Assert-SctWinMergeIntegration $Process $common $Work
+    $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    $path = Join-Path $First 'startup.log'
+    [IO.File]::AppendAllText($path, [Environment]::NewLine + '[INFO] second capture')
+    Invoke-SctUiButton $Trial '変更ファイルを収集'
+    [void](Wait-SctUi 'second capture contains updated file' {
+        $action = Get-SctUiLabel $Trial '変更ファイルを収集'
+        $copies = @(Get-ChildItem -LiteralPath (Join-Path $Work 'app/trial-evidence') -Recurse -Filter 'startup.log' -File)
+        $action -and $action.Current.IsEnabled -and $copies.Count -eq 2
+    })
+    $row = Wait-SctUi 'target evidence row' { Get-SctUiLabel $Trial '01-logs\startup.log ｜ 収集済み' }
+    Show-SctTargetContextMenu $Trial $row $Process.Id
+    Invoke-TrialMenuItem $Process.Id '差分'
+    $log = Join-Path $Work 'comparison fixture/args.txt'
+    [void](Wait-SctUi 'right click diff launched with both historical captures' {
+        if (!(Test-Path -LiteralPath $log)) { return }
+        $argsRead = [IO.File]::ReadAllLines($log)
+        if ($argsRead.Length -ne 5 -or ($argsRead[0..2] -join ' ') -cne '/wl /wr /u') { return }
+        if ($argsRead[3] -ieq $argsRead[4] -or
+            [IO.Path]::GetFileName($argsRead[3]) -ne 'startup.log' -or [IO.Path]::GetFileName($argsRead[4]) -ne 'startup.log') { return }
+        $previous = [IO.File]::ReadAllText($argsRead[3])
+        $recent = [IO.File]::ReadAllText($argsRead[4])
+        !$previous.Contains('second capture') -and $recent.Contains('second capture')
     })
 }

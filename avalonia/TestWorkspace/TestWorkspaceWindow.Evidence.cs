@@ -80,7 +80,8 @@ internal sealed partial class TestWorkspaceWindow
         DockPanel.SetDock(caption, Dock.Left);
         _basisRow = new DockPanel { MaxWidth = 450, HorizontalAlignment = HorizontalAlignment.Left,
             Children = { Right(reload), caption, _baseline } };
-        _captureCommands = Bar(_collectEvidence, _cancelCollection, _pasteEvidence);
+        _eventLog = Button("イベントログ…", ShowEventLog);
+        _captureCommands = Bar(_collectEvidence, _cancelCollection, _pasteEvidence, _eventLog);
         _captureCommands.VerticalAlignment = VerticalAlignment.Center;
         var toolbar = new Grid { ColumnDefinitions = new("*,Auto"), RowDefinitions = new("Auto,Auto,Auto"),
             RowSpacing = 3, Margin = new Thickness(0, 0, 0, 8) };
@@ -151,9 +152,11 @@ internal sealed partial class TestWorkspaceWindow
         bool usableBaseline = _baseline.SelectedItem is ListBoxItem { Tag: CheckpointInfo };
         bool historical = _evidenceRun is not null && _evidenceRun != Current;
         _backToLatest.IsVisible = historical;
-        _basisRow.IsVisible = _captureCommands.IsVisible = !historical;
+        _basisRow.IsVisible = !historical;
+        _collectEvidence.IsVisible = _pasteEvidence.IsVisible = !historical;
         _collectEvidence.IsEnabled = !_busy && recording && usableBaseline;
         _pasteEvidence.IsEnabled = !_busy && recording;
+        _eventLog.IsEnabled = !_busy && _evidenceRun is not null;
         _cancelCollection.IsVisible = _collection is not null;
         _evidenceSearchRow.IsVisible = _capture is not null;
         _query.IsEnabled = _searchEvidence.IsEnabled = !_busy && _capture is not null;
@@ -353,6 +356,7 @@ internal sealed partial class TestWorkspaceWindow
         var title = $"{file.Name} ｜ {file.Status}";
         AutomationProperties.SetName(row, title);
         ToolTip.SetTip(row, file.Error is { } error ? $"{title}\n{error}" : title);
+        AttachEvidenceMenu(row, file, _evidenceRun, _capture);
         return row;
     }
 

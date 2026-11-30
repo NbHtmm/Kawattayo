@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -34,7 +33,7 @@ internal sealed partial class DesktopWindow
             try
             {
                 var value = path.Text?.Trim() ?? "";
-                __state.WinMergeExecutable = value.Length == 0 ? "" : ResolveWinMerge(value);
+                __state.WinMergeExecutable = value.Length == 0 ? "" : WinMergeIntegration.ResolveExecutable(value);
                 __monitor.UpdateSettings();
                 compare.IsEnabled = __state.WinMergeExecutable.Length != 0;
                 status.Text = compare.IsEnabled ? "WinMergeを登録しました。" : "WinMergeの登録を解除しました。";
@@ -69,8 +68,7 @@ internal sealed partial class DesktopWindow
                 {
                     throw new IOException("存在するファイルを2つ指定してください。");
                 }
-                var exe = ResolveWinMerge(__state.WinMergeExecutable);
-                using var process = Process.Start(WinMergeStartInfo(exe, a, b)) ?? throw new IOException("WinMergeを起動できません。");
+                WinMergeIntegration.Open(__state.WinMergeExecutable, a, b);
                 dialog.Close();
             }
             catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -97,28 +95,5 @@ internal sealed partial class DesktopWindow
         };
         DockPanel.SetDock(browse, Dock.Right);
         return new DockPanel { Children = { browse, field } };
-    }
-
-    private static string ResolveWinMerge(string raw)
-    {
-        var path = Checkpoints.NormalizeTarget(raw);
-        if (path.StartsWith(@"\\") ||
-            !new[] { "WinMergeU.exe", "WinMerge.exe" }.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase) ||
-            !File.Exists(path))
-        {
-            throw new ArgumentException("このPCにある WinMergeU.exe または WinMerge.exe を選んでください。");
-        }
-        return path;
-    }
-
-    internal static ProcessStartInfo WinMergeStartInfo(string executable, string left, string right)
-    {
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
-        // 各パスを個別引数として渡す。/wl・/wr は双方読み取り専用、/u は比較先を履歴に残さない。
-        foreach (var arg in new[] { "/wl", "/wr", "/u", left, right })
-        {
-            start.ArgumentList.Add(arg);
-        }
-        return start;
     }
 }
