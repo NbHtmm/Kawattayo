@@ -1,7 +1,9 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
@@ -10,20 +12,26 @@ namespace ShareFileWatch;
 
 internal sealed partial class TestWorkspaceWindow
 {
-    private readonly ComboBox _baseline = new() { MinWidth = 135, MaxWidth = 240 };
-    private readonly ComboBox _captures = new() { MinWidth = 125 };
+    private readonly ComboBox _baseline = new() { MinWidth = 105 };
+    private readonly ComboBox _captures = new() { MinWidth = 95, PlaceholderText = "収集結果なし" };
     private readonly ListBox _files = new();
     private readonly ListBox _hits = new();
-    private readonly TextBox _query = new() { PlaceholderText = "収集済みログを検索", MinWidth = 150 };
+    private readonly TextBox _query = new() { PlaceholderText = "検索語を入力", MinWidth = 35 };
     private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas") };
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
     private readonly TextBlock _evidenceTitle = Label("エビデンス");
     private readonly TextBlock _evidenceNote = Label("");
     private readonly TextBlock _captureSummary = Label("");
+    private readonly TextBlock _evidenceHint = Label("");
+    private readonly TextBlock _searchFeedback = Label("");
+    private Button _collectEvidence = null!, _cancelCollection = null!, _pasteEvidence = null!,
+        _searchEvidence = null!, _backToLatest = null!, _clearSearch = null!;
     private GridLength _expandedEvidenceHeight = new(1, GridUnitType.Star);
     private Action<bool>? _evidenceExpansion;
     private Button _evidenceToggle = null!;
-    private readonly TextBlock _historical = Label("");
+    private DockPanel _evidenceSearchRow = null!, _basisRow = null!;
+    private WrapPanel _captureCommands = null!;
+    private readonly TextBlock _evidenceEmpty = Label("");
     private readonly DockPanel _evidenceBody = new();
     private Bitmap? _bitmap;
     private TrialRun? _evidenceRun;
@@ -37,25 +45,127 @@ internal sealed partial class TestWorkspaceWindow
     {
         _evidenceExpansion = expansion;
         _evidenceToggle = Button("▾", () => { SetEvidenceExpanded(!_evidenceBody.IsVisible); return Task.CompletedTask; });
-        Avalonia.Automation.AutomationProperties.SetName(_evidenceToggle, "エビデンスの折りたたみ");
+        AutomationProperties.SetName(_evidenceToggle, "エビデンスの折りたたみ");
         ToolTip.SetTip(_evidenceToggle, "エビデンスを折りたたむ／展開する");
         _evidenceTitle.FontWeight = FontWeight.SemiBold;
-        var header = Bar(_evidenceToggle, _evidenceTitle, Label(" 収集基準 "), _baseline,
-            Button("基準を再読込", () => { RefreshBaseline(); return Task.CompletedTask; }),
-            _captureSummary, Button("差分を収集", Collect), Button("収集を中止", () => { _collection?.Cancel(); return Task.CompletedTask; }), Button("画像を貼り付け…", PasteImage));
-        var second = Bar(Label("収集回 "), _captures, Button("今回のエビデンスに戻る", () => { ShowCapture(Current); return Task.CompletedTask; }), _historical);
-        var panes = new Grid { ColumnDefinitions = new("0.9*,5,3.4*") };
-        Place(panes, _files, 0); Place(panes, Split(false), 1);
-        var preview = new Grid();
-        preview.Children.Add(_log); preview.Children.Add(_image);
-        _image.IsVisible = false;
-        _hits.IsVisible = false; _hits.MaxHeight = 110;
-        Place(panes, new DockPanel { Children = {
-            Top(Bar(_query, Button("検索", () => Search(_query.Text)), Button("検索結果を閉じる", () => { _hits.IsVisible = false; return Task.CompletedTask; }))),
-            Top(_evidenceNote), Top(_hits), preview } }, 2);
-        _evidenceBody.Children.Add(Top(second)); _evidenceBody.Children.Add(panes);
-        return new Border { [!Border.BorderBrushProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelBorder), BorderThickness = new Thickness(1), Margin = new Thickness(2),
-            Child = new DockPanel { Children = { Top(new Border { [!Border.BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelHeader), Child = header }), _evidenceBody } } };
+        _backToLatest = Button("最新の試験に戻る", () => { ShowCapture(Current); return Task.CompletedTask; });
+        var header = new WrapPanel { Margin = new Thickness(5, 2), Children = { _evidenceToggle, _evidenceTitle, _backToLatest } };
+        _evidenceTitle.Margin = new Thickness(1, 0, 8, 0);
+        _evidenceBody.Margin = new Thickness(6);
+        _evidenceBody.Children.Add(Top(BuildEvidenceActions()));
+        _evidenceBody.Children.Add(Top(BuildCaptureSelector()));
+        _evidenceBody.Children.Add(BuildEvidencePreview());
+        return new Border
+        {
+            [!Border.BorderBrushProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelBorder),
+            BorderThickness = new Thickness(1), Margin = new Thickness(2),
+            Child = new DockPanel { Children = {
+                Top(new Border { [!Border.BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelHeader), Child = header }), _evidenceBody } }
+        };
+    }
+
+    private Control BuildEvidenceActions()
+    {
+        var reload = Button("↻", () => { RefreshBaseline(); return Task.CompletedTask; });
+        AutomationProperties.SetName(reload, "チェックポイント一覧を更新");
+        ToolTip.SetTip(reload, "チェックポイント一覧を更新");
+        AutomationProperties.SetName(_baseline, "比較基準");
+        _collectEvidence = Button("変更ファイルを収集", Collect);
+        _collectEvidence.Classes.Add("accent");
+        _cancelCollection = Button("中止", () => { _collection?.Cancel(); return Task.CompletedTask; });
+        _pasteEvidence = Button("画像を追加…", PasteImage);
+        ToolTip.SetTip(_pasteEvidence, "クリップボードから画像を追加");
+        var caption = Caption("比較基準");
+        DockPanel.SetDock(caption, Dock.Left);
+        _basisRow = new DockPanel { MaxWidth = 450, HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { Right(reload), caption, _baseline } };
+        _captureCommands = Bar(_collectEvidence, _cancelCollection, _pasteEvidence);
+        _captureCommands.VerticalAlignment = VerticalAlignment.Center;
+        var toolbar = new Grid { ColumnDefinitions = new("*,Auto"), RowDefinitions = new("Auto,Auto,Auto"),
+            RowSpacing = 3, Margin = new Thickness(0, 0, 0, 8) };
+        Place(toolbar, _basisRow, 0); Place(toolbar, _captureCommands, 0, 1); Place(toolbar, _evidenceHint, 0, 2);
+        Grid.SetColumnSpan(_evidenceHint, 2);
+        ArrangeEvidenceToolbar(false);
+        toolbar.SizeChanged += (_, e) => ArrangeEvidenceToolbar(e.NewSize.Width >= 650);
+        return toolbar;
+    }
+
+    private void ArrangeEvidenceToolbar(bool wide)
+    {
+        // 狭い画面でもメイン操作を横にはみ出させない。通常幅は1行にまとめてプレビューに高さを渡す。
+        Grid.SetColumnSpan(_basisRow, wide ? 1 : 2);
+        Grid.SetColumn(_captureCommands, wide ? 1 : 0);
+        Grid.SetColumnSpan(_captureCommands, wide ? 1 : 2);
+        Grid.SetRow(_captureCommands, wide ? 0 : 1);
+    }
+
+    private Control BuildCaptureSelector()
+    {
+        AutomationProperties.SetName(_captures, "収集結果");
+        var selector = Bar(Caption("収集結果"), _captures, _captureSummary);
+        _captures.MaxWidth = 175;
+        _captureSummary.Margin = new Thickness(8, 2, 0, 2);
+        selector.Margin = new Thickness(0, 0, 0, 6);
+        return selector;
+    }
+
+    private Control BuildEvidencePreview()
+    {
+        AutomationProperties.SetName(_query, "ログの検索語");
+        AutomationProperties.SetName(_files, "収集したファイル");
+        AutomationProperties.SetName(_log, "ログプレビュー");
+        TableRowSurface.ApplyListStyle(_files);
+        _searchEvidence = Button("ログを検索", () => Search(_query.Text));
+        _clearSearch = Button("結果を閉じる", () => { ClearSearch(); return Task.CompletedTask; });
+        _evidenceSearchRow = new DockPanel { Children = { Right(_searchEvidence), _query } };
+        var searchResults = new DockPanel { Children = { Right(_clearSearch), _searchFeedback } };
+        _hits.MaxHeight = 90;
+        _evidenceEmpty.Margin = new Thickness(8);
+        var viewer = new Grid { Children = { _evidenceEmpty, _log, _image } };
+        var preview = new DockPanel { Children = { Top(_evidenceSearchRow), Top(searchResults), Top(_hits), Top(_evidenceNote), viewer } };
+        var panes = new Grid { ColumnDefinitions = new("1.25*,5,2.75*") };
+        Place(panes, Section("ファイル一覧", _files), 0);
+        Place(panes, Split(false), 1);
+        Place(panes, Section("プレビュー", preview), 2);
+        return panes;
+    }
+
+    private static TextBlock Caption(string text)
+    {
+        var label = Label(text);
+        label.Width = 67;
+        label.FontWeight = FontWeight.SemiBold;
+        return label;
+    }
+
+    private void RefreshEvidenceActions()
+    {
+        bool recording = Active is { } active && active == _evidenceRun;
+        bool usableBaseline = _baseline.SelectedItem is ListBoxItem { Tag: CheckpointInfo };
+        bool historical = _evidenceRun is not null && _evidenceRun != Current;
+        _backToLatest.IsVisible = historical;
+        _basisRow.IsVisible = _captureCommands.IsVisible = !historical;
+        _collectEvidence.IsEnabled = !_busy && recording && usableBaseline;
+        _pasteEvidence.IsEnabled = !_busy && recording;
+        _cancelCollection.IsVisible = _collection is not null;
+        _evidenceSearchRow.IsVisible = _capture is not null;
+        _query.IsEnabled = _searchEvidence.IsEnabled = !_busy && _capture is not null;
+        _captures.IsEnabled = _evidenceRun?.Captures.Count > 0;
+        _evidenceHint.Text = historical ? "過去の試験結果を表示中。追加・収集はできません。" :
+            _collection is not null ? "比較基準からの変更を確認中…" :
+            recording ? usableBaseline ? "比較基準以降に追加・更新されたファイルを保存します。" :
+                "比較基準がありません。画像の追加はできます。" :
+            _case is null ? "試験項目を選んでください。" :
+            _evidenceRun is not null ? "収集結果を閲覧できます。新たに収集するには試験を開始してください。" :
+            _baseline.SelectedItem is ListBoxItem { Tag: null } && _preferences.EvidenceRoots.Length == 0
+                ? "自動で比較基準を作るには「設定」で収集元を指定してください。"
+                : "比較基準を選んだら「試験開始」を押してください。";
+    }
+
+    private void ClearSearch()
+    {
+        _hits.ItemsSource = null;
+        _hits.IsVisible = _clearSearch.IsVisible = _searchFeedback.IsVisible = false;
     }
 
     private void SetEvidenceExpanded(bool expanded)
@@ -95,6 +205,7 @@ internal sealed partial class TestWorkspaceWindow
         {
             if (_refreshing || _changingEvidence || Active is not null) return;
             _selectedBaseline = ((_baseline.SelectedItem as ListBoxItem)?.Tag as CheckpointInfo)?.Id;
+            RefreshEvidenceActions();
         };
         _captures.SelectionChanged += (_, _) =>
         {
@@ -146,7 +257,7 @@ internal sealed partial class TestWorkspaceWindow
             var options = new List<ListBoxItem>();
             if (Active is null)
             {
-                options.Add(new() { Content = "試験開始時の状態（自動）" });
+                options.Add(new() { Content = "試験開始時の状態を記録（自動）" });
                 options.AddRange(available.Select(BaselineOption));
             }
             else
@@ -160,7 +271,7 @@ internal sealed partial class TestWorkspaceWindow
             _baseline.IsEnabled = _case is not null && Active is null;
         }
         catch (Exception e) { _status.Text = e.Message; }
-        finally { _changingEvidence = false; }
+        finally { _changingEvidence = false; RefreshEvidenceActions(); }
     }
 
     private static ListBoxItem BaselineOption(CheckpointInfo p)
@@ -170,14 +281,13 @@ internal sealed partial class TestWorkspaceWindow
         return row;
     }
 
-        private static string[] BaselineIds(TrialRun run) =>
+    private static string[] BaselineIds(TrialRun run) =>
         run.Baselines.Length > 0 ? run.Baselines : run.Baseline.Length > 0 ? [run.Baseline] : [];
 
     private void ShowCapture(TrialRun? run)
     {
         _evidenceRun = run;
-        _historical.Text = run is not null && run != Current ? "履歴の閲覧中（収集不可）" : "";
-        _evidenceTitle.Text = run is null ? "エビデンス" : $"エビデンス（第{run.Number}回）";
+        _evidenceTitle.Text = run is null ? "エビデンス" : $"エビデンス · 試験 {run.Number} 回目";
         _changingEvidence = true;
         try
         {
@@ -193,24 +303,44 @@ internal sealed partial class TestWorkspaceWindow
     private void ShowFiles()
     {
         _previewGeneration++;
-        _hits.ItemsSource = null; _hits.IsVisible = false;
+        ClearSearch();
         ClearPreview();
         var files = _capture?.Files ?? [];
-        _files.ItemsSource = files.Select(f =>
-        {
-            var title = $"{f.Name}  [{f.Status}]";
-            var row = new ListBoxItem { Content = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis }, Tag = f };
-            ToolTip.SetTip(row, f.Error is { } error ? $"{title}\n{error}" : title);
-            return row;
-        }).ToArray();
-        _evidenceNote.Text = _capture is null ? "まだエビデンスがありません。" : "ファイルを選択すると内容を表示します。";
-        _captureSummary.Text = _capture is null ? "" :
-            $" 差分 {files.Count}　新規 {files.Count(f => f.ChangeKind == "Added")}　更新 {files.Count(f => f.ChangeKind == "Updated")}　失敗等 {files.Count(f => f.Status is "収集失敗" or "確認不可")}　削除 {files.Count(f => f.Status == "削除・記録のみ")} ";
+        _files.ItemsSource = files.Select(FileRow).ToArray();
+        _captureSummary.Text = _capture is null ? "まだ収集結果はありません。" : DescribeCapture(files);
+        _evidenceNote.Text = "";
+        _evidenceEmpty.Text = files.Count > 0 ? "左の一覧からファイルを選んでください。" :
+            _capture is not null ? "この収集結果に表示するファイルはありません。" :
+            Active is not null && Active == _evidenceRun ? "収集または画像追加の結果がここに表示されます。" :
+            "収集結果を選ぶと、ファイルを確認できます。";
+        RefreshEvidenceActions();
     }
+
+    private ListBoxItem FileRow(TrialArtifact file)
+    {
+        var name = new TextBlock { Text = file.Name, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeight.SemiBold };
+        TextBlock status = Label(file.Status);
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
+        status.TextWrapping = TextWrapping.NoWrap;
+        var stack = new StackPanel { Margin = new Thickness(4, 3), Children = { name, status } };
+        var row = new ListBoxItem { Content = new TableRowSurface(_files, stack), Tag = file };
+        var title = $"{file.Name} ｜ {file.Status}";
+        AutomationProperties.SetName(row, title);
+        ToolTip.SetTip(row, file.Error is { } error ? $"{title}\n{error}" : title);
+        return row;
+    }
+
+    private static string DescribeCapture(IReadOnlyList<TrialArtifact> files) =>
+        $"保存 {files.Count(f => f.Status == "収集済み")} 件  ·  削除 {files.Count(f => f.Status == "削除・記録のみ")} 件  ·  未保存 {files.Count(f => f.Status is "収集失敗" or "確認不可")} 件";
 
     private void ClearPreview()
     {
-        _image.Source = null; _bitmap?.Dispose(); _bitmap = null; _image.IsVisible = false; _log.IsVisible = true; _log.Text = "";
+        _image.Source = null;
+        _bitmap?.Dispose();
+        _bitmap = null;
+        _image.IsVisible = _log.IsVisible = false;
+        _evidenceEmpty.IsVisible = true;
+        _log.Text = "";
     }
 
     private async Task Collect()
@@ -222,6 +352,7 @@ internal sealed partial class TestWorkspaceWindow
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop);
             _collection = linked;
+            RefreshEvidenceActions();
             string id = Guid.NewGuid().ToString("N");
             _status.Text = "差分を収集中…";
             try
@@ -237,14 +368,18 @@ internal sealed partial class TestWorkspaceWindow
 
     private Task ViewHistoricalEvidence()
     {
-        if (!_busy && Viewed is { } run) ShowCapture(run);
+        if (!_busy && Viewed is { } run)
+        {
+            ShowCapture(run);
+            SetEvidenceExpanded(true);
+        }
         return Task.CompletedTask;
     }
 
     private async Task Search(string? input)
     {
         var query = input?.Trim();
-        if (string.IsNullOrEmpty(query)) { _status.Text = "検索する文字列を選択してください。"; return; }
+        if (string.IsNullOrEmpty(query)) { _status.Text = "検索語を入力するか、試験規格で文字列を選んでください。"; return; }
         if (query.Contains('\n') || query.Contains('\r')) { _status.Text = "検索する文字列は1行にしてください。"; return; }
         if (_capture is not { } capture) { _status.Text = "先にエビデンスを収集してください。"; return; }
         _query.Text = query;
@@ -257,7 +392,9 @@ internal sealed partial class TestWorkspaceWindow
             _hits.ItemsSource = result.Rows.Select(m => new ListBoxItem { Content = $"{m.File.Name}:{m.Line}  {m.Context}", Tag = m }).ToArray();
             _hits.IsVisible = result.Rows.Length > 0;
             if (result.Rows.Length > 0) _hits.SelectedIndex = 0;
-            _status.Text = $"検索結果 {result.Rows.Length} 件{(result.Limited ? "（表示上限）" : "")} ／ 読取不能・上限超過 {result.Skipped} 件";
+            _searchFeedback.Text = $"一致 {result.Rows.Length} 件{(result.Limited ? "（表示上限）" : "")}" +
+                (result.Skipped > 0 ? $" ／ 検索できないファイル {result.Skipped} 件" : "");
+            _clearSearch.IsVisible = _searchFeedback.IsVisible = true;
         });
     }
 
@@ -266,7 +403,9 @@ internal sealed partial class TestWorkspaceWindow
         int generation = ++_previewGeneration;
         var capture = _capture;
         if (capture is null) return;
-        ClearPreview(); _evidenceNote.Text = $"{item.Name} ｜ {item.Status} ｜ {capture.At:HH:mm:ss} {item.Error}";
+        ClearPreview();
+        _evidenceNote.Text = $"{item.Name} ｜ {item.Status}";
+        _evidenceEmpty.Text = item.Error ?? (item.Status == "収集済み" ? "読み込み中…" : "このファイルは保存されていません。");
         if (item.Status != "収集済み") return;
         try
         {
@@ -282,7 +421,7 @@ internal sealed partial class TestWorkspaceWindow
                     throw new IOException("対応外の画像、または画素数の上限超過です。");
                 using var imageStream = new MemoryStream(bytes);
                 _bitmap = Bitmap.DecodeToWidth(imageStream, Math.Min(1400, codec.Info.Width));
-                _image.Source = _bitmap; _image.IsVisible = true; _log.IsVisible = false;
+                _image.Source = _bitmap; _image.IsVisible = true; _evidenceEmpty.IsVisible = false;
             }
             else if (TrialEvidence.Extensions(_preferences.TextExtensions).Contains(extension))
             {
@@ -290,15 +429,17 @@ internal sealed partial class TestWorkspaceWindow
                 var snippet = await Task.Run(() => LogContext(TrialCsv.Decode(bytes), line, query));
                 if (generation != _previewGeneration) return;
                 _log.Text = snippet.Text;
+                _evidenceEmpty.IsVisible = false;
+                _log.IsVisible = true;
                 if (snippet.Start >= 0)
                 {
                     _log.Focus(); _log.CaretIndex = snippet.Start;
                     _log.SelectionStart = snippet.Start; _log.SelectionEnd = snippet.Start + (query?.Length ?? 0);
                 }
             }
-            else _evidenceNote.Text += " ｜ プレビュー対象外（設定から拡張子を追加できます）";
+            else _evidenceEmpty.Text = "プレビュー対象外です。「設定」で拡張子を指定できます。";
         }
-        catch (Exception e) when (generation == _previewGeneration && !_lifetime.IsCancellationRequested) { _evidenceNote.Text += " ｜ " + e.Message; }
+        catch (Exception e) when (generation == _previewGeneration && !_lifetime.IsCancellationRequested) { _evidenceEmpty.Text = e.Message; }
         catch (Exception) when (generation != _previewGeneration || _lifetime.IsCancellationRequested) { }
     }
 

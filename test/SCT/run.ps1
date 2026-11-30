@@ -291,7 +291,8 @@ try {
             if ($result.id -eq 'SCT-TW-09') {
                 $result.testCode = 'test/SCT/TrialCheckpointCreator.ps1'
                 $result.evidence = @('SCT-TW-09/observations.txt','SCT-TW-09/Kawattayo-Checkpoint-Create.png',
-                    'SCT-TW-09/Kawattayo-Trial-Checkpoint.png' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
+                    'SCT-TW-09/Kawattayo-Trial-Checkpoint.png',
+                    'SCT-TW-09/Kawattayo-Evidence-Before.png','SCT-TW-09/Kawattayo-Evidence-Results.png' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
             }
             if ($result.id -eq 'SCT-TW-08') {
                 $result.testCode = 'test/SCT/CollectorMultiTarget.ps1'

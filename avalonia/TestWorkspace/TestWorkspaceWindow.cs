@@ -315,9 +315,10 @@ internal sealed partial class TestWorkspaceWindow : Window
     {
         if (_busy) return;
         _busy = true;
+        RefreshEvidenceActions();
         try { await task(_lifetime.Token); }
         catch (OperationCanceledException) { }
         catch (Exception e) { if (!_lifetime.IsCancellationRequested) _status.Text = e.Message; }
-        finally { _busy = false; }
+        finally { _busy = false; RefreshEvidenceActions(); }
     }
 }

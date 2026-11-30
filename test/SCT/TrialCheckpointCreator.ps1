@@ -40,17 +40,18 @@
         Save-SctCheckpointWindow $p.Id $editor (Join-Path $Work 'Kawattayo-Checkpoint-Create.png')
         Invoke-SctUiButton $editor '作成'
         [void](Wait-SctUi 'created checkpoint selected as evidence baseline' {
-            Get-SctUiLabel $trial '起動前のログと設定 / 3対象 / ' -Prefix
+            (Get-SctUiLabel $trial '比較基準を選んだら「試験開始」を押してください。')
         })
         Save-SctCheckpointWindow $p.Id $trial (Join-Path $Work 'Kawattayo-Trial-Checkpoint.png')
         $dismiss = Open-SctCheckpointCreator $p $trial
         Invoke-SctUiButton $dismiss 'キャンセル'
         [void](Wait-SctUi 'cancel leaves baseline unchanged' {
             !(Get-SctOwnedWindow $p.Id 'かわったよ | チェックポイント作成') -and
-                (Get-SctUiLabel $trial '起動前のログと設定 / 3対象 / ' -Prefix)
+                ((Get-SctUiLabel $trial '比較基準を選んだら「試験開始」を押してください。'))
         })
+        Assert-SctEvidencePanel $p $trial $Work $folderA $folderB
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-            'PASS SCT-TW-09: trial opens dark creator, picks two folders and a file, selects saved baseline, and supports cancel.')
+            'PASS SCT-TW-09: dark creator and mixed baseline, cancel, collection summary, preview, search, collapse and historical view.')
     } finally { Stop-SctPreferenceFixture $p }
 }
 
@@ -68,4 +69,60 @@ function Save-SctCheckpointWindow([int]$ProcessId,$Window,[string]$Path) {
         finally { $graphics.ReleaseHdc($dc) }
         $bitmap.Save($Path,[Drawing.Imaging.ImageFormat]::Png)
     } finally { $graphics.Dispose(); $bitmap.Dispose() }
+}
+
+function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[string]$Second) {
+    [void](Wait-SctUi 'pre-trial evidence guidance' {
+        (Get-SctUiLabel $Trial '比較基準を選んだら「試験開始」を押してください。') -and
+        !(Get-SctUiLabel $Trial 'ログを検索')
+    })
+    Save-SctCheckpointWindow $Process.Id $Trial (Join-Path $Work 'Kawattayo-Evidence-Before.png')
+    Invoke-SctUiButton $Trial '試験開始'
+    [void](Wait-SctUi 'collect is enabled on the active trial' {
+        $action = Get-SctUiLabel $Trial '変更ファイルを収集'
+        $action -and $action.Current.IsEnabled
+    })
+    [IO.File]::AppendAllText((Join-Path $First 'startup.log'), "`r`n[INFO] device initialization complete")
+    [IO.File]::WriteAllText((Join-Path $First 'timings.log'), '[INFO] startup duration 470 ms')
+    [IO.File]::Delete((Join-Path $Second 'startup.log'))
+    Invoke-SctUiButton $Trial '変更ファイルを収集'
+    [void](Wait-SctUi 'summary distinguishes saved and deleted files' {
+        Get-SctUiLabel $Trial '保存 2 件  ·  削除 1 件  ·  未保存 0 件'
+    })
+    Set-SctCollectorText $Trial 'ログの検索語' 'initialization'
+    Invoke-SctUiButton $Trial 'ログを検索'
+    [void](Wait-SctUi 'inline match count and displayed preview' {
+        $edit = Get-SctCollectorEdit $Trial 'ログプレビュー'
+        (Get-SctUiLabel $Trial '一致 1 件') -and $edit -and
+            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('device initialization complete')
+    })
+    Save-SctCheckpointWindow $Process.Id $Trial (Join-Path $Work 'Kawattayo-Evidence-Results.png')
+    Set-SctCollectorText $Trial 'ログの検索語' 'not-found-in-the-logs'
+    Invoke-SctUiButton $Trial 'ログを検索'
+    [void](Wait-SctUi 'zero-result search feedback' { Get-SctUiLabel $Trial '一致 0 件' })
+    Invoke-SctUiButton $Trial '結果を閉じる'
+    [void](Wait-SctUi 'search dismissed' { !(Get-SctUiLabel $Trial '結果を閉じる') })
+    Invoke-SctUiButton $Trial 'エビデンスの折りたたみ'
+    [void](Wait-SctUi 'evidence content collapsed' { !(Get-SctUiLabel $Trial '変更ファイルを収集') })
+    Invoke-SctUiButton $Trial 'エビデンスの折りたたみ'
+    [void](Wait-SctUi 'evidence expanded with same collection' {
+        Get-SctUiLabel $Trial '保存 2 件  ·  削除 1 件  ·  未保存 0 件'
+    })
+    $verdict = Get-TrialControl $Trial 'TrialVerdict'
+    $verdict.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Get-SctDownloadSelection $Trial '合格').Select()
+    Invoke-SctUiButton $Trial '判定を記録'
+    [void](Wait-SctUi 'first run complete' { Get-SctUiLabel $Trial '再試験を開始' })
+    Invoke-SctUiButton $Trial '再試験を開始'
+    [void](Wait-SctUi 'second run no baseline' { Get-SctUiLabel $Trial '比較基準がありません。画像の追加はできます。' })
+    Invoke-SctUiButton $Trial '選択した回のエビデンスを閲覧'
+    [void](Wait-SctUi 'past evidence view is read-only' {
+        (Get-SctUiLabel $Trial '過去の試験結果を表示中。追加・収集はできません。') -and
+        !(Get-SctUiLabel $Trial '変更ファイルを収集')
+    })
+    Invoke-SctUiButton $Trial '最新の試験に戻る'
+    [void](Wait-SctUi 'restored active trial' {
+        (Get-SctUiLabel $Trial '比較基準がありません。画像の追加はできます。') -and
+        !(Get-SctUiLabel $Trial '最新の試験に戻る')
+    })
 }
