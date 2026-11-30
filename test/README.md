@@ -2,7 +2,7 @@
 
 | コマンド | 実行対象 | 結果 |
 |---|---|---|
-| `test\run_ut.bat` | Core・Windows・Avalonia・CLIの判定を確認するxUnitテスト。実ファイル・SQLite・GUIは使わない | `build/UT-*/result.trx`、Coverlet の Cobertura/OpenCover、`source-map.csv`、`functions.csv`、`function-trace.csv` |
+| `test\run_ut.bat` | Core・Windows・Avalonia・CLIのxUnitテスト。判定の単体試験のほか、一時ファイル・SQLite・Windows API・短命なテスト用プロセスを使う小規模な実装試験も含む。実画面はSCTで確認する | `build/UT-*/result.trx`、Coverlet の Cobertura/OpenCover、`source-map.csv`、`functions.csv`、`function-trace.csv` |
 | `test\run_sct.bat` | 現在のソースから配布用Native AOT ZIPを新規作成し、展開したEXEを外から実行 | `build/SCT-*/result.json`、CLIの標準出力・標準エラー、ZIPのSHA-256 |
 | `test\run_sct.bat "配布用ZIPのパス"` | 指定したZIP。再ビルドしないので、別の人も同一の配布物を試験できる | 同上 |
 | `tool\test.bat integration` | 既存のAvalonia内部結合テスト。テスト専用ビルドを起動 | 従来のログ。配布EXEを検証するSCTとは別 |

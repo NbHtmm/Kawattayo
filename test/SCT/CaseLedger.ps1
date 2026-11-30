@@ -14,6 +14,10 @@ function Read-SctCaseLedger([string]$Path) {
     return $status
 }
 
+function Get-SctAutomaticDesktopCases($Ledger) {
+    @($Ledger.Keys | Where-Object { $Ledger[$_] -eq '自動' -and $_ -match '^SCT-(GUI|TW|PERSIST|HOOK)-' } | Sort-Object)
+}
+
 function Assert-SctRunMatchesLedger($Ledger,$Results) {
     $expected = @($Ledger.Keys | Where-Object { $Ledger[$_] -eq '自動' })
     $ids = @($Results | ForEach-Object { $_.id })

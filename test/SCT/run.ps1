@@ -117,7 +117,8 @@ try {
         $desktopReady = $true
     } catch {
         $message = $_.Exception.Message
-        foreach ($id in 'SCT-GUI-001','SCT-GUI-002','SCT-GUI-004','SCT-GUI-005','SCT-GUI-006','SCT-GUI-008','SCT-GUI-009','SCT-GUI-010','SCT-GUI-011','SCT-GUI-012','SCT-GUI-013','SCT-GUI-014','SCT-GUI-016','SCT-GUI-017','SCT-GUI-018','SCT-GUI-019','SCT-GUI-020','SCT-GUI-021','SCT-GUI-022','SCT-GUI-023','SCT-GUI-024','SCT-GUI-025','SCT-TW-05','SCT-TW-06','SCT-TW-07','SCT-TW-08','SCT-PERSIST-001','SCT-PERSIST-002','SCT-PERSIST-003','SCT-PERSIST-004','SCT-HOOK-001','SCT-HOOK-002','SCT-HOOK-003') {
+        # CLIはデスクトップを必要としない。GUI系のBLOCKEDは台帳から求めて試験追加漏れを防ぐ。
+        foreach ($id in (Get-SctAutomaticDesktopCases $ledger)) {
             $results.Add(@{ id = $id; outcome = 'BLOCKED'; error = $message })
             Write-Host "BLOCKED ${id}: $message"
         }
