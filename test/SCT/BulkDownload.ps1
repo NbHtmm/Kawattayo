@@ -1,4 +1,4 @@
-﻿# Exercise actual multi-selection, the native folder picker, and the packaged result dialog.
+# Exercise actual multi-selection, the native folder picker, and the packaged result dialog.
 function Test-SctBulkDownload($Process,$Monitor,[string]$Work,[string[]]$Sources,[string]$Evidence) {
     $destination = Join-Path $Work 'saved'
     $child = Join-Path $destination 'nested'
@@ -8,6 +8,16 @@ function Test-SctBulkDownload($Process,$Monitor,[string]$Work,[string[]]$Sources
     [IO.File]::WriteAllText($sentinel,'Do not overwrite this preexisting file.')
     $sentinelHash = (Get-FileHash -LiteralPath $sentinel).Hash
     $hashes = @($Sources | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+
+    # Rebuild the rows while one unchanged row is selected. It must not be counted twice.
+    (Get-SctDownloadSelection $Monitor 'SCT-Beta.txt').Select()
+    $extra = Join-Path (Split-Path -Parent $Sources[0]) 'SCT-Gamma.txt'
+    [IO.File]::WriteAllText($extra, 'Triggers a monitor refresh without touching either selected source.')
+    [void](Wait-SctUi 'automatic refresh inserts a third file' { Get-SctUiLabel $Monitor 'SCT-Gamma.txt' })
+    Assert-SctSingleDownloadSelection $Monitor 'SCT-Beta.txt' 'SCT-Alpha.txt'
+    (Get-SctDownloadSelection $Monitor 'SCT-Alpha.txt').Select()
+    Assert-SctSingleDownloadSelection $Monitor 'SCT-Alpha.txt' 'SCT-Beta.txt'
+    [IO.File]::AppendAllText($Evidence,"PASS one selection after an automatic refresh and after switching rows." + [Environment]::NewLine)
 
     $first = Get-SctDownloadSelection $Monitor 'SCT-Alpha.txt'
     $second = Get-SctDownloadSelection $Monitor 'SCT-Beta.txt'
@@ -65,6 +75,16 @@ function Test-SctBulkDownload($Process,$Monitor,[string]$Work,[string[]]$Sources
     Assert-SctDownloadDetails $result $Sources[0] $saved
     Invoke-SctUiButton $result '閉じる'
     [IO.File]::AppendAllText($Evidence,"PASS one collision rejected, one relative-path copy saved, both sources and existing destination unchanged." + [Environment]::NewLine)
+}
+
+function Assert-SctSingleDownloadSelection($Window,[string]$Selected,[string]$NotSelected) {
+    [void](Wait-SctUi "one download selection: $Selected" {
+        $button = Get-SctUiLabel $Window 'ダウンロード…'
+        if ($button -and $button.Current.IsEnabled -and (Get-SctUiLabel $Window '選択 1 件') -and
+            (Get-SctDownloadSelection $Window $Selected).Current.IsSelected -and
+            !(Get-SctDownloadSelection $Window $NotSelected).Current.IsSelected -and
+            !(Get-SctDownloadSelection $Window 'SCT-Gamma.txt').Current.IsSelected) { $true }
+    })
 }
 
 function Get-SctDownloadSelection($Window,[string]$Label) {

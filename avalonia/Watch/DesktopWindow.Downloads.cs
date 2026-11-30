@@ -28,7 +28,7 @@ internal sealed partial class DesktopWindow
     private void RefreshDownloadButton()
     {
         if (__downloadButton is not { } button) return;
-        int count = Selected(__inbox).Count(CanDownload);
+        int count = SelectDownloadRows(Selected(__inbox), open: false).Length;
         button.IsEnabled = __downloadStop is not null || count > 0;
         button.Content = __downloadStop is not null ? "中止" : count > 1 ? $"ダウンロード ({count})…" : "ダウンロード…";
     }

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Selection;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -10,7 +11,7 @@ namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
-    private static Row[] Selected(ListBox list) => list.SelectedItems?.OfType<Row>().ToArray() ?? [];
+    private static Row[] Selected(ListBox list) => list.Selection.SelectedItems.OfType<Row>().ToArray();
     internal static string Label(WatchItem item) => string.IsNullOrWhiteSpace(item.DisplayName)
         ? Leaf(item.Path) : item.DisplayName;
     internal static string Leaf(string path) => Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
@@ -144,6 +145,7 @@ internal sealed partial class DesktopWindow
         Assign(__inbox, rows);
         __emptyInbox.IsVisible = rows.Count == 0;
         RefreshDetails();
+        RefreshDownloadButton();
     }
 
     // 展開中の枝だけを深さ優先で投影する。長い階層でも呼び出しスタックを使わない。
@@ -239,7 +241,11 @@ internal sealed partial class DesktopWindow
         if (list.ItemsSource is Row[] old && old.SequenceEqual(next)) return;
         var selected = Selected(list).Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         list.ItemsSource = next;
-        foreach (var row in next.Where(x => selected.Contains(x.Key))) list.SelectedItems?.Add(row);
+        using var update = list.Selection.BatchUpdate();
+        // Avalonia may retain unchanged rows automatically. Selecting by index is idempotent.
+        for (int index = 0; index < next.Length; index++)
+            if (selected.Contains(next[index].Key))
+                list.Selection.Select(index);
     }
 
     private void Toggle(string branch)
