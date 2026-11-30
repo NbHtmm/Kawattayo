@@ -8,6 +8,22 @@ namespace ShareFileWatch;
 public sealed class TrialProcessDiagnosticsTests
 {
     [Fact]
+    public void CheckTargets_KeepsIdenticalNamesInDifferentDirectoriesAndMergesRepeatedPaths()
+    {
+        string[] selected = TrialProcessDiagnostics.CheckTargets(
+            [@"C:\build a\test.exe", @"c:\Build A\TEST.EXE", @"C:\build b\test.exe"]);
+        Assert.Equal(new[] { @"C:\build a\test.exe", @"C:\build b\test.exe" }, selected);
+    }
+
+    [Fact]
+    public void CheckTargets_RejectsMoreThanTheMaximumUniqueTargets()
+    {
+        var paths = Enumerable.Range(0, TrialProcessDiagnostics.TargetLimit + 1)
+            .Select(index => $@"C:\test\exe{index}.exe");
+        Assert.Throws<ArgumentException>(() => TrialProcessDiagnostics.CheckTargets(paths));
+    }
+
+    [Fact]
     public void ReadRows_OnlyExportsOwnedIpv4EndpointsAndReadsNetworkOrder()
     {
         var table = new byte[4 + 2 * 24];
@@ -16,7 +32,7 @@ public sealed class TrialProcessDiagnosticsTests
         WriteIpv4Row(table.AsSpan(28), 123, 443);
 
         List<string[]> rows = [];
-        TrialProcessDiagnostics.ReadRows(rows, table, [123], false);
+        TrialProcessDiagnostics.ReadRows(rows, table, [123], false, new Dictionary<int, string> { [123] = @"C:\trial\observed.exe" });
 
         var row = Assert.Single(rows);
         Assert.Equal("123", row[1]);
@@ -24,6 +40,7 @@ public sealed class TrialProcessDiagnosticsTests
         Assert.Equal("127.0.0.1:443", row[5]);
         Assert.Equal("127.0.0.2:8080", row[6]);
         Assert.Equal("5", row[7]);
+        Assert.Equal(@"C:\trial\observed.exe", row[8]);
     }
 
     [Fact]

@@ -14,7 +14,9 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         '01-01-01-01,起動,観測,診断,動作記録,アプリの稼働中に収集する,記録が保存される'
     ),[Text.UTF8Encoding]::new($true))
     $exe = Join-Path $app 'かわったよ.exe'
-    $p = Start-SctUnreadApp $exe
+    $stderr = Join-Path $Work 'gui-stderr.txt'
+    $p = Start-Process -FilePath $exe -ArgumentList '--show-monitor' -WorkingDirectory $app -WindowStyle Hidden -PassThru -RedirectStandardError $stderr
+    $helper = $null
     try {
         $main = Wait-SctUi 'monitor' { Get-SctMonitorWindow $p }
         Invoke-SctUiButton $main 'ツール ▾'
@@ -26,7 +28,10 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         Invoke-SctUiButton $trial '設定…'
         Invoke-TrialMenuItem $p.Id '試験の実行支援…'
         $options = Wait-SctUi 'diagnostics settings' { Get-SctOwnedWindow $p.Id '試験の実行支援' }
-        Set-TrialValue $options 'TrialDiagnosticsExecutable' $exe
+        # 別の実行中EXEも登録し、同名だが動いていない別パスを誤認しないことを確認する。
+        $helperExe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+        $inactive = Join-Path $Work '別ビルド/かわったよ.exe'
+        Set-TrialValue $options 'TrialDiagnosticsExecutables' ($exe + "`r`n" + $helperExe + "`r`n" + $inactive)
         $automatic = Get-SctUiLabel $options '合格・不合格を確定する前に差分を収集する'
         $automatic.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
         Invoke-SctUiButton $options '保存'
@@ -37,8 +42,13 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         Add-SctCheckpointPickerTarget $p $editor $source
         Invoke-SctUiButton $editor '作成'
         [void](Wait-SctUi 'baseline used' { Get-SctUiLabel $trial '比較基準を選んだら「試験開始」を押してください。' })
+        $helper = Start-Process -FilePath $helperExe -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 120"' -WindowStyle Hidden -PassThru
         Invoke-SctUiButton $trial '試験開始'
-        [void](Wait-SctUi 'process observation was started' { Get-SctUiLabel $trial '観測中：かわったよ.exe' -Prefix })
+        [void](Wait-SctUi 'process observation was started' {
+            if ($p.HasExited) { throw ('GUI exited with code ' + $p.ExitCode + ': ' + [IO.File]::ReadAllText($stderr)) }
+            try { Get-SctUiLabel $trial '観測中：登録EXE 3 件（第1回）' }
+            catch { if (!$p.HasExited) { throw }; throw ('GUI exited with code ' + $p.ExitCode + ': ' + [IO.File]::ReadAllText($stderr)) }
+        })
         [IO.File]::AppendAllText($log,' automatically collected')
         Invoke-SctUiButton $trial '合格'
         [void](Wait-SctUi 'verdict and evidence were committed' {
@@ -51,10 +61,19 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         $events = Get-ChildItem -LiteralPath $evidence -Recurse -File -Filter 'application-events.txt'
         $copied = Get-ChildItem -LiteralPath $evidence -Recurse -File -Filter 'fixture.log'
         if (@($samples).Count -ne 1 -or @($events).Count -ne 1 -or @($copied).Count -ne 1) { throw 'The output is missing an automatic evidence file.' }
-        $readings = @(Import-Csv -LiteralPath $samples.FullName | Where-Object { $_.kind -eq 'memory' -and $_.pid -eq $p.Id })
-        if ($readings.Count -eq 0 -or [long]$readings[0].working_set_bytes -le 0) { throw 'No memory sample for the exact fixture executable.' }
+        $readings = @(Import-Csv -LiteralPath $samples.FullName)
+        $guiSample = $readings | Where-Object { $_.kind -eq 'memory' -and $_.pid -eq $p.Id -and $_.executable -eq $exe } | Select-Object -First 1
+        $helperSample = $readings | Where-Object { $_.kind -eq 'memory' -and $_.pid -eq $helper.Id -and $_.executable -eq $helperExe } | Select-Object -First 1
+        $missing = $readings | Where-Object { $_.kind -eq 'target_not_observed' -and $_.executable -eq $inactive } | Select-Object -First 1
+        if (!$guiSample -or !$helperSample -or !$missing -or [long]$guiSample.working_set_bytes -le 0) { throw 'The registered executables were not distinguished by their full paths.' }
         if ([IO.File]::ReadAllText($copied.FullName) -cne [IO.File]::ReadAllText($log) -or
             !([IO.File]::ReadAllText($events.FullName).Contains('登録EXEの完全パス'))) { throw 'The collection output is inconsistent.' }
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS: enabled diagnostics and verdict-triggered collection exported the process, event log, and original log without a manual collection click.')
-    } finally { Stop-SctPreferenceFixture $p }
+    } finally {
+        if ($helper) {
+            try { if (!$helper.HasExited) { $helper.Kill(); [void]$helper.WaitForExit(5000) } }
+            finally { $helper.Dispose() }
+        }
+        Stop-SctPreferenceFixture $p
+    }
 }

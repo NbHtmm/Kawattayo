@@ -20,54 +20,49 @@ internal sealed partial class TestWorkspaceWindow
             _status.Text = "試験を完了または中止してから、次回の実行支援を設定してください。";
             return;
         }
-        var dialog = Dialog("試験の実行支援", 700, 325);
-        var path = new TextBox { Text = _preferences.DiagnosticsExecutable, PlaceholderText = @"C:\試験\対象.exe" };
-        Avalonia.Automation.AutomationProperties.SetAutomationId(path, "TrialDiagnosticsExecutable");
+        var dialog = Dialog("試験の実行支援", 760, 425);
+        var paths = new TextBox { Text = string.Join(Environment.NewLine, _preferences.DiagnosticsExecutables),
+            PlaceholderText = @"C:\試験\対象.exe", AcceptsReturn = true, Height = 128 };
+        paths.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(paths, "TrialDiagnosticsExecutables");
         var auto = new CheckBox { Content = "合格・不合格を確定する前に差分を収集する", IsChecked = _preferences.AutoCollectOnVerdict };
         var hint = Label("");
-        var pick = Button("EXEを選択…", async () =>
+        var pick = Button("EXEを追加…", async () =>
         {
             var files = await dialog.StorageProvider.OpenFilePickerAsync(new()
             {
-                Title = "試験する実行ファイル", AllowMultiple = false,
+                Title = "試験する実行ファイル", AllowMultiple = true,
                 FileTypeFilter = [new("実行ファイル") { Patterns = ["*.exe"] }]
             });
-            if (files.FirstOrDefault()?.TryGetLocalPath() is { } file)
-            {
-                path.Text = file;
-            }
+            var added = files.Select(file => file.TryGetLocalPath()).OfType<string>();
+            paths.Text = string.Join(Environment.NewLine, Lines(paths.Text).Concat(added).Distinct(StringComparer.OrdinalIgnoreCase));
         });
         var save = Button("保存", () =>
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(path.Text))
-                {
-                    _ = TrialProcessDiagnostics.CheckTarget(path.Text.Trim());
-                }
-                dialog.Close(true);
+                dialog.Close(TrialProcessDiagnostics.CheckTargets(Lines(paths.Text)));
             }
             catch (ArgumentException e) { hint.Text = e.Message; }
             return Task.CompletedTask;
         });
         dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 9, Children =
         {
-            Label("試験対象EXE（任意。空欄で無効）"), path, pick,
-            Label("実行中の登録EXEだけを5秒間隔で観測します。メモリとTCP接続を記録し、終了時に該当EXEを示すWindowsイベントを検索します。EXEは起動せず、通信の中身は取りません。"),
+            Label($"試験対象EXE（1行に1件・最大 {TrialProcessDiagnostics.TargetLimit} 件。空欄で無効）"), paths, pick,
+            Label("実行中の登録EXEだけを5秒間隔で観測します。同名のEXEもパスで区別します。EXEは起動せず、通信の中身は取りません。"),
             auto, hint, save
         } };
-        if (!await dialog.ShowDialog<bool>(this))
+        if (await dialog.ShowDialog<string[]?>(this) is not { } selected)
         {
             return;
         }
-        var before = (_preferences.DiagnosticsExecutable, _preferences.AutoCollectOnVerdict);
-        var selected = path.Text?.Trim();
-        _preferences.DiagnosticsExecutable = string.IsNullOrEmpty(selected) ? "" : TrialProcessDiagnostics.CheckTarget(selected);
+        var before = (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict);
+        _preferences.DiagnosticsExecutables = selected;
         _preferences.AutoCollectOnVerdict = auto.IsChecked == true;
         try { await Task.Run(() => _store.Save(_preferences)); }
         catch (Exception e)
         {
-            (_preferences.DiagnosticsExecutable, _preferences.AutoCollectOnVerdict) = before;
+            (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict) = before;
             _status.Text = "実行支援の設定を保存できません：" + e.Message;
             return;
         }
@@ -77,15 +72,16 @@ internal sealed partial class TestWorkspaceWindow
     /// @brief 開始済みまたは中断から再開する実施へ収集を結び付ける。
     private void StartDiagnostics(TrialRun run)
     {
-        if (_diagnostics is not null || _preferences.DiagnosticsExecutable.Length == 0)
+        if (_diagnostics is not null || _preferences.DiagnosticsExecutables.Length == 0)
         {
             return;
         }
         try
         {
-            _diagnostics = new(_preferences.DiagnosticsExecutable);
+            _diagnostics = new(_preferences.DiagnosticsExecutables);
             _diagnosticsRun = run;
-            _diagnosticsState.Text = $"観測中：{Path.GetFileName(_preferences.DiagnosticsExecutable)}（第{run.Number}回）";
+            _diagnosticsState.Text = $"観測中：登録EXE {_diagnostics.Targets.Count} 件（第{run.Number}回）";
+            ToolTip.SetTip(_diagnosticsState, string.Join(Environment.NewLine, _diagnostics.Targets));
         }
         catch (ArgumentException e) { _diagnosticsState.Text = "観測を開始できません：" + e.Message; }
     }
@@ -133,13 +129,17 @@ internal sealed partial class TestWorkspaceWindow
         try
         {
             var entries = await TrialEventLog.Read("Application", recorder.Started, to, _lifetime.Token);
-            var matched = TrialEventLog.ForExecutable(entries, recorder.Target);
             var content = new StringBuilder($"Application | {recorder.Started:O} ～ {to:O}\n");
-            content.AppendLine($"登録EXEの完全パスが記載された重大・エラー・警告：{matched.Length} 件（最新 {TrialEventLog.Limit} 件を確認）");
+            content.AppendLine($"登録EXEの完全パスが記載された重大・エラー・警告（最新 {TrialEventLog.Limit} 件を確認）");
             content.AppendLine("完全パスが記録されないイベントは、自動では関連付けません。");
-            foreach (var entry in matched)
+            foreach (string target in recorder.Targets)
             {
-                content.AppendLine().AppendLine(entry.ToString()).AppendLine(entry.Message);
+                var matched = TrialEventLog.ForExecutable(entries, target);
+                content.AppendLine().AppendLine($"{target}：{matched.Length} 件");
+                foreach (var entry in matched)
+                {
+                    content.AppendLine().AppendLine(entry.ToString()).AppendLine(entry.Message);
+                }
             }
             string sha = await Task.Run(() => WriteDiagnosticFile(directory, file, Encoding.UTF8.GetBytes(content.ToString())));
             return new(file, file, "収集済み", null, Sha256: sha);
