@@ -21,14 +21,10 @@ internal sealed partial class CommunicationMapWindow
             AddAt(new Point(25, 40), Label("左の一覧からプロセスを選択してください。"));
             return;
         }
-        AddAt(new Point(26, 2), Hint("この PC"));
-        if (graph.Nodes.Any(n => n.Key.StartsWith("remote:", StringComparison.Ordinal)))
-        {
-            AddAt(new Point(618, 2), Hint("外部の通信相手"));
-        }
+        DrawScopeBands(graph, drawing);
         foreach (var edge in graph.Edges)
         {
-            DrawEdge(edge, drawing.Routes[edge.Key]);
+            DrawEdge(graph, edge, drawing.Routes[edge.Key]);
         }
         foreach (var node in graph.Nodes)
         {
@@ -36,7 +32,29 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private void DrawEdge(MapEdge edge, MapPoint[] points)
+    /// @brief PC外のレーンを薄い帯で区切る。ルーターや経路の存在は表さない。
+    private void DrawScopeBands(MapGraph graph, MapDrawing drawing)
+    {
+        AddAt(new Point(26, 2), SectionTitle("この PC"));
+        // 外部ノードが表示中のときだけ、帯と見出しを敷く。
+        if (!graph.Nodes.Any(IsExternal))
+        {
+            return;
+        }
+        int boundary = CommunicationRoutes.ExternalZoneStart;
+        var zone = new Border { Width = drawing.Width - boundary, Height = drawing.Height,
+            Background = MapBrush(RemoteZone), BorderBrush = MapBrush(Divider),
+            BorderThickness = new Thickness(1, 0, 0, 0), IsHitTestVisible = false };
+        AddAt(new Point(boundary, 0), zone);
+        AddAt(new Point(boundary + 14, 2), SectionTitle("別ホスト（LAN・インターネット）"));
+    }
+
+    private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
+
+    private static string NodeScope(MapNode node) => IsExternal(node) ? "別ホスト" :
+        node.Process is null ? "この PC・プロセス不明" : "この PC・プロセス";
+
+    private void DrawEdge(MapGraph graph, MapEdge edge, MapPoint[] points)
     {
         Point[] path = points.Select(p => new Point(p.X, p.Y)).ToArray();
         IBrush color = ProtocolBrush(edge.Protocol);
@@ -65,7 +83,7 @@ internal sealed partial class CommunicationMapWindow
                 args.Handled = true;
             }
         };
-        ToolTip.SetTip(hit, edge.LeftPin + " / " + edge.RightPin);
+        ToolTip.SetTip(hit, EdgeEndpoints(graph, edge));
         _canvas.Children.Add(hit);
         if ((edge.Data & MapDataDirection.ToRight) != 0)
         {
@@ -75,7 +93,7 @@ internal sealed partial class CommunicationMapWindow
         {
             DrawArrow(path[0], path[1], color);
         }
-        if (edge.Server != MapServer.Unknown)
+        if (_preferences.Display.ShowRoles && edge.Server != MapServer.Unknown)
         {
             AddRole(path[0], path[1], edge.Server == MapServer.Left ? "S" : "C");
             AddRole(path[^1], path[^2], edge.Server == MapServer.Right ? "S" : "C");
@@ -112,10 +130,10 @@ internal sealed partial class CommunicationMapWindow
             Width = box.Width, Height = box.Height, Padding = new Thickness(14, 5),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(10),
-            Background = MapBrush(_selected == node.Key ? SelectedSurface : node.Process is null ? RemoteSurface : Surface),
+            Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
             BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : Divider), BorderThickness = new Thickness(1.5),
             Content = new StackPanel { Spacing = 5,
-                Children = { Hint(node.Process is null ? "ネットワーク" : "ローカルプロセス"), name, Hint(node.Process is { } p ? $"PID {p.Pid}  /  ポート {node.Pins.Length}" : $"ポート {node.Pins.Length}") } }
+                Children = { Hint(NodeScope(node)), name, NodePortSummary(node) } }
         };
         AutomationProperties.SetName(button, node.Name);
         ToolTip.SetTip(button, node.Process?.Path ?? node.Name);
@@ -161,6 +179,27 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
+    /// @brief 別ホストの箱はポート名の候補を短く出す。全件は右ペインで確認できる。
+    private static TextBlock NodePortSummary(MapNode node)
+    {
+        string label = node.Process is { } process ? $"PID {process.Pid}  /  ポート {node.Pins.Length}" : $"ポート {node.Pins.Length}";
+        string? service = node.Process is null
+            ? node.Pins.Select(p => MapPortNames.Resolve(p.Protocol, p.Endpoint.Port)).FirstOrDefault(name => name is not null) : null;
+        var text = Hint(service is null ? label : label + " · " + service + "候補");
+        text.TextWrapping = TextWrapping.NoWrap;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        return text;
+    }
+
+    /// @brief 線の相手両端に用途名と既知ポートを表示する。ラベルは識別キーには使わない。
+    private string EdgeEndpoints(MapGraph graph, MapEdge edge)
+    {
+        var left = graph.Nodes.First(n => n.Key == edge.LeftNode);
+        var right = graph.Nodes.First(n => n.Key == edge.RightNode);
+        return PinText(left, left.Pins.First(p => p.Key == edge.LeftPin)) + "\n" +
+            PinText(right, right.Pins.First(p => p.Key == edge.RightPin));
+    }
+
     private void AddAt(Point p, Control control)
     {
         Canvas.SetLeft(control, p.X);
@@ -201,6 +240,7 @@ internal sealed partial class CommunicationMapWindow
             _details.Children.Add(Hint("箱・ピン・線を選ぶと、接続先やポートの詳細が表示されます。"));
             return;
         }
+        _details.Children.Add(Hint(NodeScope(node)));
         _details.Children.Add(SectionTitle(node.Name));
         if (node.Process is { } process)
         {
@@ -244,7 +284,7 @@ internal sealed partial class CommunicationMapWindow
             _ => " ─ "
         };
         _details.Children.Add(SectionTitle(left.Name + arrow + right.Name));
-        _details.Children.Add(new SelectableTextBlock { Text = edge.LeftPin + "\n" + edge.RightPin, TextWrapping = TextWrapping.Wrap });
+        _details.Children.Add(new SelectableTextBlock { Text = EdgeEndpoints(graph, edge), TextWrapping = TextWrapping.Wrap });
         if (edge.Server != MapServer.Unknown)
         {
             var server = edge.Server == MapServer.Left ? left : right;

@@ -25,7 +25,9 @@ internal sealed partial class CommunicationMapWindow : Window
     private string? _selected;
     private string? _lastRender;
     private bool _loading, _paused, _closed, _updating;
-    private bool _udp = true, _external = true;
+    private readonly CheckBox _udpToggle = new() { Content = "UDP", IsChecked = true };
+    private readonly CheckBox _externalToggle = new() { Content = "別ホスト", IsChecked = true };
+    private Border? _historyPane;
 
     internal CommunicationMapWindow(Func<Button> tools, Func<Window, Button> commonSettings)
     {
@@ -38,7 +40,8 @@ internal sealed partial class CommunicationMapWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         InstallMapAppearance();
         LoadOrganization();
-        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commonSettings(this), tools());
+        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", MapSettingsButton(), commonSettings(this), tools());
+        ApplyDisplayPreferences();
         _timer.Tick += async (_, _) => await Refresh();
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); };
@@ -60,16 +63,14 @@ internal sealed partial class CommunicationMapWindow : Window
                 await Refresh();
             }
         };
-        var udp = new CheckBox { Content = "UDPポート", IsChecked = true };
-        udp.IsCheckedChanged += (_, _) => { _udp = udp.IsChecked == true; Render(true); };
-        var external = new CheckBox { Content = "外部", IsChecked = true };
-        external.IsCheckedChanged += (_, _) => { _external = external.IsChecked == true; Render(true); };
+        _udpToggle.IsCheckedChanged += (_, _) => Render(true);
+        _externalToggle.IsCheckedChanged += (_, _) => Render(true);
         AutomationProperties.SetAutomationId(_search, "MapProcessSearch");
         var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 4, 3) };
         var observe = ObservationButton();
         observe.Classes.Add("map-accent");
         foreach (var control in new Control[] { observe, SaveRecordingButton(), pause,
-                     ActionButton("再整列", () => Render(true, reset: true)), external, udp,
+                     ActionButton("再整列", () => Render(true, reset: true)), _externalToggle, _udpToggle,
                      _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
         {
             control.Margin = new Thickness(0, 0, 6, 4);
@@ -95,8 +96,8 @@ internal sealed partial class CommunicationMapWindow : Window
         _timeline.FontFamily = new FontFamily("Consolas, Yu Gothic UI");
         var events = SectionTitle("送受信イベント（本文なし）");
         events.Margin = new Thickness(10, 6, 10, 0);
-        var history = Card(new StackPanel { Spacing = 2, Children = { events, _timeline } });
-        history.Margin = new Thickness(0, 7, 0, 0);
+        _historyPane = Card(new StackPanel { Spacing = 2, Children = { events, _timeline } });
+        _historyPane.Margin = new Thickness(0, 7, 0, 0);
         _gateways.Classes.Add("map-muted");
         _gateways.Margin = new Thickness(2, 4, 0, 0);
         _status.Classes.Add("map-muted");
@@ -105,7 +106,7 @@ internal sealed partial class CommunicationMapWindow : Window
         SetRow(panel, Card(toolbar), 0);
         SetRow(panel, _status, 1);
         SetRow(panel, split, 2);
-        SetRow(panel, history, 3);
+        SetRow(panel, _historyPane, 3);
         SetRow(panel, _gateways, 4);
         return panel;
     }
@@ -189,12 +190,12 @@ internal sealed partial class CommunicationMapWindow : Window
             focus.Add(selected.Pid);
         }
         var graph = CommunicationMap.Build(data, focus, 42, _recentTraffic);
-        if (!_external)
+        if (_externalToggle.IsChecked != true)
         {
             graph = graph with { Nodes = graph.Nodes.Where(n => !n.Key.StartsWith("remote:", StringComparison.Ordinal)).ToArray(),
                 Edges = graph.Edges.Where(e => !e.RightNode.StartsWith("remote:", StringComparison.Ordinal)).ToArray() };
         }
-        if (!_udp)
+        if (_udpToggle.IsChecked != true)
         {
             graph = graph with { Nodes = graph.Nodes.Select(n => n with
                 { Pins = n.Pins.Where(p => p.Protocol != "UDP").ToArray() }).ToArray(),

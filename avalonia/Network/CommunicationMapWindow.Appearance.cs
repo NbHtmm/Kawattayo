@@ -21,6 +21,7 @@ internal sealed partial class CommunicationMapWindow
     private const string UdpColor = "Map.Udp";
     private const string SelectionColor = "Map.Selection";
     private const string SelectedSurface = "Map.SelectedSurface";
+    private const string RemoteZone = "Map.RemoteZone";
     private const string RemoteSurface = "Map.RemoteSurface";
     private readonly TextBlock _mapCount = Label("プロセス未選択"); //!< 現在の図に表示している件数
 
@@ -60,7 +61,8 @@ internal sealed partial class CommunicationMapWindow
         [UdpColor] = Brush.Parse(dark ? "#F1B466" : "#A85E13"),
         [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
         [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
-        [RemoteSurface] = Brush.Parse(dark ? "#222D40" : "#EAF0F8")
+        [RemoteZone] = Brush.Parse(dark ? "#242335" : "#F0EDF8"),
+        [RemoteSurface] = Brush.Parse(dark ? "#332E48" : "#EEE7FA")
     };
 
     /// @brief 描画準備と色見本で同じテーマのブラシを使う。

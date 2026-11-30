@@ -114,7 +114,7 @@ internal sealed partial class CommunicationMapWindow
         : n.Key.StartsWith("remote:", StringComparison.Ordinal) ? n.Key + "|" + pin.Key : null;
 
     private string PinText(MapNode node, MapPin pin) => AliasKey(node, pin) is { } key &&
-        _preferences.Aliases.TryGetValue(key, out var alias) ? alias + " · " + pin.Key : pin.Key;
+        _preferences.Aliases.TryGetValue(key, out var alias) ? alias + " · " + MapPortNames.Describe(pin) : MapPortNames.Describe(pin);
 
     private void AddAliasEditor(MapNode node, MapPin pin)
     {

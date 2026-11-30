@@ -10,6 +10,8 @@ internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
 internal static class CommunicationRoutes
 {
     private const int Column = 296, Row = 140, Margin = 26, BoxWidth = 174, BoxHeight = 96;
+    // 外部レーンと手元のPCの二つのレーンの間で、描画側にも同じ境界を使う。
+    internal const int ExternalZoneStart = Margin + (Column * 2) - (Column - BoxWidth) / 2;
     private static readonly int[] TrackOffsets = [14, 27, 40];
 
     internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
