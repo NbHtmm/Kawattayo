@@ -13,7 +13,7 @@ internal sealed class CommunicationMapPreferences
 /// @brief 取得周期と表示だけを設定する。送受信観測を自動で開始する設定は持たない。
 internal sealed record MapDisplayPreferences(
     int RefreshSeconds = 3, bool ShowExternal = true, bool ShowUdp = true,
-    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false)
+    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool AutoTrace = false, string TraceTargets = "")
 {
     internal const int MinRefreshSeconds = 1;
     internal const int MaxRefreshSeconds = 15;

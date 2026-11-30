@@ -150,13 +150,14 @@ internal sealed partial class CommunicationMapWindow
         AddLegend(legend, "→ 観測した向き", Muted);
         AddLegend(legend, "●移動＝新しい送受信", Muted);
         AddLegend(legend, "S / C 推定した役割", Muted);
-        var panel = new Grid { RowDefinitions = new("Auto,*,Auto") };
+        var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
         var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,
             Children = { SectionTitle("接続トポロジー"), _mapCount } };
         _mapCount.Classes.Add("map-muted");
         SetRow(panel, heading, 0);
         SetRow(panel, viewport, 1);
-        SetRow(panel, legend, 2);
+        SetRow(panel, _traceStrip, 2);
+        SetRow(panel, legend, 3);
         return Card(panel);
     }
 

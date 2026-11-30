@@ -47,7 +47,7 @@ internal sealed partial class CommunicationMapWindow : Window
         _trafficTimer.Tick += (_, _) => ObserveTrafficTick();
         _motionTimer.Tick += (_, _) => AdvancePulses();
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
-        Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); };
+        Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); _traceWork?.Cancel(); };
     }
 
     private Control BuildBody()
@@ -61,6 +61,7 @@ internal sealed partial class CommunicationMapWindow : Window
             {
                 _status.Text = "表示を一時停止中";
                 ClearPulses();
+                _traceWork?.Cancel();
             }
             else
             {
@@ -68,7 +69,14 @@ internal sealed partial class CommunicationMapWindow : Window
             }
         };
         _udpToggle.IsCheckedChanged += (_, _) => Render(true);
-        _externalToggle.IsCheckedChanged += (_, _) => Render(true);
+        _externalToggle.IsCheckedChanged += (_, _) =>
+        {
+            if (_externalToggle.IsChecked != true)
+            {
+                _traceWork?.Cancel();
+            }
+            Render(true);
+        };
         AutomationProperties.SetAutomationId(_search, "MapProcessSearch");
         var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 4, 3) };
         var observe = ObservationButton();
@@ -150,6 +158,7 @@ internal sealed partial class CommunicationMapWindow : Window
             FillProcesses();
             Render();
             ShowFlowEvents(batch);
+            _ = QueueTrace();
         }
         catch (Exception e)
         {

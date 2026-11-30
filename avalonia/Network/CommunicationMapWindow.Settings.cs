@@ -39,12 +39,22 @@ internal sealed partial class CommunicationMapWindow
         var history = new CheckBox { Content = "送受信イベント欄を表示", IsChecked = display.ShowTimeline };
         var role = new CheckBox { Content = "図に S / C（推定の役割）を表示", IsChecked = display.ShowRoles };
         var auto = new CheckBox { Content = "通信マップを開いている間は常に観測", IsChecked = display.AlwaysObserve };
+        var autoTrace = new CheckBox { Content = "検出した登録済みIPを自動で経路調査", IsChecked = display.AutoTrace };
+        var targets = new TextBox { Text = display.TraceTargets, AcceptsReturn = true, MaxLength = 2048, MinHeight = 48,
+            MaxHeight = 120, TextWrapping = TextWrapping.Wrap, PlaceholderText = "例：192.0.2.10（IPごとに改行）" };
         var notice = Label(_preferencesBlocked ? "設定を読み込めなかったため、上書きはできません。" : "");
         notice.Foreground = Brushes.IndianRed;
         var save = ActionButton("保存", () =>
         {
+            if (!MapRouteTrace.TryParseTargets(targets.Text, out var allowed) ||
+                (autoTrace.IsChecked == true && allowed.Count == 0))
+            {
+                notice.Text = "調査が許可されたIPv4/IPv6アドレスを1～16件指定してください。";
+                return;
+            }
             var next = new MapDisplayPreferences((int)(interval.Value ?? display.RefreshSeconds),
-                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true);
+                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true, autoTrace.IsChecked == true,
+                string.Join(Environment.NewLine, allowed.OrderBy(ip => ip.ToString()).Select(ip => ip.ToString())));
             // 保存できなければ設定画面を開いたままにし、再試行やキャンセルを可能にする。
             if (TrySaveDisplayPreferences(next))
             {
@@ -68,8 +78,13 @@ internal sealed partial class CommunicationMapWindow
             new Separator(), external, udp, history, role,
             new Separator(), SectionTitle("送受信の観測（ETW）"), auto,
             Label("画面を閉じると停止します。本文は取得せず、自動でファイルに保存しません。"),
-            notice, buttons } };
-        dialog.Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+            new Separator(), SectionTitle("自動経路調査（tracert）"), autoTrace,
+            Label("実際にICMPを送信します。調査してよい宛先だけ登録してください。"), targets, notice } };
+        buttons.Margin = new Thickness(20, 8, 20, 16);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        var scroll = new ScrollViewer { Content = form,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        dialog.Content = new DockPanel { Children = { buttons, scroll } };
         return dialog;
     }
 
@@ -93,6 +108,11 @@ internal sealed partial class CommunicationMapWindow
         if (original.AlwaysObserve != _preferences.Display.AlwaysObserve)
         {
             ResetObservationMode();
+        }
+        if (original.AutoTrace != _preferences.Display.AutoTrace || original.TraceTargets != _preferences.Display.TraceTargets)
+        {
+            ResetTraces();
+            _ = QueueTrace();
         }
         return true;
     }

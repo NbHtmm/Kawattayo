@@ -29,6 +29,7 @@ internal sealed partial class CommunicationMapWindow
         {
             Render();
             ShowFlowEvents(batch);
+            _ = QueueTrace();
         }
     }
 
