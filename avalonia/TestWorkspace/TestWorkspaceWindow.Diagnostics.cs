@@ -24,7 +24,7 @@ internal sealed partial class TestWorkspaceWindow
             _status.Text = "試験を完了または中止してから、次回の実行支援を設定してください。";
             return;
         }
-        var dialog = Dialog("試験の実行支援", 790, 545);
+        var dialog = Dialog("試験の実行支援", 790, 685);
         var paths = new TextBox { Text = string.Join(Environment.NewLine, _preferences.DiagnosticsExecutables),
             PlaceholderText = @"C:\試験\対象.exe", AcceptsReturn = true, Height = 128 };
         paths.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Auto);
@@ -32,7 +32,16 @@ internal sealed partial class TestWorkspaceWindow
         var auto = new CheckBox { Content = "合格・不合格を確定する前に差分を収集する", IsChecked = _preferences.AutoCollectOnVerdict };
         var packets = new CheckBox { Content = "試験中はこのPC全体のパケットを全長で保存（管理者権限が必要）",
             IsChecked = _preferences.CaptureAllPackets };
+        var limits = _preferences.PacketCapture ?? new();
+        var minutes = PacketField("取得時間（分）", limits.Minutes.ToString(), "PacketMinutes");
+        var size = PacketField("保存容量（MiB）", limits.SizeMiB.ToString(), "PacketSizeMiB");
+        var address = PacketField("IPv4 / IPv6 / CIDR（任意）", limits.Address, "PacketAddress");
+        var port = PacketField("ポート（任意）", limits.Port?.ToString() ?? "", "PacketPort");
+        var protocol = new ComboBox { ItemsSource = new[] { "指定なし", "TCP", "UDP", "ICMP", "ICMPv6" },
+            SelectedIndex = Math.Max(0, Array.IndexOf(PacketCaptureOptions.Protocols, limits.Protocol)), MinWidth = 100 };
+        Avalonia.Automation.AutomationProperties.SetName(protocol, "プロトコル");
         var hint = Label("");
+        PacketCaptureOptions? updatedOptions = null;
         var pick = Button("EXEを追加…", async () =>
         {
             var files = await dialog.StorageProvider.OpenFilePickerAsync(new()
@@ -47,34 +56,52 @@ internal sealed partial class TestWorkspaceWindow
         {
             try
             {
+                updatedOptions = PacketCaptureOptions.Parse(minutes.Text ?? "", size.Text ?? "", address.Text ?? "",
+                    port.Text ?? "", PacketCaptureOptions.Protocols[Math.Max(0, protocol.SelectedIndex)]);
                 dialog.Close(TrialProcessDiagnostics.CheckTargets(Lines(paths.Text)));
             }
             catch (ArgumentException e) { hint.Text = e.Message; }
             return Task.CompletedTask;
         });
-        dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 9, Children =
+        dialog.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 9, Children =
         {
             Label($"試験対象EXE（1行に1件・最大 {TrialProcessDiagnostics.TargetLimit} 件。空欄で無効）"), paths, pick,
             Label("実行中の登録EXEだけを5秒間隔で観測します。同名のEXEもパスで区別します。EXEは起動しません。この設定だけでは通信の中身は取りません。"),
-            auto, packets, Label("パケット取得を有効にすると、登録外アプリの通信も証跡に含まれます。最大15分・512 MiB目安で停止し、古い記録は上書きしません。"), hint, save
-        } };
-        if (await dialog.ShowDialog<string[]?>(this) is not { } selected)
+            auto, packets,
+            Bar(FieldColumn("取得時間（分）", minutes), FieldColumn("保存容量（MiB）", size)),
+            Bar(FieldColumn("IPv4 / IPv6 / CIDR（任意）", address), FieldColumn("ポート（任意）", port), FieldColumn("プロトコル", protocol)),
+            Label("フィルターなしはPC全体。入力した条件はすべて一致が必要です。指定しても登録外アプリの通信が含まれる場合があります。古い記録は上書きしません。"),
+            hint, save
+        } } };
+        if (await dialog.ShowDialog<string[]?>(this) is not { } selected || updatedOptions is null)
         {
             return;
         }
-        var before = (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets);
+        var before = (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets, limits);
         _preferences.DiagnosticsExecutables = selected;
         _preferences.AutoCollectOnVerdict = auto.IsChecked == true;
         _preferences.CaptureAllPackets = packets.IsChecked == true;
+        _preferences.PacketCapture = updatedOptions;
         try { await Task.Run(() => _store.Save(_preferences)); }
         catch (Exception e)
         {
-            (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets) = before;
+            (_preferences.DiagnosticsExecutables, _preferences.AutoCollectOnVerdict, _preferences.CaptureAllPackets, _preferences.PacketCapture) = before;
             _status.Text = "実行支援の設定を保存できません：" + e.Message;
             return;
         }
         _status.Text = "実行支援の設定を保存しました。次の試験から適用します。";
     }
+
+    private static TextBox PacketField(string label, string value, string id)
+    {
+        var box = new TextBox { Text = value, MinWidth = 100 };
+        Avalonia.Automation.AutomationProperties.SetName(box, label);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(box, id);
+        return box;
+    }
+
+    private static Control FieldColumn(string label, Control field) =>
+        new StackPanel { Margin = new Thickness(0, 0, 12, 0), Children = { Label(label), field } };
 
     /// @brief 開始済みまたは中断から再開する実施へ収集を結び付ける。
     private async Task StartDiagnostics(TrialRun run)
@@ -94,14 +121,14 @@ internal sealed partial class TestWorkspaceWindow
             {
                 throw new IOException("ネットワーク上の一時フォルダにはパケットを保存しません。");
             }
-            // 分割記録が速く増える場合に備え、上限目安と同じだけの空きを予備に取る。
-            if (stagingDisk.AvailableFreeSpace < 1024L * 1024 * 1024)
+            var options = (_preferences.PacketCapture ?? new()).Validate();
+            if (stagingDisk.AvailableFreeSpace < options.SizeBytes + PacketCaptureOptions.FreeSpaceReserve)
             {
-                throw new IOException("一時フォルダのドライブに1 GiB以上の空きが必要です。");
+                throw new IOException($"一時フォルダのドライブに {options.SizeMiB + 512} MiB以上の空きが必要です。");
             }
             var directory = Path.Combine(temporary, "Kawattayo-packets-" + Guid.NewGuid().ToString("N"));
-            _packetCapture = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, directory, _lifetime.Token);
-            _diagnosticsState.Text += "  ｜ PC全体のパケット取得を開始";
+            _packetCapture = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, directory, _lifetime.Token, options);
+            _diagnosticsState.Text += options.HasFilters ? "  ｜ 指定条件でパケット取得を開始" : "  ｜ PC全体のパケット取得を開始";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception or TimeoutException)
         {

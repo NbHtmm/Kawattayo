@@ -35,11 +35,27 @@ function Invoke-SctTrialDiagnostics([string]$Package, [string]$Work) {
         # 別の実行中EXEも登録し、同名だが動いていない別パスを誤認しないことを確認する。
         $helperExe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
         $inactive = Join-Path $Work '別ビルド/かわったよ.exe'
+        Set-TrialValue $options 'PacketMinutes' '27'
+        Set-TrialValue $options 'PacketSizeMiB' '768'
+        Set-TrialValue $options 'PacketAddress' '192.0.2.0/24'
+        Set-TrialValue $options 'PacketPort' '443'
         Set-TrialValue $options 'TrialDiagnosticsExecutables' ($exe + "`r`n" + $helperExe + "`r`n" + $inactive)
         $automatic = Get-SctUiLabel $options '合格・不合格を確定する前に差分を収集する'
         $automatic.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
         Invoke-SctUiButton $options '保存'
         [void](Wait-SctUi 'settings saved' { Get-SctUiLabel $trial '実行支援の設定を保存しました。次の試験から適用します。' })
+
+        Invoke-SctUiButton $trial '設定…'
+        Invoke-TrialMenuItem $p.Id '試験の実行支援…'
+        $reopened = Wait-SctUi 'saved packet settings' { Get-SctOwnedWindow $p.Id '試験の実行支援' }
+        foreach ($pair in @(@('PacketMinutes','27'),@('PacketSizeMiB','768'),@('PacketAddress','192.0.2.0/24'),@('PacketPort','443'))) {
+            $field = Get-TrialControl $reopened $pair[0]
+            if ($field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $pair[1]) {
+                throw ('Packet setting was not saved: ' + $pair[0])
+            }
+        }
+        Invoke-SctUiButton $reopened '保存'
+        [void](Wait-SctUi 'settings dialog closed' { !(Get-SctOwnedWindow $p.Id '試験の実行支援') })
 
         $editor = Open-SctCheckpointCreator $p $trial
         Set-SctCollectorText $editor 'チェックポイント名' 'before run'

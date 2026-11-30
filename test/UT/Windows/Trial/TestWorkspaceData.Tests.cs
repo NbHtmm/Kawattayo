@@ -26,6 +26,18 @@ public class TestWorkspaceDataTests
     }
 
     [Fact]
+    public void PacketPreferences_RoundTripAndKeepDefaultsForExistingUsers()
+    {
+        var schema = TrialJson.Default.TrialPreferences;
+        var old = System.Text.Json.JsonSerializer.Deserialize("{}", schema)!;
+        Assert.False(old.CaptureAllPackets);
+        Assert.Equal(new PacketCaptureOptions(), old.PacketCapture);
+        var options = new PacketCaptureOptions(27, 768, "192.0.2.0/24", 443, "TCP");
+        var json = System.Text.Json.JsonSerializer.Serialize(new TrialPreferences { PacketCapture = options }, schema);
+        Assert.Equal(options, System.Text.Json.JsonSerializer.Deserialize(json, schema)!.PacketCapture);
+    }
+
+    [Fact]
     public void Store_RoundTripsAttemptsAndKeepsRevisionsSeparate()
     {
         string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

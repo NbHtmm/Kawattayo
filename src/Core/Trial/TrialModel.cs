@@ -52,6 +52,7 @@ internal sealed class TrialPreferences
     public string[] DiagnosticsExecutables { get; set; } = [];
     public bool AutoCollectOnVerdict { get; set; }
     public bool CaptureAllPackets { get; set; }
+    public PacketCaptureOptions PacketCapture { get; set; } = new();
     public string LastProject { get; set; } = "";
     public string LastResultPath { get; set; } = "";
     public string TextExtensions { get; set; } = ".log .txt .csv .json .xml .ini";

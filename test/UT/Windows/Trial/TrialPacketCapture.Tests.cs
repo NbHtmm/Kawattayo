@@ -26,6 +26,8 @@ public sealed class TrialPacketCaptureTests
     [Theory]
     [InlineData("パケット フィルターが指定されていません。", true)]
     [InlineData("No packet filters are specified.", true)]
+    [InlineData("Packet Filters:\r\n    None", true)]
+    [InlineData("パケット フィルター：\r\n    なし", true)]
     [InlineData("Filter #1: TCP", false)]
     [InlineData("", false)]
     public void HasNoFilters_NeverClearsUnknownOrExistingFilters(string text, bool recognized)
@@ -41,6 +43,41 @@ public sealed class TrialPacketCaptureTests
     public void OwnsLog_RecognizesOnlyTheExactOwnedDirectoryAndName(string text, bool owned)
     {
         Assert.Equal(owned, TrialPacketCapture.OwnsLog(text, @"C:\trial"));
+    }
+
+    [Fact]
+    public void FilterArguments_FormsOneRuleWithAllConfiguredConditions()
+    {
+        var options = PacketCaptureOptions.Parse("15", "512", "192.0.2.0/24", "443", "TCP");
+        Assert.Equal(new[] { "filter", "add", "kwtest", "-i", "192.0.2.0/24", "-p", "443", "-t", "TCP" },
+            TrialPacketCapture.FilterArguments("kwtest", options));
+    }
+
+    [Fact]
+    public void OnlyOwnedFilter_RejectsUnknownAndMixedSettings()
+    {
+        const string list = "Packet Filters:\r\n # Name Port\r\n - ---- ----\r\n 1 kwtest 443";
+        Assert.True(TrialPacketCapture.OnlyOwnedFilter(list, "kwtest"));
+        Assert.False(TrialPacketCapture.OnlyOwnedFilter(list + "\r\n 2 foreign 53", "kwtest"));
+        Assert.False(TrialPacketCapture.OnlyOwnedFilter(list, "kwtes"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FilteredCapture_NeverRemovesAForeignRule(bool addForeignRule)
+    {
+        string root = Directory.CreateTempSubdirectory("trial-packet-").FullName;
+        try
+        {
+            var runner = new FakeRunner { ForeignOnStop = addForeignRule };
+            var capture = await TrialPacketCapture.Start(runner, root, CancellationToken.None,
+                new(30, 256, "192.0.2.1", 443, "TCP"));
+            var artifacts = await capture.Save(Path.Combine(root, "out"));
+            Assert.Equal(2, artifacts.Count(a => a.Name.EndsWith(".etl") && a.Status == "収集済み"));
+            Assert.Equal(addForeignRule ? 0 : 1, runner.Record.Count(args => args[0] == "filter" && args[1] == "remove"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Fact]
@@ -118,6 +155,9 @@ public sealed class TrialPacketCaptureTests
         internal bool ConversionFails { get; init; }
         internal string? FilterAfterStart { get; init; }
         internal string? Log { get; set; }
+        internal string? Owned { get; set; }
+        internal bool Stopped { get; set; }
+        internal bool ForeignOnStop { get; init; }
 
         public Task<CommandResult> RunAsync(ProcessCommand command, TimeSpan timeout, CancellationToken stop,
             bool captureOutput = true, int maxOutputCharacters = int.MaxValue, bool stopProcessOnCancellation = true)
@@ -126,13 +166,35 @@ public sealed class TrialPacketCaptureTests
             return Task.FromResult(command.Arguments[0] switch
             {
                 "status" => new CommandResult(0, Log is null ? InitialStatus : "Log file: " + Log, ""),
-                "filter" => new CommandResult(0, Log is null ? FilterText : FilterAfterStart ?? FilterText, ""),
+                "filter" when command.Arguments[1] == "add" => SetFilter(command.Arguments[2]),
+                "filter" when command.Arguments[1] == "remove" => SetFilter(null),
+                "filter" => new CommandResult(0, ReadFilters(), ""),
                 "start" => StartFixture(command.Arguments[7]),
-                "stop" => new CommandResult(0, "Packet count: 2", ""),
+                "stop" => StopFixture(),
                 "etl2pcap" when ConversionFails => new CommandResult(1, "", "conversion failed"),
                 "etl2pcap" => new CommandResult(0, "", ""),
                 _ => throw new InvalidOperationException("Unexpected Pktmon command.")
             });
+        }
+
+        private string ReadFilters()
+        {
+            if (Owned is null) { return Log is null ? FilterText : FilterAfterStart ?? FilterText; }
+            return $"Packet Filters:\n # Name Port\n - ---- ----\n 1 {Owned} 443" +
+                (Stopped && ForeignOnStop ? "\n 2 foreign 53" : "");
+        }
+
+        private CommandResult SetFilter(string? name)
+        {
+            Owned = name;
+            return new(0, "", "");
+        }
+
+        private CommandResult StopFixture()
+        {
+            Log = null;
+            Stopped = true;
+            return new(0, "Packet count: 2", "");
         }
 
         private CommandResult StartFixture(string file)

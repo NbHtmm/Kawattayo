@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace ShareFileWatch;
 
@@ -6,23 +8,28 @@ namespace ShareFileWatch;
 internal sealed class TrialPacketCapture
 {
     private const string Stem = "packets";
-    private const long StorageLimit = 512L * 1024 * 1024;
-    private static readonly TimeSpan DurationLimit = TimeSpan.FromMinutes(15);
+    private readonly PacketCaptureOptions _options;
+    private readonly string? _filterName;
     private readonly ICommandRunner _commands;
     private readonly string _directory;
     private readonly TaskCompletionSource _finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task<(string? Limit, string StopOutput)> _capture;
 
-    private TrialPacketCapture(ICommandRunner commands, string directory)
+    private TrialPacketCapture(ICommandRunner commands, string directory, PacketCaptureOptions options, string? filterName)
     {
         _commands = commands;
         _directory = directory;
+        _options = options;
+        _filterName = filterName;
         _capture = Monitor();
     }
 
     /// @brief 他のPktmonセッションやフィルターは変更しない。状態を識別できない場合も開始しない。
-    internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop)
+    internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop,
+        PacketCaptureOptions? settings = null)
     {
+        var options = (settings ?? new()).Validate();
+        string? filterName = options.HasFilters ? "kw" + Guid.NewGuid().ToString("N")[..10] : null;
         var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
         if (!IsIdle(status))
         {
@@ -37,20 +44,36 @@ internal sealed class TrialPacketCapture
         Directory.CreateDirectory(directory);
         try
         {
+            if (filterName is not null)
+            {
+                await Run(commands, directory, FilterArguments(filterName, options), stop).ConfigureAwait(false);
+                if (!OnlyOwnedFilter(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false), filterName))
+                {
+                    throw new IOException("試験用フィルターだけが有効であることを確認できません。取得は開始しません。");
+                }
+            }
             await Run(commands, directory, StartArguments(Path.Combine(directory, Stem + ".etl")), stop).ConfigureAwait(false);
             // 開始前の照会からの競合を減らし、稼働中のログとフィルターをもう一度確認する。
             var current = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
+            var actualFilters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
             if (!OwnsLog(current, directory) ||
-                !HasNoFilters(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false)))
+                !(filterName is null ? HasNoFilters(actualFilters) : OnlyOwnedFilter(actualFilters, filterName)))
             {
                 throw new IOException("開始したログまたは全体取得の状態を確認できません。");
             }
-            return new(commands, directory);
+            return new(commands, directory, options, filterName);
         }
         catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or Win32Exception)
         {
             // タイムアウト後に実際は開始済みだった場合も、ファイルが一致した場合だけ後片付けする。
-            try { await StopOwned(commands, directory).ConfigureAwait(false); }
+            try
+            {
+                await StopOwned(commands, directory).ConfigureAwait(false);
+                if (filterName is not null)
+                {
+                    await RemoveOwnedFilter(commands, directory, filterName).ConfigureAwait(false);
+                }
+            }
             catch (Exception cleanup)
             {
                 throw new IOException($"パケット取得の状態を確認できません。Pktmonを確認してください：{cleanup.Message}", e);
@@ -66,10 +89,62 @@ internal sealed class TrialPacketCapture
     internal static bool IsIdle(string text) => text.Trim().TrimEnd('.', '。') is
         "Packet Monitor is not running" or "パケット モニターが実行されていません";
 
-    internal static bool HasNoFilters(string text) => text.Trim().TrimEnd('.', '。') is
-        "No packet filters" or "No packet filters specified" or "No packet filters are specified" or
-        "No packet filters are configured" or "No packet filters have been specified" or
-        "パケット フィルターが指定されていません";
+    private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    private static bool FilterHeading(string line) => line.TrimEnd(':', '：') is "Packet Filters" or "パケット フィルター";
+
+    internal static bool HasNoFilters(string text)
+    {
+        string[] lines = Lines(text);
+        if (lines.Length == 2 && FilterHeading(lines[0]) && lines[1].TrimEnd('.', '。') is "None" or "なし" or "<なし>")
+        {
+            return true;
+        }
+        return lines.Length == 1 && lines[0].TrimEnd('.', '。') is
+            "No packet filters" or "No packet filters specified" or "No packet filters are specified" or
+            "No packet filters are configured" or "No packet filters have been specified" or "パケット フィルターが指定されていません";
+    }
+
+    /// @brief 既知の一覧形式に行が一件だけあり、生成した名前と完全一致する場合だけ自分の設定とみなす。
+    internal static bool OnlyOwnedFilter(string text, string name)
+    {
+        string[] lines = Lines(text);
+        if (lines.Length != 4 || !FilterHeading(lines[0]) || !lines[1].StartsWith('#') ||
+            !lines[2].All(c => c == '-' || char.IsWhiteSpace(c)))
+        {
+            return false;
+        }
+        string[] row = Regex.Split(lines[3], @"\s+");
+        return row.Length >= 3 && row[0] == "1" && row[1] == name;
+    }
+
+    internal static string[] FilterArguments(string name, PacketCaptureOptions options)
+    {
+        List<string> args = ["filter", "add", name];
+        if (options.Address.Length != 0) { args.AddRange(["-i", options.Address]); }
+        if (options.Port is { } port) { args.AddRange(["-p", port.ToString(CultureInfo.InvariantCulture)]); }
+        if (options.Protocol.Length != 0) { args.AddRange(["-t", options.Protocol]); }
+        return args.ToArray();
+    }
+
+    private static async Task RemoveOwnedFilter(ICommandRunner commands, string directory, string name)
+    {
+        // Windowsのremoveは全件削除のみ。空・外部との併用・未知の形式では実行しない。
+        var status = await Run(commands, directory, ["status"], CancellationToken.None).ConfigureAwait(false);
+        if (!IsIdle(status))
+        {
+            throw new IOException("別のPktmon取得が稼働中のため、既存のフィルターを変更しません。");
+        }
+        var filters = await Run(commands, directory, ["filter", "list"], CancellationToken.None).ConfigureAwait(false);
+        if (HasNoFilters(filters))
+        {
+            return;
+        }
+        if (!OnlyOwnedFilter(filters, name))
+        {
+            throw new IOException("別のフィルターまたは不明な設定があるため、自動削除しません。");
+        }
+        await Run(commands, directory, ["filter", "remove"], CancellationToken.None).ConfigureAwait(false);
+    }
 
     /// @brief ステータスが明示したログの絶対パスでセッションを識別する。
     internal static bool OwnsLog(string text, string directory)
@@ -112,15 +187,26 @@ internal sealed class TrialPacketCapture
             while (await Task.WhenAny(_finish.Task, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) != _finish.Task)
             {
                 // 循環上書きはしない。区間または容量の目安に達したらここまでの記録を残す。
-                if (stopwatch.Elapsed >= DurationLimit || Logs().Sum(path => new FileInfo(path).Length) >= StorageLimit
-                    || disk.AvailableFreeSpace < StorageLimit)
+                reason = _options.StopReason(stopwatch.Elapsed, Logs().Sum(path => new FileInfo(path).Length), disk.AvailableFreeSpace);
+                if (reason is not null)
                 {
-                    reason = "容量（512 MiB目安）、時間（15分）またはディスクの空き容量の条件により停止しました。停止以降は未取得です。";
                     break;
                 }
             }
         }
-        finally { stopOutput = await StopOwned(_commands, _directory).ConfigureAwait(false); }
+        finally
+        {
+            stopOutput = await StopOwned(_commands, _directory).ConfigureAwait(false);
+            if (_filterName is not null)
+            {
+                try { await RemoveOwnedFilter(_commands, _directory, _filterName).ConfigureAwait(false); }
+                catch (Exception e) when (e is IOException or TimeoutException or Win32Exception)
+                {
+                    // 後片付けだけ失敗しても、取得済みの原本は保存できるようにする。
+                    stopOutput += Environment.NewLine + "フィルターを自動解除できません：" + e.Message;
+                }
+            }
+        }
         return (reason, stopOutput);
     }
 
@@ -152,6 +238,7 @@ internal sealed class TrialPacketCapture
         {
             throw new IOException("取得したパケットのETLが見つかりません。");
         }
+        long capturedBytes = raw.Sum(log => new FileInfo(log).Length);
         Directory.CreateDirectory(evidenceDirectory);
         List<TrialArtifact> artifacts = [];
         foreach (string log in raw)
@@ -182,20 +269,21 @@ internal sealed class TrialPacketCapture
                 artifacts.Add(new(Path.GetFileName(pcap), "", "収集失敗", e.Message));
             }
         }
-        WriteSummary(evidenceDirectory, summary, artifacts);
+        WriteSummary(evidenceDirectory, summary, capturedBytes, artifacts);
         try { Directory.Delete(_directory, recursive: false); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return artifacts.ToArray();
     }
 
     /// @brief 取りこぼし等の情報を、停止コマンドが返した範囲のまま添付する。
-    private static void WriteSummary(string directory, (string? Limit, string StopOutput) result, List<TrialArtifact> artifacts)
+    private static void WriteSummary(string directory, (string? Limit, string StopOutput) result, long capturedBytes,
+        List<TrialArtifact> artifacts)
     {
         const string name = "capture-summary.txt";
         var path = Path.Combine(directory, name);
         try
         {
-            File.WriteAllText(path, string.Join(Environment.NewLine, result.Limit ?? "", result.StopOutput).Trim());
+            File.WriteAllText(path, string.Join(Environment.NewLine, $"ETL実測サイズ：{capturedBytes} bytes", result.Limit ?? "", result.StopOutput).Trim());
             artifacts.Add(new(name, name, "収集済み", null, Sha256: TrialEvidence.Digest(path)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
