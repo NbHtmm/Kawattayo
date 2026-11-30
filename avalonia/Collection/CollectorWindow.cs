@@ -10,8 +10,6 @@ internal sealed class CollectorWindow : Window
 {
     private readonly Checkpoints checkpoints;
     private readonly ComboBox saved = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox name = new() { PlaceholderText = "例：試験前" };
-    private readonly TextBox root = new() { PlaceholderText = "1行に1パス。フォルダ・ファイルを混在できます", AcceptsReturn = true, Height = 88 };
     private readonly ComboBox targetFilter = new() { IsVisible = false, MinWidth = 160 };
     private CheckpointDifference[] previewChanges = [];
     private readonly TextBox exclusions = new() { PlaceholderText = "1行に1パターン（例：~$*）", AcceptsReturn = true, Height = 52 };
@@ -24,17 +22,16 @@ internal sealed class CollectorWindow : Window
     internal Func<bool>? RestoreBusy { get; set; }
     internal Action? OpenRestore { get; set; }
     private CheckpointInfo? preview;
+    private string? _pendingCheckpointId;
     private Window? _collectionSettings;
 
-    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Button>? tools = null,
+    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Window, Task> openCheckpointCreator, Func<Button>? tools = null,
         AppState? preferences = null, Action? savePreferences = null, Func<Window, Button>? commonSettings = null)
     {
         this.checkpoints = checkpoints;
         recursive.IsChecked = preferences?.CollectorRecursive ?? true;
         exclusions.Text = preferences?.CollectorExclusions ?? "";
         // Placeholders disappear after input; keep the fields named for assistive technology.
-        Avalonia.Automation.AutomationProperties.SetName(name, "チェックポイント名");
-        Avalonia.Automation.AutomationProperties.SetName(root, "比較対象パス");
         Avalonia.Automation.AutomationProperties.SetName(exclusions, "除外パターン");
         saved.ItemTemplate = new FuncDataTemplate<CheckpointInfo>((item, _) => item is null ? null : new TextBlock { Text = CheckpointLabels.Describe(item) });
 
@@ -42,7 +39,7 @@ internal sealed class CollectorWindow : Window
         using (var icon = GetType().Assembly.GetManifestResourceStream("collector.ico"))
             if (icon is not null) Icon = new WindowIcon(icon);
         Width = 900; Height = 680; MinWidth = 540; MinHeight = 510;
-        create = Command("チェックポイントを作成", Create);
+        create = Command("チェックポイントを作成…", () => openCheckpointCreator(this));
         compare = Command("比較", () => Run(stop => Compare(
             saved.SelectedItem as CheckpointInfo, ClearPreview,
             (id, token) => Task.Run(() => checkpoints.Compare(id, token), token),
@@ -60,12 +57,9 @@ internal sealed class CollectorWindow : Window
         collect = Command("選択分をダウンロード…", Collect);
         reload = Command("一覧を再読込", async () => await Run(stop => Reload(stop)));
         cancel = Command("中止", () => { work?.Cancel(); return Task.CompletedTask; });
-        var browse = Command("フォルダを追加…", () => AddTargets(false));
-        var browseFiles = Command("ファイルを追加…", () => AddTargets(true));
         var fields = new StackPanel { Spacing = 5, Children =
         {
             new TextBlock { Text = "1. チェックポイントを作る", FontWeight = Avalonia.Media.FontWeight.SemiBold },
-            name, new WrapPanel { Children = { browse, browseFiles } }, root,
             create,
             new TextBlock { Text = "2. チェックポイントと比較する", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold },
             new DockPanel { LastChildFill = true, Children = { Right(compare), Right(reload), saved } },
@@ -157,15 +151,6 @@ internal sealed class CollectorWindow : Window
         return button;
     }
 
-    private Task Create() => Run(async stop =>
-    {
-        string label = name.Text ?? "", filters = exclusions.Text ?? "";
-        bool nested = recursive.IsChecked == true;
-        var paths = TargetLines();
-        var value = await Task.Run(() => checkpoints.CreateTargets(label, paths, nested, filters, stop), stop);
-        await Reload(stop, value.Id);
-    });
-
     internal static async Task Compare(CheckpointInfo? item, Action clearPreview,
         Func<string, CancellationToken, Task<(CheckpointInfo Info, CheckpointDifference[] Changes)>> compare,
         Func<string?> currentId, Action<CheckpointInfo, CheckpointDifference[], string> publish, CancellationToken stop)
@@ -220,21 +205,6 @@ internal sealed class CollectorWindow : Window
         results.ItemsSource = index < 0 ? previewChanges : previewChanges.Where(x => x.TargetIndex == index).ToArray();
     }
 
-    private string[] TargetLines() => (root.Text ?? "").Split(['\r', '\n'],
-        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-    private Task AddTargets(bool files) => Run(async stop =>
-    {
-        IReadOnlyList<IStorageItem> selected = files
-            ? await StorageProvider.OpenFilePickerAsync(new() { Title = "比較するファイル", AllowMultiple = true })
-            : await StorageProvider.OpenFolderPickerAsync(new() { Title = "比較するフォルダ", AllowMultiple = true });
-        stop.ThrowIfCancellationRequested();
-        var added = selected.Select(x => x.TryGetLocalPath()).OfType<string>().ToArray();
-        if (added.Length != 0)
-            root.Text = string.Join(Environment.NewLine, TargetLines().Concat(added).Distinct(StringComparer.OrdinalIgnoreCase));
-        status.Text = $"作成前の対象：{TargetLines().Length:N0}件";
-    });
-
     private async Task Run(Func<CancellationToken, Task> action)
     {
         if (work is not null) return;
@@ -248,6 +218,22 @@ internal sealed class CollectorWindow : Window
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         { status.Text = ex.Message; }
         finally { work = null; UpdateButtons(); }
+        if (_pendingCheckpointId is { } id && IsVisible && RestoreBusy?.Invoke() != true)
+        {
+            _pendingCheckpointId = null;
+            await Run(stop => Reload(stop, id));
+        }
+    }
+
+    internal Task SelectCreatedCheckpoint(string id)
+    {
+        // 試験ワークスペース側で作成した場合、差分収集の処理中なら再読み込みを後回しにする。
+        if (work is not null)
+        {
+            _pendingCheckpointId = id;
+            return Task.CompletedTask;
+        }
+        return Run(stop => Reload(stop, id));
     }
 
     private void UpdateButtons()

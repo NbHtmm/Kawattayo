@@ -1,4 +1,4 @@
-. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
@@ -19,6 +19,7 @@
 . (Join-Path $PSScriptRoot 'PickerRegistration.ps1')
 . (Join-Path $PSScriptRoot 'HookScenario.ps1')
 . (Join-Path $PSScriptRoot 'CollectorScenario.ps1')
+. (Join-Path $PSScriptRoot 'TrialCheckpointCreator.ps1')
 . (Join-Path $PSScriptRoot 'CollectorMultiTarget.ps1')
 . (Join-Path $PSScriptRoot 'TrialRestoreScenario.ps1')
 
@@ -174,6 +175,7 @@ try {
         Invoke-Case 'SCT-GUI-025' { Invoke-SctCommonAppearance $package (Join-Path $out 'SCT-GUI-025') }
         Invoke-Case 'SCT-GUI-024' { Invoke-SctHelpLicenses $package (Join-Path $out 'SCT-GUI-024') }
         Invoke-Case 'SCT-TW-05' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-05') }
+        Invoke-Case 'SCT-TW-09' { Invoke-SctTrialCheckpointCreator $package (Join-Path $out 'SCT-TW-09') }
         Invoke-Case 'SCT-TW-08' { Invoke-SctCollectorMultiTarget $package (Join-Path $out 'SCT-TW-08') }
         Invoke-Case 'SCT-TW-07' { Invoke-SctTrialResult $package (Join-Path $out 'SCT-TW-07') }
         Invoke-Case 'SCT-TW-06' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-06') -Stale }
@@ -285,6 +287,11 @@ try {
                 $result.testCode = 'test/SCT/HelpLicenses.ps1'
                 $log = 'SCT-GUI-024/observations.txt'
                 if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-TW-09') {
+                $result.testCode = 'test/SCT/TrialCheckpointCreator.ps1'
+                $result.evidence = @('SCT-TW-09/observations.txt','SCT-TW-09/Kawattayo-Checkpoint-Create.png',
+                    'SCT-TW-09/Kawattayo-Trial-Checkpoint.png' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
             }
             if ($result.id -eq 'SCT-TW-08') {
                 $result.testCode = 'test/SCT/CollectorMultiTarget.ps1'

@@ -6,6 +6,7 @@ internal sealed partial class DesktopWindow
     private CollectorWindow? collector;
     private TestWorkspaceWindow? trialWorkspace;
     private RestoreCheckpointWindow? restoreWindow;
+    private CheckpointCreateWindow? _checkpointCreator;
 
     internal void ActivateWindow(WindowRequest request)
     {
@@ -19,7 +20,7 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (collector is null)
         {
-            collector = new(checkpoints, ShowFromTray, BuildToolsMenu, __state, () => __monitor.UpdateSettings(), CommonSettingsButton);
+            collector = new(checkpoints, ShowFromTray, ShowCheckpointCreator, BuildToolsMenu, __state, () => __monitor.UpdateSettings(), CommonSettingsButton);
             collector.RestoreBusy = () => restoreWindow?.IsMutating == true;
             collector.OpenRestore = ShowRestoreManager;
             collector.Closed += (_, _) =>
@@ -40,7 +41,7 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (trialWorkspace is null)
         {
-            trialWorkspace = new(checkpoints, AppContext.BaseDirectory, ShowCollector, BuildToolsMenu, CommonSettingsButton)
+            trialWorkspace = new(checkpoints, AppContext.BaseDirectory, ShowCheckpointCreator, BuildToolsMenu, CommonSettingsButton)
             {
                 RestoreBusy = () => restoreWindow?.IsMutating == true
             };
@@ -50,13 +51,46 @@ internal sealed partial class DesktopWindow
         FocusTool(trialWorkspace);
     }
 
+    private async Task ShowCheckpointCreator(Window owner)
+    {
+        // 復元中のファイルからチェックポイントを作ったり、登録画面を二重に開いたりしない。
+        if (restoreWindow?.IsMutating == true || __closing)
+        {
+            return;
+        }
+        if (_checkpointCreator is { } current)
+        {
+            FocusTool(current);
+            return;
+        }
+        var dialog = new CheckpointCreateWindow(checkpoints, __state.CollectorRecursive, __state.CollectorExclusions);
+        _checkpointCreator = dialog;
+        CheckpointInfo? created;
+        try
+        {
+            created = await dialog.ShowDialog<CheckpointInfo?>(owner);
+        }
+        finally
+        {
+            _checkpointCreator = null;
+        }
+        if (created is not null && trialWorkspace is { } workspace && ReferenceEquals(owner, workspace))
+        {
+            workspace.SelectCreatedCheckpoint(created.Id);
+        }
+        if (created is not null && collector is { } collection)
+        {
+            await collection.SelectCreatedCheckpoint(created.Id);
+        }
+    }
+
     private void ShowRestoreManager()
     {
         if (collector is not { } window || __closing) return;
         if (restoreWindow is null)
         {
             restoreWindow = new(new RestoreCheckpoint(AppContext.BaseDirectory),
-                () => collector?.CollectionBusy == true || trialWorkspace?.HasOpenTrial == true);
+                () => _checkpointCreator is not null || collector?.CollectionBusy == true || trialWorkspace?.HasOpenTrial == true);
             restoreWindow.Closed += (_, _) => restoreWindow = null;
             restoreWindow.Show(window);
         }

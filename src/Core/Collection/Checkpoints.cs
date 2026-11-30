@@ -2,13 +2,15 @@ namespace ShareFileWatch;
 
 internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointScanner scanner, ICheckpointDownloads downloads, TimeProvider clock)
 {
+    internal const int MaxTargets = 32;
+
     internal CheckpointInfo[] List() => repository.List();
 
     // 従来の単独フォルダ呼び出しは保存形式も出力位置も維持する。
     internal CheckpointInfo Create(string name, string root, bool recursive, string exclusions, CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
-        var path = Normalize(root);
+        var path = NormalizeTarget(root);
         return SaveBaseline(NewInfo(name, path, recursive, exclusions), stop);
     }
 
@@ -16,8 +18,8 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
         CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
-        if (paths.Count is 0 or > 32) throw new ArgumentException("対象を1〜32件指定してください。");
-        var normalized = paths.Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (paths.Count is 0 or > MaxTargets) throw new ArgumentException("対象を1〜32件指定してください。");
+        var normalized = paths.Select(NormalizeTarget).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var info = NewInfo(name, normalized[0], recursive, exclusions);
         var targets = new List<CheckpointTarget>();
         foreach (var path in normalized)
@@ -37,7 +39,7 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
         return new(Guid.NewGuid().ToString("N"), name, root, recursive, FileExclusions.Parse(exclusions), clock.GetUtcNow());
     }
 
-    private static string Normalize(string input)
+    internal static string NormalizeTarget(string input)
     {
         string path = input.Trim().Trim('"');
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\?\") || path.StartsWith(@"\\.\") ||

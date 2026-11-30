@@ -12,7 +12,7 @@ internal sealed partial class TestWorkspaceWindow : Window
 {
     private readonly Checkpoints _checkpoints;
     private readonly TestWorkspaceStore _store;
-    private readonly Action _openCheckpointCreator;
+    private readonly Func<Window, Task> _openCheckpointCreator;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TextBlock _headline = Label("試験項目をインポートしてください");
     private readonly TextBlock _status = Label("");
@@ -43,7 +43,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     private Button _primary = null!, _pauseButton = null!, _gitButton = null!;
 
 
-    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Action openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null)
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null)
     {
         _checkpoints = checkpoints;
         _store = new(dataDirectory);
@@ -105,7 +105,7 @@ internal sealed partial class TestWorkspaceWindow : Window
 
     private Control BuildContent()
     {
-        var toolbar = new WrapPanel { Children = { CreateImportMenu(), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
+        var toolbar = new WrapPanel { Children = { CreateImportMenu(), Button("チェックポイントを作成…", () => _openCheckpointCreator(this)), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
         var grid = new Grid { ColumnSpacing = 1, ColumnDefinitions = new("1.18*,5,3.05*,5,1.32*") };
         grid.ColumnDefinitions[0].MinWidth = 170;
         grid.ColumnDefinitions[2].MinWidth = 280;

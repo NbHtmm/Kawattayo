@@ -1,4 +1,4 @@
-function Invoke-SctCollectorMultiTarget([string]$Package, [string]$Work) {
+﻿function Invoke-SctCollectorMultiTarget([string]$Package, [string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $app = Join-Path $Work 'app'
     $first = Join-Path $Work 'A/logs'
@@ -21,13 +21,24 @@ function Invoke-SctCollectorMultiTarget([string]$Package, [string]$Work) {
         try {
             $view = Wait-SctCollector $p ([int]$restart)
             if (!$restart) {
-                Set-SctCollectorText $view 'チェックポイント名' 'A・B の開始時点'
-                Set-SctCollectorText $view '比較対象パス' ($first + [Environment]::NewLine + $second)
-                Invoke-SctUiButton $view 'ファイルを追加…'
-                $picker = Wait-SctUi 'native file picker' { Get-SctOwnedWindow $p.Id '比較するファイル' }
-                Submit-SctNativePicker $picker $p.Id $config -FilePicker
-                [void](Wait-SctUi 'all 3 targets' { Get-SctUiLabel $view '作成前の対象：3件' })
-                Invoke-SctUiButton $view 'チェックポイントを作成'
+                $creator = Open-SctCheckpointCreator $p $view
+                Set-SctCollectorText $creator 'チェックポイント名' 'A・B の開始時点'
+                $unused = Join-Path $Work 'unused.txt'
+                [IO.File]::WriteAllText($unused,'unchanged')
+                Add-SctCheckpointTypedTargets $p $creator @($first,$second,$first,$unused,'relative.txt')
+                [void](Wait-SctUi 'three unique valid paths and a validation message' {
+                    Get-SctUiLabel $creator '対象：3件 ／ 最大32件　無効なパス 1件を追加しませんでした。'
+                })
+                (Get-SctDownloadSelection $creator $unused).Select()
+                Invoke-SctUiButton $creator '選択を削除'
+                [void](Wait-SctUi 'removed only the selected row' {
+                    (Get-SctUiLabel $creator '対象：2件 ／ 最大32件') -and !(Get-SctUiLabel $creator $unused)
+                })
+                Add-SctCheckpointPickerTarget $p $creator $config -File
+                [void](Wait-SctUi 'all 3 targets' {
+                    (Get-SctUiLabel $creator '対象：3件 ／ 最大32件') -and (Get-SctUiLabel $creator $config)
+                })
+                Invoke-SctUiButton $creator '作成'
                 [void](Wait-SctCollector $p 1)
                 [IO.File]::WriteAllText($firstLog,'A log body')
                 [IO.File]::WriteAllText($secondLog,'B log body')

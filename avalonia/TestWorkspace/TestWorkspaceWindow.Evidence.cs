@@ -126,6 +126,16 @@ internal sealed partial class TestWorkspaceWindow
         Closed += (_, _) => { _image.Source = null; _bitmap?.Dispose(); };
     }
 
+    internal void SelectCreatedCheckpoint(string id)
+    {
+        // 実施中の試験の基準は固定し、作成した基準は次の試験から使用できる。
+        if (Active is null)
+        {
+            _selectedBaseline = id;
+            RefreshBaseline();
+        }
+    }
+
     private void RefreshBaseline()
     {
         _changingEvidence = true;
