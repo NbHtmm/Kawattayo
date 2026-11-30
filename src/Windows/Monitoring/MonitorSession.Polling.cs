@@ -9,8 +9,7 @@ internal sealed partial class MonitorSession
     private readonly HashSet<string> __activeScanRoots = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<CancellationTokenSource> __runningScans = [];
     // Shared by all roots, UI thread only. Never wait for a slow share before checkpointing.
-    private bool __rowsPending, __inboxPending, __scanNeedsSave;
-    private readonly List<MonitorAlert> __alertsPending = [];
+    private readonly ChangeBatch<MonitorAlert> __scanChanges = new();
 #if KAWATTAYO_SMOKE
     internal Action? BeforeApplyForTest { get; set; }
     internal Action<bool>? ScanModeForTest { get; set; }
@@ -20,20 +19,10 @@ internal sealed partial class MonitorSession
     private void FlushScanUpdates()
     {
         __scanFlush.Stop();
-        if (!__rowsPending || __closing) return;
-        __rowsPending = false;
-        if (__scanNeedsSave || __writer.Error is not null)
-        {
-            __scanNeedsSave = false;
-            __writer.Enqueue();
-        }
-        RowsChanged?.Invoke(__inboxPending);
-        __inboxPending = false;
-        if (__alertsPending.Count == 0) return;
-        // 通知の受け手に、直後に空になる内部バッファを渡さない。
-        var batch = __alertsPending.ToArray();
-        __alertsPending.Clear();
-        Alerts?.Invoke(batch);
+        if (__closing || __scanChanges.Drain() is not { } batch) return;
+        if (batch.NeedsSave || __writer.Error is not null) __writer.Enqueue();
+        RowsChanged?.Invoke(batch.Changed);
+        if (batch.Notifications.Length > 0) Alerts?.Invoke(batch.Notifications);
     }
 
 
@@ -91,9 +80,7 @@ internal sealed partial class MonitorSession
 
     // Reserve all available roots before starting workers. Keep target order inside each root.
     internal static IGrouping<string, T>[] ClaimPollRoots<T>(IEnumerable<T> targets, Func<T, string> path, HashSet<string> activeRoots) =>
-        targets.GroupBy(x => Path.TrimEndingDirectorySeparator(Path.GetPathRoot(path(x))!), StringComparer.OrdinalIgnoreCase)
-            .Where(x => activeRoots.Add(x.Key))
-            .ToArray();
+        KeyedWork.Claim(targets, x => Path.TrimEndingDirectorySeparator(Path.GetPathRoot(path(x))!), activeRoots);
 
     private async Task ScanRoot(string root, IEnumerable<ScanTarget> targets, int generation)
     {
@@ -239,9 +226,7 @@ internal sealed partial class MonitorSession
                 Hooks.Enqueue(result.Id, hook, file.Path, file.Expected);
 
         __lastPoll = result.At;
-        __scanNeedsSave |= outcome.NeedsSave;
-        __rowsPending = true;
-        __inboxPending |= outcome.UnreadChanged;
+        __scanChanges.Record(outcome.UnreadChanged, outcome.NeedsSave);
         DeliverAlerts(item!, result, outcome.Alerts);
         if (!__scanFlush.IsEnabled) __scanFlush.Start();
         return true;

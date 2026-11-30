@@ -62,14 +62,8 @@ internal sealed class UpdateHooks : IUpdateHooks
         var next = rules.ToDictionary(x => x.Key, x => x.Value);
         if (rule is null) next.Remove(id); else next[id] = rule;
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                JsonSerializer.Serialize(output, next, HookJsonContext.Default.DictionaryGuidHookRule);
-            File.Move(temp, file, overwrite: true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        DurableFile.Publish(file, DurableFile.WriteMode.Overwrite,
+            output => JsonSerializer.Serialize(output, next, HookJsonContext.Default.DictionaryGuidHookRule));
 
         if (rule is null) rules.TryRemove(id, out _); else rules[id] = rule;
         results.TryRemove(id, out _);
@@ -117,33 +111,24 @@ internal sealed class UpdateHooks : IUpdateHooks
             }
             ValidateExecutable(job.Rule.Executable);
             if (Get(job.Id, job.Rule.Target) != job.Rule || token.IsCancellationRequested) return;
-            using var process = Process.Start(StartInfo(job.Rule, job.Path)) ?? throw new IOException("プロセスを起動できません。");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(2));
-            try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            try
             {
-                try { process.Kill(); } catch (InvalidOperationException) { }
-                results[job.Id] = "タイムアウトにより終了しました：" + job.Path;
-                return;
+                var result = await WindowsCommandRunner.Shared.RunAsync(Command(job.Rule, job.Path),
+                    TimeSpan.FromMinutes(2), token, captureOutput: false, stopProcessOnCancellation: false).ConfigureAwait(false);
+                results[job.Id] = $"終了コード {result.ExitCode}：{job.Path}";
             }
-            results[job.Id] = $"終了コード {process.ExitCode}：{job.Path}";
+            catch (TimeoutException) { results[job.Id] = "実行がタイムアウトしました：" + job.Path; }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
         { results[job.Id] = "フック実行失敗：" + error.Message; }
     }
 
-    internal static ProcessStartInfo StartInfo(HookRule rule, string path)
-    {
-        var start = new ProcessStartInfo(rule.Executable)
-        {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(rule.Executable)!
-        };
-        foreach (var argument in rule.Arguments) start.ArgumentList.Add(argument);
-        // 外部ユーザーが命名したパスも、コマンドではなく一つのリテラル引数として渡す。
-        start.ArgumentList.Add(path);
-        return start;
-    }
+    internal static ProcessStartInfo StartInfo(HookRule rule, string path) =>
+        WindowsCommandRunner.StartInfo(Command(rule, path), capture: false, hideWindow: true);
+
+    // 外部ユーザーが命名したパスも、一つのリテラル引数として渡す。
+    private static ProcessCommand Command(HookRule rule, string path) =>
+        new(rule.Executable, [..rule.Arguments, path], Path.GetDirectoryName(rule.Executable));
 
     private static void ValidateExecutable(string path) =>
         ValidateExecutable(path, static drive => new DriveInfo(drive).DriveType, File.Exists, File.GetAttributes);

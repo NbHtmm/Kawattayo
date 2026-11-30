@@ -19,18 +19,13 @@ internal static class WinMergeIntegration
 
     internal static void Open(string executable, string left, string right)
     {
-        using var process = Process.Start(StartInfo(ResolveExecutable(executable), left, right)) ??
-            throw new IOException("WinMergeを起動できません。");
+        WindowsCommandRunner.Shared.Launch(Command(ResolveExecutable(executable), left, right));
     }
 
-    internal static ProcessStartInfo StartInfo(string executable, string left, string right)
-    {
-        var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
-        // 個別の引数で渡し、両側を書き込み禁止にする。比較先をWinMergeの履歴にも追加しない。
-        foreach (var arg in new[] { "/wl", "/wr", "/u", left, right })
-        {
-            info.ArgumentList.Add(arg);
-        }
-        return info;
-    }
+    internal static ProcessStartInfo StartInfo(string executable, string left, string right) =>
+        WindowsCommandRunner.StartInfo(Command(executable, left, right), capture: false, hideWindow: false);
+
+    // 両側を書き込み禁止にし、比較先をWinMergeの履歴にも追加しない。
+    private static ProcessCommand Command(string exe, string left, string right) =>
+        new(exe, ["/wl", "/wr", "/u", left, right], Path.GetDirectoryName(exe));
 }

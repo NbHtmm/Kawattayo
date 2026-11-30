@@ -19,7 +19,7 @@ internal sealed partial class MonitorSession
             else
             {
                 __settled.Remove(item.Id, relative);
-                __alertsPending.Add(alert);
+                __scanChanges.Add(alert);
             }
         }
 
@@ -28,7 +28,7 @@ internal sealed partial class MonitorSession
         bool available = item.IsFolder ? observation.Folder?.Files is not null : observation.File?.State != ProbeState.Unavailable;
         __settled.Observe(item.Id, available, (long)__clock.GetElapsedTime(__clockOrigin).TotalMilliseconds, delay, Sample,
             path => unread.Contains(path) && !FileExclusions.Matches(path, __state.ExcludedFilePatterns),
-            (path, label) => __alertsPending.Add(new(path, label)));
+            (path, label) => __scanChanges.Add(new(path, label)));
     }
 
     private void ResetPendingAlerts()
