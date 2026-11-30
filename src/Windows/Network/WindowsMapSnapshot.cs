@@ -48,18 +48,23 @@ internal static partial class WindowsMapSnapshot
             }
         }
         string[] gateways;
+        var localAddresses = new HashSet<IPAddress>();
         try
         {
-            gateways = NetworkInterface.GetAllNetworkInterfaces()
+            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(n => n.OperationalStatus == OperationalStatus.Up)
-                .SelectMany(n => n.GetIPProperties().GatewayAddresses.Select(g => $"{n.Name}: {g.Address}"))
+                .Select(n => (n.Name, Properties: n.GetIPProperties())).ToArray();
+            gateways = interfaces.SelectMany(n => n.Properties.GatewayAddresses.Select(g => $"{n.Name}: {g.Address}"))
                 .Distinct().ToArray();
+            localAddresses.UnionWith(interfaces.SelectMany(n => n.Properties.UnicastAddresses)
+                .Select(a => a.Address.IsIPv4MappedToIPv6 ? a.Address.MapToIPv4() : a.Address));
         }
         catch (NetworkInformationException)
         {
             gateways = [];
+            incomplete = true;
         }
-        return new(DateTimeOffset.Now, sockets.ToArray(), processes, gateways, incomplete);
+        return new(DateTimeOffset.Now, sockets.ToArray(), processes, gateways, incomplete) { LocalAddresses = localAddresses };
     }
 
     private static bool ReadFamily(List<MapSocket> output, bool ipv6, bool udp)

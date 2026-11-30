@@ -12,7 +12,10 @@ internal sealed record MapProcess(int Pid, string Name, string? Path, long Start
 }
 
 internal sealed record MapSnapshot(DateTimeOffset Observed, MapSocket[] Sockets,
-    IReadOnlyDictionary<int, MapProcess> Processes, string[] Gateways, bool Incomplete);
+    IReadOnlyDictionary<int, MapProcess> Processes, string[] Gateways, bool Incomplete)
+{
+    internal IReadOnlySet<IPAddress> LocalAddresses { get; init; } = new HashSet<IPAddress>();
+}
 
 internal sealed record MapTraffic(DateTimeOffset Time, int Pid, string Protocol, IPEndPoint Source, IPEndPoint Destination, bool Send, uint Bytes);
 
@@ -45,13 +48,13 @@ internal static class CommunicationMap
                      .ThenBy(s => s.Remote!.ToString(), StringComparer.Ordinal))
         {
             var remote = source.Remote!;
-            bool loopback = IsLoopback(remote.Address);
+            bool sameHost = IsSameHost(snapshot, remote.Address);
             var matches = pairs[(remote, source.Local)].Take(2).ToArray();
             int? peer = matches.Length == 1 && snapshot.Processes.ContainsKey(matches[0].Pid) ? matches[0].Pid : null;
             var left = ProcessNode(snapshot, source.Pid);
             var right = peer is int peerPid ? ProcessNode(snapshot, peerPid) :
-                new MapNode((loopback ? "unknown:" : "remote:") + remote.Address,
-                    loopback ? "PC内・相手不明" : remote.Address.ToString(), null, []);
+                new MapNode((sameHost ? "unknown:" : "remote:") + remote.Address,
+                    sameHost ? "PC内・相手不明" : remote.Address.ToString(), null, []);
             var a = PinKey("TCP", source.Local);
             var b = PinKey("TCP", remote);
             string keyA = left.Key + "/" + a;
@@ -125,15 +128,15 @@ internal static class CommunicationMap
             }
 
             // ソケットが一意でないとき、別のプロセスを相手と断定しない。
-            bool loopback = IsLoopback(remote.Address);
+            bool sameHost = IsSameHost(snapshot, remote.Address);
             var peerCandidates = m.Protocol == "TCP" ? tcpPeers[(remote, local)] :
                 udpPeers[remote.Port].Where(s => MatchesBind(s.Local, remote));
-            int[] owners = loopback ? peerCandidates.Select(s => s.Pid).Distinct().Take(2).ToArray() : [];
+            int[] owners = sameHost ? peerCandidates.Select(s => s.Pid).Distinct().Take(2).ToArray() : [];
             int? peer = owners.Length == 1 && snapshot.Processes.TryGetValue(owners[0], out var process) &&
                 process.Started != 0 && group.All(x => x.Time.UtcTicks >= process.Started) ? owners[0] : null;
             var right = peer is int pid ? ProcessNode(snapshot, pid) :
-                new MapNode((loopback ? "unknown:" : "remote:") + remote.Address,
-                    loopback ? "PC内・相手不明" : remote.Address.ToString(), null, []);
+                new MapNode((sameHost ? "unknown:" : "remote:") + remote.Address,
+                    sameHost ? "PC内・相手不明" : remote.Address.ToString(), null, []);
             string keyA = left.Key + "/" + a;
             string keyB = right.Key + "/" + b;
             string key = string.CompareOrdinal(keyA, keyB) > 0 ? keyB + "|" + keyA : keyA + "|" + keyB;
@@ -149,7 +152,7 @@ internal static class CommunicationMap
             bool localIsLeft = edge.LeftNode == left.Key && edge.LeftPin == a;
             edges[key] = edge with { Data = edge.Data | (m.Send == localIsLeft ? MapDataDirection.ToRight : MapDataDirection.ToLeft) };
             AddPin(nodes, pins, left, new(a, local, m.Protocol, "通信を観測"));
-            AddPin(nodes, pins, right, new(b, remote, m.Protocol, peer is null && loopback ? "相手のEXEは未特定" : "通信を観測"));
+            AddPin(nodes, pins, right, new(b, remote, m.Protocol, peer is null && sameHost ? "相手のEXEは未特定" : "通信を観測"));
             if (peer is int other)
             {
                 related.Add(other);
@@ -157,8 +160,12 @@ internal static class CommunicationMap
         }
     }
 
-    private static bool IsLoopback(IPAddress address) =>
-        IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+    /// @brief ループバックと自分のNICに割り当てられたアドレスをローカルとして扱う。
+    private static bool IsSameHost(MapSnapshot snapshot, IPAddress address)
+    {
+        var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return IPAddress.IsLoopback(normalized) || snapshot.LocalAddresses.Contains(normalized);
+    }
 
     private static bool MatchesBind(IPEndPoint binding, IPEndPoint actual) =>
         binding.Port == actual.Port && (binding.Address.Equals(actual.Address) ||

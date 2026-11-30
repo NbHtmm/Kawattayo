@@ -72,4 +72,28 @@ public sealed class CommunicationMapTests
         }
         Assert.Equal(2, placed["remote:192.0.2.8"].Lane);
     }
+
+    [Fact]
+    public void Build_UdpToOwnAdapterIsLocalButOtherLanIpIsExternal()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var own = IPAddress.Parse("192.0.2.10");
+        var source = new IPEndPoint(own, 5100);
+        var localTarget = new IPEndPoint(own, 6100);
+        var remoteTarget = new IPEndPoint(IPAddress.Parse("192.0.2.20"), 6100);
+        var snapshot = new MapSnapshot(now,
+            [new(20, "UDP", localTarget, null, 0)],
+            new Dictionary<int, MapProcess>
+            {
+                [10] = new(10, "Sender", null, now.AddMinutes(-1).UtcTicks),
+                [20] = new(20, "Receiver", null, now.AddMinutes(-1).UtcTicks)
+            }, [], false) { LocalAddresses = new HashSet<IPAddress> { own } };
+        var graph = CommunicationMap.Build(snapshot, new HashSet<int> { 10 }, traffic:
+            [new(now, 10, "UDP", source, localTarget, true, 5),
+             new(now, 10, "UDP", source, remoteTarget, true, 5)]);
+        Assert.Equal(2, graph.Edges.Length);
+        Assert.Contains(graph.Nodes, n => n.Process?.Pid == 20);
+        Assert.Contains(graph.Nodes, n => n.Key == "remote:192.0.2.20");
+        Assert.DoesNotContain(graph.Nodes, n => n.Key == "remote:192.0.2.10");
+    }
 }
