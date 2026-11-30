@@ -33,7 +33,7 @@ internal sealed partial class TestWorkspaceWindow
                     var head = (await ReadGit(git, ["rev-parse", "--verify", "HEAD"])).Trim();
                     if (!ValidSha(head)) throw new IOException("不正なコミットSHAです。");
                     run.Sha = head;
-                    if ((await ReadGit(git, ["--no-optional-locks", "status", "--porcelain"])).Length > 0)
+                    if ((await ReadGit(git, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"])).Length > 0)
                         run.GitNote = "開始時に未コミットの変更があります。";
                 }
                 catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -56,10 +56,9 @@ internal sealed partial class TestWorkspaceWindow
         if (_busy) return;
         var roots = new TextBox { Text = string.Join(Environment.NewLine, _preferences.EvidenceRoots), AcceptsReturn = true, MinHeight = 120 };
         var exclusions = new TextBox { Text = _preferences.EvidenceExclusions, AcceptsReturn = true, MinHeight = 55 };
-        var git = new TextBox { Text = _preferences.GitDirectory };
         var recursive = new CheckBox { Content = "サブフォルダを含める", IsChecked = _preferences.EvidenceRecursive };
         var hint = Label("変更は次に開始する試行から適用します。収集元は1行に1フォルダまたは1ファイルです。");
-        var dialog = Dialog("試験の収集元とGit設定", 670, 530);
+        var dialog = Dialog("試験の収集元設定", 670, 445);
         var pick = Button("収集元を追加…", async () =>
         {
             var selected = await dialog.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = true });
@@ -72,17 +71,11 @@ internal sealed partial class TestWorkspaceWindow
             var paths = selected.Select(f => f.TryGetLocalPath()).OfType<string>();
             roots.Text = string.Join(Environment.NewLine, Lines(roots.Text).Concat(paths).Distinct(StringComparer.OrdinalIgnoreCase));
         });
-        var gitPick = Button("Gitリポジトリを選択…", async () =>
-        {
-            var selected = await dialog.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
-            if (selected.FirstOrDefault()?.TryGetLocalPath() is { } path) git.Text = path;
-        });
         var save = Button("保存", () =>
         {
             try
             {
-                if (Lines(roots.Text).Any(x => !Path.IsPathFullyQualified(x)) ||
-                    !string.IsNullOrWhiteSpace(git.Text) && !Path.IsPathFullyQualified(git.Text))
+                if (Lines(roots.Text).Any(x => !Path.IsPathFullyQualified(x)))
                     throw new ArgumentException("フォルダは絶対パスで指定してください。");
                 _ = FileExclusions.Parse(exclusions.Text ?? "");
                 dialog.Close(true);
@@ -91,13 +84,12 @@ internal sealed partial class TestWorkspaceWindow
             return Task.CompletedTask;
         });
         dialog.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children =
-            { hint, Label("収集元"), roots, Bar(pick, pickFile), recursive, Label("除外パターン"), exclusions, Label("Gitリポジトリ（任意）"), git, Bar(gitPick, save) } } };
+            { hint, Label("収集元"), roots, Bar(pick, pickFile), recursive, Label("除外パターン"), exclusions, save } } };
         if (!await dialog.ShowDialog<bool>(this)) return;
         _preferences.EvidenceRoots = Lines(roots.Text).Select(x => Path.TrimEndingDirectorySeparator(Path.GetFullPath(x)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         _preferences.EvidenceExclusions = exclusions.Text ?? "";
         _preferences.EvidenceRecursive = recursive.IsChecked == true;
-        _preferences.GitDirectory = git.Text?.Trim() ?? "";
         try { _store.Save(_preferences); RefreshBaseline(); }
         catch (Exception ex) { _status.Text = ex.Message; }
     }
@@ -132,19 +124,14 @@ internal sealed partial class TestWorkspaceWindow
         return Task.CompletedTask;
     }
 
-    private async Task Finish()
+    private async Task Finish(string verdict)
     {
         if (Active is not { } run || _busy) return;
-        if (_verdict.SelectedItem is not string verdict || verdict is not ("合格" or "不合格"))
-        {
-            _status.Text = "先に判定を選んでください。";
-            return;
-        }
         if (run.Captures.LastOrDefault(x => x.Outcome != "手動添付") is { Outcome: "収集失敗" or "一部成功" or "中止" })
         {
             var dialog = Dialog("収集結果を確認", 500, 155);
             dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =
-            { Label("最新の差分収集に失敗・中止が含まれます。判定を確定しますか？"),
+            { Label($"最新の差分収集に失敗・中止が含まれます。「{verdict}」を記録しますか？"),
               Button("確認して確定", () => { dialog.Close(true); return Task.CompletedTask; }) } };
             if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
         }
@@ -152,7 +139,7 @@ internal sealed partial class TestWorkspaceWindow
         run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
         if (!Save()) { run.Verdict = old; run.Completed = null; return; }
         BuildTree(); Refresh();
-        _status.Text = $"第{run.Number}回の判定を記録しました。";
+        _status.Text = $"第{run.Number}回の判定「{verdict}」を記録しました。";
         return;
     }
 
@@ -192,7 +179,7 @@ internal sealed partial class TestWorkspaceWindow
                 var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new() { Title = "対象のGitリポジトリ", AllowMultiple = false });
                 if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
                 string head = await ReadGit(path, ["rev-parse", "--verify", "HEAD"]);
-                string status = await ReadGit(path, ["--no-optional-locks", "status", "--porcelain"]);
+                string status = await ReadGit(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"]);
                 value.Text = head.Trim();
                 hint.Text = status.Length == 0 ? "ローカルのHEADです。実際に試験したビルドと一致することを確認してください。"
                     : "未コミットの変更があります。SHAだけでは試験した内容を特定できません。";

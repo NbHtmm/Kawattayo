@@ -5,6 +5,27 @@ namespace ShareFileWatch;
 public class TestWorkspaceDataTests
 {
     [Fact]
+    public void PreviewSettingsChangeKeepsGitAndTrialSettings()
+    {
+        var previous = new TrialPreferences
+        {
+            GitDirectory = "repo", LastResultPath = "result.csv", LastProject = "legacy",
+            EvidenceRoots = ["logs", "trace.txt"], EvidenceRecursive = false, EvidenceExclusions = "*.bak"
+        };
+        var updated = previous.WithPreviewTypes(".cfg", ".avif");
+        Assert.NotSame(previous, updated);
+        Assert.Equal(previous.GitDirectory, updated.GitDirectory);
+        Assert.Equal(previous.LastResultPath, updated.LastResultPath);
+        Assert.Equal(previous.LastProject, updated.LastProject);
+        Assert.Equal(previous.EvidenceRoots, updated.EvidenceRoots);
+        Assert.False(updated.EvidenceRecursive);
+        Assert.Equal(previous.EvidenceExclusions, updated.EvidenceExclusions);
+        Assert.Equal(".cfg", updated.TextExtensions);
+        Assert.Equal(".avif", updated.ImageExtensions);
+        Assert.NotEqual(updated.ImageExtensions, previous.ImageExtensions);
+    }
+
+    [Fact]
     public void Store_RoundTripsAttemptsAndKeepsRevisionsSeparate()
     {
         string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

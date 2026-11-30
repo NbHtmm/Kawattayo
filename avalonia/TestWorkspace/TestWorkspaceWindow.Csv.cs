@@ -26,7 +26,7 @@ internal sealed partial class TestWorkspaceWindow
 
     private void LoadLast()
     {
-        try { _preferences = _store.Preferences(); }
+        try { _preferences = _store.Preferences(); RefreshGitButton(); }
         catch (Exception e) { _status.Text = $"設定を読み込めません。結果CSVは直接開けます：{e.Message}"; return; }
         try
         {

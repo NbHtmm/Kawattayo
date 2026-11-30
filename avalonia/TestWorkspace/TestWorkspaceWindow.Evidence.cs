@@ -20,7 +20,6 @@ internal sealed partial class TestWorkspaceWindow
     private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas") };
     private readonly Image _image = new() { Stretch = Stretch.Uniform };
     private readonly TextBlock _evidenceTitle = Label("エビデンス");
-    private readonly TextBlock _evidenceNote = Label("");
     private readonly TextBlock _captureSummary = Label("");
     private readonly TextBlock _evidenceHint = Label("");
     private readonly TextBlock _searchFeedback = Label("");
@@ -119,14 +118,14 @@ internal sealed partial class TestWorkspaceWindow
         _clearSearch = Button("結果を閉じる", () => { ClearSearch(); return Task.CompletedTask; });
         _evidenceSearchRow = new DockPanel { Children = { Right(_searchEvidence), _query } };
         var searchResults = new DockPanel { Children = { Right(_clearSearch), _searchFeedback } };
-        _hits.MaxHeight = 90;
+        _hits.MaxHeight = 56;
         _evidenceEmpty.Margin = new Thickness(8);
         var viewer = new Grid { Children = { _evidenceEmpty, _log, _image } };
-        var preview = new DockPanel { Children = { Top(_evidenceSearchRow), Top(searchResults), Top(_hits), Top(_evidenceNote), viewer } };
-        var panes = new Grid { ColumnDefinitions = new("1.25*,5,2.75*") };
-        Place(panes, Section("ファイル一覧", _files), 0);
+        var preview = new DockPanel { Children = { Top(_evidenceSearchRow), Top(searchResults), Top(_hits), viewer } };
+        var panes = new Grid { ColumnDefinitions = new("1.15*,5,2.85*") };
+        Place(panes, Section("変更一覧", _files), 0);
         Place(panes, Split(false), 1);
-        Place(panes, Section("プレビュー", preview), 2);
+        Place(panes, preview, 2);
         return panes;
     }
 
@@ -153,13 +152,14 @@ internal sealed partial class TestWorkspaceWindow
         _captures.IsEnabled = _evidenceRun?.Captures.Count > 0;
         _evidenceHint.Text = historical ? "過去の試験結果を表示中。追加・収集はできません。" :
             _collection is not null ? "比較基準からの変更を確認中…" :
-            recording ? usableBaseline ? "比較基準以降に追加・更新されたファイルを保存します。" :
+            recording ? usableBaseline ? "" :
                 "比較基準がありません。画像の追加はできます。" :
             _case is null ? "試験項目を選んでください。" :
             _evidenceRun is not null ? "収集結果を閲覧できます。新たに収集するには試験を開始してください。" :
             _baseline.SelectedItem is ListBoxItem { Tag: null } && _preferences.EvidenceRoots.Length == 0
                 ? "自動で比較基準を作るには「設定」で収集元を指定してください。"
                 : "比較基準を選んだら「試験開始」を押してください。";
+        _evidenceHint.IsVisible = _evidenceHint.Text.Length > 0;
     }
 
     private void ClearSearch()
@@ -307,8 +307,8 @@ internal sealed partial class TestWorkspaceWindow
         ClearPreview();
         var files = _capture?.Files ?? [];
         _files.ItemsSource = files.Select(FileRow).ToArray();
-        _captureSummary.Text = _capture is null ? "まだ収集結果はありません。" : DescribeCapture(files);
-        _evidenceNote.Text = "";
+        _captureSummary.Text = _capture is null ? "" : DescribeCapture(files);
+
         _evidenceEmpty.Text = files.Count > 0 ? "左の一覧からファイルを選んでください。" :
             _capture is not null ? "この収集結果に表示するファイルはありません。" :
             Active is not null && Active == _evidenceRun ? "収集または画像追加の結果がここに表示されます。" :
@@ -318,12 +318,20 @@ internal sealed partial class TestWorkspaceWindow
 
     private ListBoxItem FileRow(TrialArtifact file)
     {
-        var name = new TextBlock { Text = file.Name, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeight.SemiBold };
-        TextBlock status = Label(file.Status);
-        status.TextTrimming = TextTrimming.CharacterEllipsis;
-        status.TextWrapping = TextWrapping.NoWrap;
-        var stack = new StackPanel { Margin = new Thickness(4, 3), Children = { name, status } };
-        var row = new ListBoxItem { Content = new TableRowSurface(_files, stack), Tag = file };
+        var name = new TextBlock { Text = file.Name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var status = new TextBlock
+        {
+            Text = file.Status == "削除・記録のみ" ? "削除" : file.Status,
+            TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        string color = file.Status == "収集済み" ? "合格" : file.Status is "収集失敗" or "確認不可" ? "不合格" : "未確定";
+        var badge = new Border { Padding = new Thickness(3, 1), CornerRadius = new CornerRadius(3),
+            VerticalAlignment = VerticalAlignment.Center, Child = status,
+            [!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource(color)) };
+        var columns = new Grid { ColumnDefinitions = new("*,70"), ColumnSpacing = 4, MinHeight = 24,
+            Margin = new Thickness(4, 1) };
+        Place(columns, name, 0); Place(columns, badge, 1);
+        var row = new ListBoxItem { Content = new TableRowSurface(_files, columns), Tag = file };
         var title = $"{file.Name} ｜ {file.Status}";
         AutomationProperties.SetName(row, title);
         ToolTip.SetTip(row, file.Error is { } error ? $"{title}\n{error}" : title);
@@ -404,7 +412,8 @@ internal sealed partial class TestWorkspaceWindow
         var capture = _capture;
         if (capture is null) return;
         ClearPreview();
-        _evidenceNote.Text = $"{item.Name} ｜ {item.Status}";
+        ToolTip.SetTip(_log, $"{item.Name} ｜ {item.Status}");
+        ToolTip.SetTip(_image, item.Name);
         _evidenceEmpty.Text = item.Error ?? (item.Status == "収集済み" ? "読み込み中…" : "このファイルは保存されていません。");
         if (item.Status != "収集済み") return;
         try
@@ -479,8 +488,7 @@ internal sealed partial class TestWorkspaceWindow
             })
         }};
         if (!await dialog.ShowDialog<bool>(this)) return;
-        var next = new TrialPreferences { LastProject = _preferences.LastProject,
-            TextExtensions = text.Text ?? "", ImageExtensions = image.Text ?? "" };
+        var next = _preferences.WithPreviewTypes(text.Text ?? "", image.Text ?? "");
         try { _store.Save(next); _preferences = next; ShowFiles(); }
         catch (Exception e) { _status.Text = e.Message; }
     }

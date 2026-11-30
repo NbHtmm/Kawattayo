@@ -1,4 +1,4 @@
-# Exercise the real workspace window and native CSV pickers in an isolated fixture.
+﻿# Exercise the real workspace window and native CSV pickers in an isolated fixture.
 function Invoke-SctTrialResult([string]$Package, [string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $app = Join-Path $Work 'app'
@@ -34,10 +34,14 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         Set-TrialValue $edit 'TrialCaseField5' $procedure
         Invoke-SctUiButton $edit '保存'
         [void](Wait-SctUi 'edited procedure saved' { (Read-TrialRows $result).試験手順.Replace([string][char]13, "") -ceq $procedure.Replace([string][char]13, "") })
+        $linkedSha = Link-SctTrialGit $p $workspace $Work
         Invoke-SctUiButton $workspace '試験開始'
-        [void](Wait-SctUi 'trial started' { Get-SctUiLabel $workspace '判定を記録' })
+        [void](Wait-SctUi 'trial started and automatically saved the linked HEAD' {
+            (Get-SctUiLabel $workspace '不合格') -and (Read-TrialRows $result).'Git SHA' -ceq $linkedSha
+        })
         $sha = 'a' * 40
-        Invoke-SctUiButton $workspace 'Git SHAを記録…'
+        Invoke-SctUiButton $workspace '設定…'
+        Invoke-TrialMenuItem $p.Id 'Git SHAを手入力…'
         $git = Wait-SctUi 'Git SHA dialog' { Get-SctOwnedWindow $p.Id '試験したGitコミット' }
         Set-TrialValue $git 'TrialShaText' $sha
         Invoke-SctUiButton $git 'このSHAを記録'
@@ -51,17 +55,7 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         [void](Wait-SctUi 'retained text saved after unlock' { (Read-TrialRows $result).試験結果 -ceq '保存を一時保留した結果' })
         Set-TrialValue $workspace 'TrialResultText' '自動保存された試験結果'
         [void](Wait-SctUi 'result autosaved' { (Read-TrialRows $result).試験結果 -ceq '自動保存された試験結果' })
-        $verdict = Get-TrialControl $workspace 'TrialVerdict'
-        $verdict.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        $pass = Wait-SctUi 'pass option' { Get-SctUiLabel $workspace '合格' }
-        $selection = $null
-        while ($pass -and !$pass.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-            $pass = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($pass)
-        }
-        if (!$pass) { throw 'Pass option is not selectable' }
-        $selection.Select()
-        $verdict.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
-        Invoke-SctUiButton $workspace '判定を記録'
+        Invoke-SctUiButton $workspace '合格'
         [void](Wait-SctUi 'pass is persisted' {
             $row = Read-TrialRows $result
             $row.合否 -ceq '合格' -and $row.完了日時 -and $row.試験結果 -ceq '自動保存された試験結果'
@@ -104,7 +98,7 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
             @(Read-TrialRows $result).Count -eq 1 -and (Get-FileHash -LiteralPath $spec).Hash -eq $specHash
         })
         if ((Read-TrialRows $restored | Select-Object -First 1).合否 -cne '合格') { throw 'Restored verdict is wrong' }
-        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, verdict, insert, delete and recovery.')
+        [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, linked and manual SHA, insert, delete and recovery.')
     } finally { if ($p) { Stop-SctPreferenceFixture $p } }
 }
 
@@ -167,4 +161,36 @@ function Get-TrialControl($window,[string]$id) {
 
 function Set-TrialValue($window,[string]$id,[string]$value) {
     (Get-TrialControl $window $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+}
+
+function Link-SctTrialGit($Process,$Workspace,[string]$Work) {
+    $folder = Join-Path $Work 'trial-git'
+    [void][IO.Directory]::CreateDirectory($folder)
+    & git -C $folder init -q
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize fixture Git repository.' }
+    & git -C $folder -c user.name=Kawattayo-SCT -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m 'SCT'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot create fixture commit.' }
+    $sha = (& git -C $folder rev-parse HEAD).Trim()
+    Invoke-SctUiButton $Workspace 'Gitと連携'
+    $dialog = Wait-SctUi 'Git setup' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    Set-SctCollectorText $dialog 'Gitリポジトリのパス' 'relative'
+    Invoke-SctUiButton $dialog '連携する'
+    [void](Wait-SctUi 'reject relative paths without saving' {
+        Get-SctUiLabel $dialog '連携できません：フォルダを絶対パスで指定してください。'
+    })
+    Set-SctCollectorText $dialog 'Gitリポジトリのパス' $folder
+    Invoke-SctUiButton $dialog '連携する'
+    [void](Wait-SctUi 'Git linked' { Get-SctUiLabel $Workspace 'Git連携済' })
+    Invoke-SctUiButton $Workspace 'Git連携済'
+    $dialog = Wait-SctUi 'Git setup can be opened again' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    $value = (Get-SctCollectorEdit $dialog 'Gitリポジトリのパス').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -ine $folder) { throw 'The configured repository is not selected when editing.' }
+    Invoke-SctUiButton $dialog '連携を解除'
+    [void](Wait-SctUi 'Git unlinked' { Get-SctUiLabel $Workspace 'Gitと連携' })
+    Invoke-SctUiButton $Workspace 'Gitと連携'
+    $dialog = Wait-SctUi 'Git setup to reconnect' { Get-SctOwnedWindow $Process.Id 'Git連携設定' }
+    Set-SctCollectorText $dialog 'Gitリポジトリのパス' $folder
+    Invoke-SctUiButton $dialog '連携する'
+    [void](Wait-SctUi 'Git reconnected' { Get-SctUiLabel $Workspace 'Git連携済' })
+    return $sha
 }

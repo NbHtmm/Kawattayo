@@ -76,6 +76,10 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
         (Get-SctUiLabel $Trial '比較基準を選んだら「試験開始」を押してください。') -and
         !(Get-SctUiLabel $Trial 'ログを検索')
     })
+    $procedure = (Get-SctCollectorEdit $Trial '試験手順本文').Current.BoundingRectangle
+    $criteria = (Get-SctCollectorEdit $Trial '試験規格本文').Current.BoundingRectangle
+    if ($procedure.IsEmpty -or $criteria.IsEmpty -or [Math]::Abs($procedure.Width - $criteria.Width) -gt 1 -or
+        [Math]::Abs($procedure.Height - $criteria.Height) -gt 1) { throw 'Procedure and criteria have unequal viewing areas.' }
     Save-SctCheckpointWindow $Process.Id $Trial (Join-Path $Work 'Kawattayo-Evidence-Before.png')
     Invoke-SctUiButton $Trial '試験開始'
     [void](Wait-SctUi 'collect is enabled on the active trial' {
@@ -108,10 +112,7 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
     [void](Wait-SctUi 'evidence expanded with same collection' {
         Get-SctUiLabel $Trial '保存 2 件  ·  削除 1 件  ·  未保存 0 件'
     })
-    $verdict = Get-TrialControl $Trial 'TrialVerdict'
-    $verdict.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    (Get-SctDownloadSelection $Trial '合格').Select()
-    Invoke-SctUiButton $Trial '判定を記録'
+    Invoke-SctUiButton $Trial '合格'
     [void](Wait-SctUi 'first run complete' { Get-SctUiLabel $Trial '再試験を開始' })
     Invoke-SctUiButton $Trial '再試験を開始'
     [void](Wait-SctUi 'second run no baseline' { Get-SctUiLabel $Trial '比較基準がありません。画像の追加はできます。' })
@@ -124,5 +125,10 @@ function Assert-SctEvidencePanel($Process,$Trial,[string]$Work,[string]$First,[s
     [void](Wait-SctUi 'restored active trial' {
         (Get-SctUiLabel $Trial '比較基準がありません。画像の追加はできます。') -and
         !(Get-SctUiLabel $Trial '最新の試験に戻る')
+    })
+    Invoke-SctUiButton $Trial '不合格'
+    [void](Wait-SctUi 'failed outcome completes and saves in one click' {
+        $row = Read-TrialRows (Join-Path $Work 'sample-test_result.csv')
+        $row.合否 -ceq '不合格' -and $row.完了日時
     })
 }

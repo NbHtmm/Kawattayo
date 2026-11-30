@@ -42,6 +42,13 @@ internal sealed class TrialPreferences
     public string LastResultPath { get; set; } = "";
     public string TextExtensions { get; set; } = ".log .txt .csv .json .xml .ini";
     public string ImageExtensions { get; set; } = ".png .jpg .jpeg .bmp .gif .webp";
+    internal TrialPreferences WithPreviewTypes(string text, string image)
+    {
+        var copy = (TrialPreferences)MemberwiseClone();
+        copy.TextExtensions = text;
+        copy.ImageExtensions = image;
+        return copy;
+    }
 }
 
 [JsonSerializable(typeof(TrialProject))]

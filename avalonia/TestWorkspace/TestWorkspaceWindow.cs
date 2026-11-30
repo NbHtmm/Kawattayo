@@ -30,7 +30,6 @@ internal sealed partial class TestWorkspaceWindow : Window
     private readonly ListBox _oldDefects = new();
     private readonly TextBlock _oldDetails = Label("");
     private readonly TextBlock _oldTitle = Label("選択した回の不具合（閲覧のみ）");
-    private readonly ComboBox _verdict = new() { ItemsSource = new[] { "未確定", "合格", "不合格" }, SelectedIndex = 0 };
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private TrialPreferences _preferences = new();
     private TrialProject? _project;
@@ -40,7 +39,8 @@ internal sealed partial class TestWorkspaceWindow : Window
     internal Func<bool>? RestoreBusy { get; set; }
     internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
     private readonly TextBlock _caseCount = Label("");
-    private Button _primary = null!, _pauseButton = null!, _gitButton = null!;
+    private Button _primary = null!, _pauseButton = null!, _gitButton = null!, _pass = null!, _fail = null!;
+    private readonly TextBlock _verdictLabel = Label("未確定");
 
 
     internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Func<Window, Task> openCheckpointCreator, Func<Button>? createToolsMenu = null, Func<Window, Button>? commonSettings = null)
@@ -68,15 +68,9 @@ internal sealed partial class TestWorkspaceWindow : Window
             run.Result = _result.Text ?? ""; _dirty = true; _saved.Text = "保存待ち";
             _saveTimer.Stop(); _saveTimer.Start();
         };
-        _verdict.SelectionChanged += (_, _) =>
-        {
-            if (_refreshing || Active is not { } run || _verdict.SelectedItem is not string verdict || run.Verdict == verdict) return;
-            run.Verdict = verdict; _dirty = true; Save();
-        };
         _history.SelectionChanged += (_, _) => RefreshHistoryDetails();
         _oldDefects.SelectionChanged += (_, _) => ShowOldDefect();
         Avalonia.Automation.AutomationProperties.SetAutomationId(_result, "TrialResultText");
-        Avalonia.Automation.AutomationProperties.SetAutomationId(_verdict, "TrialVerdict");
         ConfigureEvidence();
         Opened += (_, _) => LoadLast();
         Closing += (_, args) => { if (_busy || !Save()) args.Cancel = true; };
@@ -93,7 +87,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         var menu = new MenuFlyout();
         foreach (var (label, execute) in new (string, Func<Task>)[]
         {
-            ("収集元・Git設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes)
+            ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha)
         })
         {
             var item = new MenuItem { Header = label };
@@ -117,12 +111,14 @@ internal sealed partial class TestWorkspaceWindow : Window
         Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), Top(Bar(Button("挿入…", InsertCase), Button("削除…", DeleteCase))), legend, _cases } }), 0);
         Place(grid, Split(false), 1);
         var reading = new Grid { ColumnDefinitions = new("*,5,*") };
-        Place(reading, Section("試験手順", new DockPanel { Children = { Top(Button("手順・規格を編集…", EditCase)), _procedure } }), 0);
+        Avalonia.Automation.AutomationProperties.SetName(_procedure, "試験手順本文");
+        Avalonia.Automation.AutomationProperties.SetName(_criteria, "試験規格本文");
+        Place(reading, Section("試験手順", _procedure), 0);
         Place(reading, Split(false), 1);
         Place(reading, Section("試験規格", _criteria), 2);
-        var center = new Grid { RowDefinitions = new("1.17*,5,1*") };
+        var center = new Grid { RowDefinitions = new("0.84*,5,1.36*") };
         var evidenceSplitter = Split(true);
-        Place(center, reading, 0, 0); Place(center, evidenceSplitter, 0, 1);
+        Place(center, new DockPanel { Children = { Top(Bar(Button("手順・規格を編集…", EditCase))), reading } }, 0, 0); Place(center, evidenceSplitter, 0, 1);
         Place(center, EvidencePanel(expanded =>
         {
             // 折りたたみ時には余った高さを原文に戻す。再展開時は直前の比率を復元する。
@@ -140,17 +136,23 @@ internal sealed partial class TestWorkspaceWindow : Window
         });
         _retrySave.IsVisible = false;
         var right = new StackPanel { Spacing = 7, Children = {
-            Section(_resultTitle, new StackPanel { Spacing = 4, Children = { Bar(Label("判定"), _verdict, _saved, _retrySave), _result } }),
+            Section(_resultTitle, new StackPanel { Spacing = 4, Children = { Bar(Label("判定："), _verdictLabel, _saved, _retrySave), _result } }),
             Section("今回の不具合", new StackPanel { Children = { Button("追加…", AddDefect), _defects } }),
             Section("実施履歴", new StackPanel { Children = { _history, Button("選択した回のエビデンスを閲覧", ViewHistoricalEvidence) } }),
             Section(_oldTitle, new StackPanel { Children = { _oldDefects, _oldDetails } }) } };
         _defects.MaxHeight = _oldDefects.MaxHeight = 106; _history.MaxHeight = 120;
         Place(grid, new ScrollViewer { Content = right, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }, 4);
         _pauseButton = Button("中断して保存", Pause);
-        _primary = Button("試験開始", () => Active is null ? StartTrial() : Finish());
+        _primary = Button("試験開始", StartTrial);
         _primary.Classes.Add("accent");
-        _gitButton = Button("Git SHAを記録…", RecordSha);
-        var actions = new DockPanel { Children = { Right(Bar(_pauseButton, _primary)), _status } };
+        _gitButton = Button("Gitと連携", ConfigureGit);
+        _gitButton.Margin = new Thickness(8, 0, 4, 0);
+        _saved.Margin = new Thickness(8, 0, 4, 0);
+        _pass = Button("合格", () => Finish("合格"));
+        _fail = Button("不合格", () => Finish("不合格"));
+        _pass[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource("合格"));
+        _fail[!BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.TrialStatusResource("不合格"));
+        var actions = new DockPanel { Children = { Right(Bar(_pauseButton, _primary, _pass, _fail)), _status } };
         var whole = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), RowSpacing = 6, Margin = new Thickness(8) };
         Place(whole, toolbar, 0, 0); Place(whole, Bar(_headline, _gitButton), 0, 1); Place(whole, grid, 0, 2); Place(whole, actions, 0, 3);
         return whole;
@@ -255,13 +257,15 @@ internal sealed partial class TestWorkspaceWindow : Window
                 (run is null ? "  ｜ 未実施" : $"  ｜ 第{run.Number}回  {RunState(run)}  ｜ 実施 {run.Started.ToLocalTime():MM/dd HH:mm}  ｜ 完了 {(run.Completed is { } end ? end.ToLocalTime().ToString("MM/dd HH:mm") : "未記録")}  ｜ Git SHA {ShortSha(run.Sha)}");
             ToolTip.SetTip(_headline, run is null ? null : $"{run.GitNote}\n{run.StopReason}".Trim());
             _primary.IsEnabled = _case is not null;
-            _primary.Content = Active is not null ? "判定を記録" : run is null ? "試験開始" : "再試験を開始";
+            _primary.IsVisible = Active is null;
+            _primary.Content = run is null ? "試験開始" : "再試験を開始";
+            _pass.IsVisible = _fail.IsVisible = Active is not null;
             _pauseButton.IsVisible = Active is not null;
-            _gitButton.IsEnabled = Active is not null;
+            RefreshGitButton();
             _resultTitle.Text = run is null ? "試験結果" : $"試験結果（第{run.Number}回）";
             _result.IsReadOnly = Active is null; _result.Text = run?.Result ?? "";
             _saved.Text = _dirty ? "未保存" : Active is null ? "" : "CSV保存済み";
-            _verdict.IsEnabled = Active is not null; _verdict.SelectedItem = run?.Verdict ?? "未確定";
+            _verdictLabel.Text = run?.Verdict ?? "未確定";
             _defects.ItemsSource = run?.Defects.Select((d, i) => $"{i + 1}. {d.Text}").ToArray() ?? [];
             _history.ItemsSource = Runs.AsEnumerable().Reverse().Select(x => new ListBoxItem { Content = $"第{x.Number}回  {RunState(x)}  {x.Started.ToLocalTime():MM/dd HH:mm}  {ShortSha(x.Sha)}", Tag = x }).ToArray();
             _history.SelectedIndex = Runs.Count > 1 ? 1 : -1;
