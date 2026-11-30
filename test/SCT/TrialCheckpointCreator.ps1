@@ -1,4 +1,4 @@
-﻿function Invoke-SctTrialCheckpointCreator([string]$Package,[string]$Work) {
+function Invoke-SctTrialCheckpointCreator([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
     Add-SctAppearanceCaptureType
     $app = Join-Path $Work 'app'
@@ -173,7 +173,7 @@ function Assert-SctEvidenceDiff($Process,$Trial,[string]$Work,[string]$First) {
     Invoke-SctUiButton $Trial '変更ファイルを収集'
     [void](Wait-SctUi 'second capture contains updated file' {
         $action = Get-SctUiLabel $Trial '変更ファイルを収集'
-        $copies = @(Get-ChildItem -LiteralPath (Join-Path $Work 'app/trial-evidence') -Recurse -Filter 'startup.log' -File)
+        $copies = @(Get-ChildItem -LiteralPath (Join-Path $Work 'sample-test_result_evidence/.working') -Recurse -Filter 'startup.log' -File)
         $action -and $action.Current.IsEnabled -and $copies.Count -eq 2
     })
     $row = Wait-SctUi 'target evidence row' { Get-SctUiLabel $Trial '01-logs\startup.log ｜ 収集済み' }

@@ -34,7 +34,7 @@ internal sealed partial class TestWorkspaceWindow : Window
     private TrialPreferences _preferences = new();
     private TrialProject? _project;
     private TrialCase? _case;
-    private string? _resultRevision;
+    private bool _publishPending;
     private bool _refreshing, _dirty, _busy;
     internal Func<bool>? RestoreBusy { get; set; }
     internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
@@ -70,26 +70,38 @@ internal sealed partial class TestWorkspaceWindow : Window
             run.Result = _result.Text ?? ""; _dirty = true; _saved.Text = "保存待ち";
             _saveTimer.Stop(); _saveTimer.Start();
         };
-        _history.SelectionChanged += (_, _) => RefreshHistoryDetails();
+        _history.SelectionChanged += (_, _) =>
+        {
+            RefreshHistoryDetails();
+            if (_refreshing || Active is not null) return;
+            var run = Viewed ?? Current;
+            var spec = run?.Specification ?? _case;
+            _procedure.Text = spec?.Procedure ?? "";
+            _criteria.Text = spec?.Criteria ?? "";
+            _result.Text = run?.Result ?? "";
+            _resultTitle.Text = run is null ? "試験結果" : $"試験結果（第{run.Number}回・仕様v{spec?.Revision}）";
+            _verdictLabel.Text = run?.Verdict ?? (Runs.Count > 0 ? "要再試験" : "未確定");
+            ShowCapture(run);
+        };
         _oldDefects.SelectionChanged += (_, _) => ShowOldDefect();
         Avalonia.Automation.AutomationProperties.SetAutomationId(_result, "TrialResultText");
         ConfigureEvidence();
-        Opened += (_, _) => LoadLast();
+        Opened += async (_, _) => await LoadLast();
         Closing += (_, args) => { if (_busy || !Save()) args.Cancel = true; };
         Closed += (_, _) => { _lifetime.Cancel(); _saveTimer.Stop(); };
         Refresh();
     }
 
-    private List<TrialRun> Runs => _case is { } c && _project is { } p && p.Runs.TryGetValue(c.Id, out var runs) ? runs : [];
-    private TrialRun? Current => Runs.LastOrDefault();
-    private TrialRun? Active => Current is { Completed: null } run ? run : null;
+    private List<TrialRun> Runs => _case is { } c && _project is { } p && p.Runs.TryGetValue(c.Key, out var runs) ? runs : [];
+    private TrialRun? Current => Active ?? (_case is { } item ? TrialReconcile.Latest(item, Runs) : null);
+    private TrialRun? Active => Runs.LastOrDefault() is { Completed: null } run ? run : null;
 
     private Button WorkspaceSettingsMenu()
     {
         var menu = new MenuFlyout();
         foreach (var (label, execute) in new (string, Func<Task>)[]
         {
-            ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha)
+            ("収集元の設定…", ConfigureTrialSources), ("プレビュー設定…", EditPreviewTypes), ("Git SHAを手入力…", RecordSha), ("提出用エビデンスを開く", OpenSubmission)
         })
         {
             var item = new MenuItem { Header = label };
@@ -133,7 +145,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         Place(grid, Split(false), 3);
         _retrySave = Button("保存を再試行", () =>
         {
-            if (Save()) { _retrySave.IsVisible = false; _status.Text = "結果CSVを保存しました。"; }
+            if (Save() && !_publishPending) { _retrySave.IsVisible = false; _status.Text = "結果CSVを保存しました。"; }
             return Task.CompletedTask;
         });
         _retrySave.IsVisible = false;
@@ -202,8 +214,10 @@ internal sealed partial class TestWorkspaceWindow : Window
             int visible = 0;
             foreach (var c in _project?.Cases ?? [])
             {
-                var latest = _project!.Runs.GetValueOrDefault(c.Id)?.LastOrDefault();
-                var verdict = latest is null ? null : RunState(latest);
+                var allRuns = _project!.Runs.GetValueOrDefault(c.Key) ?? [];
+                var latest = TrialReconcile.Latest(c, allRuns);
+                var verdict = allRuns.LastOrDefault() is { Completed: null } ? "実施中" : latest?.Verdict;
+                if (verdict is null && allRuns.Any(r => (r.Specification?.Revision ?? 1) != c.Revision)) verdict = "要再試験";
                 if (_unfinished.IsChecked == true && verdict is "合格" or "不合格") continue;
                 if (term.Length != 0 && !(c.Id + " " + c.Title + " " + c.Major + " " + c.Middle + " " + c.Minor).Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
                 var segments = c.Id.Split('-');
@@ -267,11 +281,11 @@ internal sealed partial class TestWorkspaceWindow : Window
             RefreshGitButton();
             _resultTitle.Text = run is null ? "試験結果" : $"試験結果（第{run.Number}回）";
             _result.IsReadOnly = Active is null; _result.Text = run?.Result ?? "";
-            _saved.Text = _dirty ? "未保存" : Active is null ? "" : "CSV保存済み";
-            _verdictLabel.Text = run?.Verdict ?? "未確定";
+            _saved.Text = _dirty ? "未保存" : _publishPending ? "出力待ち" : Active is null ? "" : "保存済み";
+            _verdictLabel.Text = run?.Verdict ?? (Runs.Count > 0 ? "要再試験" : "未確定");
             _defects.ItemsSource = run?.Defects.Select((d, i) => $"{i + 1}. {d.Text}").ToArray() ?? [];
             _history.ItemsSource = Runs.AsEnumerable().Reverse().Select(x => new ListBoxItem { Content = $"第{x.Number}回  {RunState(x)}  {x.Started.ToLocalTime():MM/dd HH:mm}  {ShortSha(x.Sha)}", Tag = x }).ToArray();
-            _history.SelectedIndex = Runs.Count > 1 ? 1 : -1;
+            _history.SelectedIndex = Current is null && Runs.Count > 0 ? 0 : Runs.Count > 1 ? 1 : -1;
             RefreshHistoryDetails(); RefreshBaseline(); ShowCapture(run);
         }
         finally { _refreshing = false; }
@@ -300,22 +314,55 @@ internal sealed partial class TestWorkspaceWindow : Window
 
     private bool Save()
     {
-        if (!_dirty || _project is null) return true;
+        if (_project is null || !_dirty && !_publishPending) return true;
+        if (_dirty)
+        {
+            try { TrialSheetFiles.Save(_project); _dirty = false; _publishPending = true; }
+            catch (Exception e)
+            {
+                _retrySave.IsVisible = true;
+                _saved.Text = "未保存";
+                _status.Text = "試験DBに保存できません：" + e.Message;
+                return false;
+            }
+        }
         try
         {
-            _resultRevision = TrialResultFiles.Save(_project, _resultRevision);
-            _dirty = false;
+            TrialSheetFiles.Publish(_project);
+            _publishPending = false;
             _retrySave.IsVisible = false;
-            _saved.Text = "CSV保存済み";
-            return true;
+            _saved.Text = "保存済み";
         }
         catch (Exception e)
         {
             _retrySave.IsVisible = true;
-            _saved.Text = "未保存";
-            _status.Text = $"結果CSVを保存できません。Excelなどで開いていれば閉じて再試行してください：{e.Message}";
-            return false;
+            _saved.Text = "出力待ち";
+            _status.Text = "試験DBは保存済み。エビデンス・CSVの反映を再試行してください：" + e.Message;
         }
+        return true;
+    }
+
+    private Task OpenSubmission()
+    {
+        if (_project is not { } project || _busy || !Save() || _publishPending) return Task.CompletedTask;
+        var dir = TrialFolders.Within(TrialFolders.Root(project.ResultPath), TrialFolders.Published);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            WindowsShell.OpenFolder(dir);
+        }
+        catch (Exception e) { _status.Text = "提出用フォルダを開けません：" + e.Message; }
+        return Task.CompletedTask;
+    }
+
+    private string CapturePath(string id)
+    {
+        id = Guid.ParseExact(id, "N").ToString("N");
+        var project = _project ?? throw new IOException("試験票を開いてください。");
+        var run = project.Runs.Values.SelectMany(x => x).FirstOrDefault(x => x.Captures.Any(c => c.Id == id)) ?? Active;
+        if (run is not { EvidenceFolder.Length: > 0 }) return _store.LegacyCapturePath(id);
+        if (project.PendingMoves.Length != 0) throw new IOException("エビデンスの反映を再試行してから開いてください。");
+        return TrialFolders.Within(TrialFolders.Root(project.ResultPath), Path.Combine(run.EvidenceFolder, TrialFolders.CaptureName(run, id)));
     }
 
     private async Task Work(Func<CancellationToken, Task> task)

@@ -7,11 +7,13 @@ internal static class TrialCsv
 {
     internal static readonly string[] Headers = ["試験番号", "試験大", "試験中", "試験小", "詳細項目", "試験手順", "試験規格"];
 
-    internal static TrialCase[] Parse(byte[] bytes)
+    internal static TrialCase[] Parse(byte[] bytes, bool allowEmpty = false)
     {
         var rows = ReadRows(Decode(bytes)).ToArray();
-        if (rows.Length < 2) throw new IOException("CSVに試験項目がありません。");
+        if (rows.Length == 0 || !allowEmpty && rows.Length < 2) throw new IOException("CSVに試験項目がありません。");
         var columns = ReadColumns(rows[0], Headers);
+        int sourceIdColumn = Array.FindIndex(rows[0], v => v.Trim() == "項目ID");
+        var sourceIds = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<TrialCase>();
         for (int index = 1; index < rows.Length; index++)
@@ -20,9 +22,11 @@ internal static class TrialCsv
             if (row.All(string.IsNullOrWhiteSpace)) continue;
             if (row.Length <= columns.Max())
                 throw new IOException($"CSV レコード {index + 1}：{row.Length + 1}列目以降が不足しています。");
-            result.Add(CreateCase(columns.Select(i => row[i]).ToArray(), ids, index + 1));
+            string sourceId = sourceIdColumn >= 0 && sourceIdColumn < row.Length ? row[sourceIdColumn].Trim() : "";
+            if (sourceId.Length != 0 && !sourceIds.Add(sourceId)) throw new IOException("CSVの項目IDが重複しています：" + sourceId);
+            result.Add(CreateCase(columns.Select(i => row[i]).ToArray(), ids, index + 1) with { SourceId = sourceId });
         }
-        return result.Count > 0 ? result.ToArray() : throw new IOException("CSVに試験項目がありません。");
+        return allowEmpty || result.Count > 0 ? result.ToArray() : throw new IOException("CSVに試験項目がありません。");
     }
 
     internal static int[] ReadColumns(string[] header, string[] required)
@@ -40,6 +44,7 @@ internal static class TrialCsv
         var id = values[0].Trim();
         if (!ValidId(id) || !ids.Add(id))
             throw new IOException($"CSV レコード {record}：試験番号の形式または重複を確認してください：{id}");
+        _ = TrialFolders.Segment(id);
         return new(id, values[1], values[2], values[3], values[4], values[5], values[6]);
     }
 

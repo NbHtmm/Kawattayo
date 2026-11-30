@@ -11,11 +11,13 @@ internal sealed partial class TestWorkspaceWindow
     private async Task StartTrial()
     {
         if (_busy || RestoreBusy?.Invoke() == true || _case is not { } item || _project is not { } project ||
-            Active is not null || !Save()) return;
+            HasOpenTrial || !Save()) return;
+        if (project.PendingMoves.Length != 0) { _status.Text = "エビデンスの反映を再試行してから試験を開始してください。"; return; }
         await Work(async stop =>
         {
-            if (!project.Runs.TryGetValue(item.Id, out var runs)) project.Runs[item.Id] = runs = [];
-            var run = new TrialRun { Number = runs.Count + 1, Started = DateTimeOffset.UtcNow };
+            if (!project.Runs.TryGetValue(item.Key, out var runs)) project.Runs[item.Key] = runs = [];
+            var run = new TrialRun { Number = runs.Count + 1, Started = DateTimeOffset.UtcNow, Specification = item };
+            run.EvidenceFolder = TrialFolders.Pending(run.Id);
             if (_baseline.SelectedItem is ListBoxItem { Tag: CheckpointInfo existing })
                 run.Baselines = [existing.Id];
             else if (_preferences.EvidenceRoots.Length > 0)
@@ -45,7 +47,8 @@ internal sealed partial class TestWorkspaceWindow
                 { run.GitNote = $"Git取得失敗：{e.Message}"; }
             }
             stop.ThrowIfCancellationRequested();
-            run.Started = DateTimeOffset.UtcNow;
+            run.Started = DateTimeOffset.Now;
+            TrialFolders.Initialize(TrialFolders.Root(project.ResultPath), run);
             runs.Add(run); _dirty = true;
             if (!Save()) { runs.Remove(run); return; }
             _selectedBaseline = null;
@@ -145,7 +148,7 @@ internal sealed partial class TestWorkspaceWindow
         run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
         if (!Save()) { run.Verdict = old; run.Completed = null; return; }
         BuildTree(); Refresh();
-        _status.Text = $"第{run.Number}回の判定「{verdict}」を記録しました。";
+        if (!_publishPending) _status.Text = $"第{run.Number}回の判定「{verdict}」を記録しました。";
         return;
     }
 

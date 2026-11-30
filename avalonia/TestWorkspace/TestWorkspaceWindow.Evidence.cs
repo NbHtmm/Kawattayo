@@ -387,7 +387,7 @@ internal sealed partial class TestWorkspaceWindow
             _status.Text = "差分を収集中…";
             try
             {
-                var capture = await Task.Run(() => TrialEvidence.Collect(_checkpoints, baselines, id, _store.CapturePath(id), linked.Token));
+                var capture = await Task.Run(() => TrialEvidence.Collect(_checkpoints, baselines, id, CapturePath(id), linked.Token));
                 run.Captures.Add(capture); _dirty = true;
                 bool saved = Save(); ShowCapture(run);
                 if (saved) _status.Text = $"{capture.Outcome}（差分 {capture.Files.Count} 件）。";
@@ -417,7 +417,7 @@ internal sealed partial class TestWorkspaceWindow
         await Work(async stop =>
         {
             var extensions = TrialEvidence.Extensions(_preferences.TextExtensions);
-            var result = await Task.Run(() => TrialEvidence.Search(_store.CapturePath(capture.Id), capture.Files, extensions, query, stop), stop);
+            var result = await Task.Run(() => TrialEvidence.Search(CapturePath(capture.Id), capture.Files, extensions, query, stop), stop);
             if (_capture != capture) return;
             ClearSearch();
             _matches = result.Rows;
@@ -450,7 +450,7 @@ internal sealed partial class TestWorkspaceWindow
         if (item.Status != "収集済み") return;
         try
         {
-            string path = TrialEvidence.ExistingCopy(_store.CapturePath(capture.Id), item);
+            string path = TrialEvidence.ExistingCopy(CapturePath(capture.Id), item);
             string extension = Path.GetExtension(item.Name);
             if (TrialEvidence.Extensions(_preferences.ImageExtensions).Contains(extension))
             {
@@ -545,11 +545,11 @@ internal sealed partial class TestWorkspaceWindow
             if (!await dialog.ShowDialog<bool>(this)) return;
             stop.ThrowIfCancellationRequested();
             string id = Guid.NewGuid().ToString("N");
-            var folder = _store.CapturePath(id);
+            var folder = CapturePath(id);
             Directory.CreateDirectory(folder);
             const string image = "clipboard.png";
             bitmap.Save(Path.Combine(folder, image), PngBitmapEncoderOptions.Default);
-            run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(image, image, "収集済み", null)], "手動添付"));
+            run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(image, image, "収集済み", null, Sha256: TrialEvidence.Digest(Path.Combine(folder, image)))], "手動添付"));
             _dirty = true; Save(); ShowCapture(run);
         });
     }

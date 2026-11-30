@@ -40,7 +40,7 @@ public class TestWorkspaceDataTests
             Assert.Null(store.Load(current));
             Assert.Equal("過去の結果", store.Load(old)!.Runs["1-1-1-1"][0].Result);
             Assert.Equal("現在の下書き", store.Load(old)!.Runs["1-1-1-1"][1].Result);
-            Assert.Throws<IOException>(() => store.CapturePath("../outside"));
+            Assert.Throws<IOException>(() => store.LegacyCapturePath("../outside"));
         }
         finally
         {

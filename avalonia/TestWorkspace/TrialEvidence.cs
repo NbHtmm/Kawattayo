@@ -5,6 +5,12 @@ internal sealed record TrialSearch(TrialMatch[] Rows, int Skipped, bool Limited)
 
 internal static class TrialEvidence
 {
+    internal static string Digest(string path)
+    {
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, FileOptions.SequentialScan);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input));
+    }
+
     internal const int MaxTextBytes = 16 * 1024 * 1024;
     internal const int MaxImageBytes = 20 * 1024 * 1024;
 
@@ -106,9 +112,14 @@ internal static class TrialEvidence
             }
             // LocalDownloads returns results in request order, even for overlapping targets or canceled copies.
             var copy = copies[copyIndex++];
-            rows.Add(copy?.Saved is { } saved
-                ? new(name, Path.GetRelativePath(output, saved), "収集済み", null, change.Kind.ToString())
-                : new(name, "", "収集失敗", copy?.Error, change.Kind.ToString()));
+            if (copy?.Saved is not { } saved)
+            {
+                rows.Add(new(name, "", "収集失敗", copy?.Error, change.Kind.ToString()));
+                continue;
+            }
+            try { rows.Add(new(name, Path.GetRelativePath(output, saved), "収集済み", null, change.Kind.ToString(), change.Expected?.Modified, Digest(saved))); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { rows.Add(new(name, "", "収集失敗", e.Message, change.Kind.ToString())); }
         }
     }
 }

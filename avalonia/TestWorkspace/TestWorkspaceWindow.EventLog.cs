@@ -89,7 +89,7 @@ internal sealed partial class TestWorkspaceWindow
         TrialEventLog.Entry[] entries) => Work(async stop =>
     {
         var id = Guid.NewGuid().ToString("N");
-        var directory = _store.CapturePath(id);
+        var directory = CapturePath(id);
         string file = $"windows-{channel.ToLowerInvariant()}-events.txt";
         var content = new StringBuilder($"Windows {channel}｜{from:O} ～ {to:O}｜重大・エラー・警告 {entries.Length}件\n");
         foreach (var entry in entries)
@@ -98,7 +98,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, file), content.ToString(), new UTF8Encoding(true), stop);
-        run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(file, file, "収集済み", null)], "手動添付"));
+        run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(file, file, "収集済み", null, Sha256: TrialEvidence.Digest(Path.Combine(directory, file)))], "手動添付"));
         _dirty = true;
         if (Save())
         {

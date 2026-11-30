@@ -1,4 +1,4 @@
-﻿# Exercise the real workspace window and native CSV pickers in an isolated fixture.
+# Exercise the real workspace window and native CSV pickers in an isolated fixture.
 function Invoke-SctTrialResult([string]$Package, [string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $app = Join-Path $Work 'app'
@@ -14,6 +14,8 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
     $spec = Join-Path $Work 'plan.csv'
     $result = Join-Path $Work 'plan_result.csv'
     $restored = Join-Path $Work 'restored_result.csv'
+    $recovery = Join-Path $Work 'plan_result.recovery.csv'
+    $revision = Join-Path $Work 'plan-revised.csv'
     $header = '試験番号,試験大,試験中,試験小,詳細項目,試験手順,試験規格'
     $p = Start-SctUnreadApp $exe
     try {
@@ -46,28 +48,26 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         [void](Wait-SctUi 'selected SHA queued for next run' { Get-SctUiLabel $workspace $selectedLabel })
         Invoke-SctUiButton $workspace '試験開始'
         [void](Wait-SctUi 'trial started and automatically saved the linked HEAD' {
-            (Get-SctUiLabel $workspace '不合格') -and (Read-TrialRows $result).'Git SHA' -ceq $linkedSha
+            (Get-SctUiLabel $workspace '不合格') -and (Test-TrialRecoveryText $recovery $linkedSha)
         })
         Invoke-SctUiButton $workspace $selectedLabel
         Invoke-TrialMenuItem $p.Id ($gitHistory[5].Substring(0,8) + '  Trial commit 05')
-        [void](Wait-SctUi '20th newest commit is selectable and saved' { (Read-TrialRows $result).'Git SHA' -ceq $gitHistory[5] })
+        [void](Wait-SctUi '20th newest commit is selectable and saved' { (Test-TrialRecoveryText $recovery $gitHistory[5]) })
         $sha = 'a' * 40
         Invoke-SctUiButton $workspace '設定…'
         Invoke-TrialMenuItem $p.Id 'Git SHAを手入力…'
         $git = Wait-SctUi 'Git SHA dialog' { Get-SctOwnedWindow $p.Id '試験したGitコミット' }
         Set-TrialValue $git 'TrialShaText' $sha
         Invoke-SctUiButton $git 'このSHAを記録'
-        [void](Wait-SctUi 'Git SHA persisted' { (Read-TrialRows $result).'Git SHA' -ceq $sha })
+        [void](Wait-SctUi 'Git SHA persisted' { (Test-TrialRecoveryText $recovery $sha) })
+        Set-TrialValue $workspace 'TrialResultText' '自動保存された試験結果'
+        [void](Wait-SctUi 'draft autosaved outside the public CSV' { (Test-TrialRecoveryText $recovery '自動保存された試験結果') })
         $locked = [IO.File]::Open($result,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try {
-            Set-TrialValue $workspace 'TrialResultText' '保存を一時保留した結果'
-            [void](Wait-SctUi 'unsaved status while file is held' { Get-SctUiLabel $workspace '未保存' })
+            Invoke-SctUiButton $workspace '合格'
+            [void](Wait-SctUi 'DB saved while output remains pending' { Get-SctUiLabel $workspace '出力待ち' })
         } finally { $locked.Dispose() }
         Invoke-SctUiButton $workspace '保存を再試行'
-        [void](Wait-SctUi 'retained text saved after unlock' { (Read-TrialRows $result).試験結果 -ceq '保存を一時保留した結果' })
-        Set-TrialValue $workspace 'TrialResultText' '自動保存された試験結果'
-        [void](Wait-SctUi 'result autosaved' { (Read-TrialRows $result).試験結果 -ceq '自動保存された試験結果' })
-        Invoke-SctUiButton $workspace '合格'
         [void](Wait-SctUi 'pass is persisted' {
             $row = Read-TrialRows $result
             $row.合否 -ceq '合格' -and $row.完了日時 -and $row.試験結果 -ceq '自動保存された試験結果'
@@ -82,6 +82,15 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         $delete = Wait-SctUi 'delete dialog' { Get-SctOwnedWindow $p.Id '試験項目を削除' }
         Invoke-SctUiButton $delete '項目を削除する'
         [void](Wait-SctUi 'deleted case removed while backup keeps it' { @(Read-TrialRows $result).Count -eq 1 })
+        [IO.File]::WriteAllText($revision, [IO.File]::ReadAllText($spec).Replace('01-02-03-04','01-02-03-06'))
+        Open-TrialCsvDialog $p.Id $workspace '差分取り込み…' '改訂した試験仕様CSVを選択' $revision
+        $compare = Wait-SctUi 'comparison preview' { Get-SctOwnedWindow $p.Id '試験仕様CSVの差分取り込み' }
+        [void](Wait-SctUi 'renumber is previewed' { Get-SctUiLabel $compare '自動採番  01-02-03-04 → 01-02-03-06  起動' })
+        Invoke-SctUiButton $compare '確認して適用'
+        [void](Wait-SctUi 'renumbered report and folder' {
+            (Read-TrialRows $result).試験番号 -ceq '01-02-03-06' -and
+            (Test-Path -LiteralPath (Join-Path $Work 'plan_result_evidence/evidence/01-02-03-06'))
+        })
         Stop-SctPreferenceFixture $p
         $p = $null
         $cleanApp = Join-Path $Work 'clean'
@@ -96,22 +105,39 @@ function Invoke-SctTrialResult([string]$Package, [string]$Work) {
         Invoke-TrialMenuItem $p.Id '試験ワークスペース'
         $workspace = Wait-SctUi 'clean trial window' { Get-SctOwnedWindow $p.Id 'かわったよ | 試験ワークスペース' }
         Open-TrialCsvDialog $p.Id $workspace 'CSVを選択…' '試験項目または結果CSVを選択' $result
-        Select-TrialCase $workspace '01-02-03-04  起動'
-        [void](Wait-SctUi 'result loaded without previous database' {
+        Select-TrialCase $workspace '01-02-03-06  起動'
+        [void](Wait-SctUi 'result loaded with a clean application data directory' {
             $value = (Get-TrialControl $workspace 'TrialResultText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
             $value.Current.Value -ceq '自動保存された試験結果' -and
-                (Get-SctUiLabel $workspace '01-02-03-04  起動  ｜ 第1回  合格' -Prefix)
+                (Get-SctUiLabel $workspace '01-02-03-06  起動  ｜ 第1回  合格' -Prefix)
         })
-        Open-TrialCsvDialog $p.Id $workspace 'バックアップから復元…' '復元する結果CSVのバックアップ' ($result + '.bak')
+        Open-TrialCsvDialog $p.Id $workspace 'バックアップから復元…' '復元用CSVまたはバックアップを選択' $recovery
         $picker = Wait-SctUi 'backup restore destination' { Get-SctOwnedWindow $p.Id '復元した結果CSVの保存先' }
         Submit-TrialSave $p.Id $picker $restored
         [void](Wait-SctUi 'restored backup is a separate CSV' {
-            (Test-Path -LiteralPath $restored) -and @(Read-TrialRows $restored).Count -eq 2 -and
+            (Test-Path -LiteralPath $restored) -and @(Read-TrialRows $restored).Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $Work 'restored_result_evidence/evidence/01-02-03-06')) -and
             @(Read-TrialRows $result).Count -eq 1 -and (Get-FileHash -LiteralPath $spec).Hash -eq $specHash
         })
         if ((Read-TrialRows $restored | Select-Object -First 1).合否 -cne '合格') { throw 'Restored verdict is wrong' }
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS template, original unchanged, edit, autosave, one-click pass, recent, older and manual SHA, common settings and WinMerge argument handoff, insert, delete and recovery.')
     } finally { if ($p) { Stop-SctPreferenceFixture $p } }
+}
+
+function Test-TrialRecoveryText([string]$path,[string]$expected) {
+    try {
+        $file = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $reader = [IO.StreamReader]::new($file)
+        try {
+            $rows = $reader.ReadToEnd() | ConvertFrom-Csv
+            foreach ($row in $rows) {
+                if ($row.Kawattayo復元種別 -eq '実施') {
+                    $run = $row.データ | ConvertFrom-Json
+                    if ($run.Sha -ceq $expected -or $run.Result -ceq $expected) { return $true }
+                }
+            }
+            return $false
+        } finally { $reader.Dispose() }
+    } catch { $false }
 }
 
 function Read-TrialRows([string]$path) {

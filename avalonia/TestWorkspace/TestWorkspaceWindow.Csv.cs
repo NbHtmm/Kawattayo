@@ -11,6 +11,7 @@ internal sealed partial class TestWorkspaceWindow
     {
         var menu = new MenuFlyout();
         Add("CSVを選択…", () => Import(false));
+        Add("差分取り込み…", () => Import(false, true));
         Add("テンプレート生成…", GenerateTemplate);
         Add("バックアップから復元…", () => Import(true));
         return new Button { Content = "試験項目インポート ▾", Flyout = menu, Padding = new Thickness(8, 4),
@@ -24,7 +25,7 @@ internal sealed partial class TestWorkspaceWindow
         }
     }
 
-    private void LoadLast()
+    private async Task LoadLast()
     {
         try { _preferences = _store.Preferences(); RefreshGitButton(); }
         catch (Exception e) { _status.Text = $"設定を読み込めません。結果CSVは直接開けます：{e.Message}"; return; }
@@ -32,21 +33,20 @@ internal sealed partial class TestWorkspaceWindow
         {
             if (_preferences.LastResultPath.Length != 0)
             {
-                (_project, _resultRevision) = TrialResultFiles.Read(_preferences.LastResultPath);
-                BuildTree(); Refresh();
-                ToolTip.SetTip(_saved, _project.ResultPath);
+                var previousResult = TrialSheetFiles.Open(_preferences.LastResultPath);
+                ShowProject(previousResult, "前回の試験票を開きました。", previousResult.Generation == 0);
             }
             else if (_preferences.LastProject.Length != 0 && _store.Load(_preferences.LastProject) is { } previous &&
                      File.Exists(previous.CsvPath))
             {
                 // 初回移行では既存の結果CSVを優先し、SQLiteで上書きしない。
-                OpenSpecification(previous.CsvPath, TrialResultFiles.ReadBytes(previous.CsvPath));
+                await OpenSpecification(previous.CsvPath, TrialResultFiles.ReadBytes(previous.CsvPath));
             }
         }
         catch (Exception e) { _status.Text = $"前回の試験を開けません。CSVまたはバックアップを選択してください：{e.Message}"; }
     }
 
-    private async Task Import(bool restore)
+    private async Task Import(bool restore, bool compare = false)
     {
         if (_busy || !Save()) return;
         if (HasOpenTrial) { _status.Text = "実施中の試験を完了または中止してから別のCSVを開いてください。"; return; }
@@ -54,63 +54,99 @@ internal sealed partial class TestWorkspaceWindow
         {
             var files = await StorageProvider.OpenFilePickerAsync(new()
             {
-                Title = restore ? "復元する結果CSVのバックアップ" : "試験項目または結果CSVを選択",
+                Title = restore ? "復元用CSVまたはバックアップを選択" : compare ? "改訂した試験仕様CSVを選択" : "試験項目または結果CSVを選択",
                 AllowMultiple = false,
-                FileTypeFilter = [new(restore ? "結果CSVのバックアップ" : "CSV") { Patterns = restore ? ["*.csv.bak"] : ["*.csv"] }]
+                FileTypeFilter = [new(restore ? "結果CSVのバックアップ" : "CSV") { Patterns = restore ? ["*.csv", "*.csv.bak"] : compare ? ["*.csv"] : ["*.csv", "*.kwtest"] }]
             });
             if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+            if (!restore && !compare && Path.GetExtension(path).Equals(".kwtest", StringComparison.OrdinalIgnoreCase))
+            {
+                var existing = TrialSheetFiles.Open(Path.ChangeExtension(path, ".csv"));
+                ShowProject(existing, "試験DBを開きました。");
+                return;
+            }
             var bytes = await Task.Run(() => TrialResultFiles.ReadBytes(path), stop);
             if (restore)
+                await RestoreTrial(path, bytes);
+            else if (compare)
             {
-                // 元のCSVとバックアップを温存するため、復元版は新しい名前に書き出す。
-                var restored = TrialResultCsv.Parse(bytes, "");
-                var recovered = await PickCsvDestination("復元した結果CSVの保存先", "復元_result.csv");
-                if (recovered is null) return;
-                restored.ResultPath = recovered;
-                var revision = TrialResultFiles.Save(restored, null);
-                ShowProject(restored, revision, "バックアップから復元しました。");
+                if (_project is not { } current) throw new IOException("先に比較元の試験票を開いてください。");
+                var next = await ReviewImport(current, TrialCsv.Parse(bytes, allowEmpty: true));
+                if (next is not null) ShowProject(next, "CSVの差分を適用しました。", true);
             }
-            else if (TrialResultCsv.IsResult(bytes))
+            else if (TrialResultCsv.IsProjection(bytes) || TrialResultCsv.IsResult(bytes))
             {
-                ShowProject(TrialResultCsv.Parse(bytes, path), TrialResultFiles.Revision(bytes), "結果CSVを開きました。");
+                var existing = TrialSheetFiles.Open(path);
+                ShowProject(existing, "試験票を開きました。", existing.Generation == 0);
             }
-            else
-            {
-                OpenSpecification(path, bytes);
-            }
+            else await OpenSpecification(path, bytes);
         });
     }
 
-    private void OpenSpecification(string path, byte[] bytes)
+    private async Task OpenSpecification(string path, byte[] bytes)
     {
         var result = TrialResultFiles.ResultPath(path);
-        if (File.Exists(result))
+        var source = TrialCsv.Parse(bytes);
+        if (File.Exists(TrialSheetFiles.Database(result)) || File.Exists(result))
         {
-            var (project, revision) = TrialResultFiles.Read(result);
-            ShowProject(project, revision, "既にある結果CSVを開きました。");
+            var project = TrialSheetFiles.Open(result);
+            if (project.Source.Select(c => c with { ItemKey = "", Revision = 1 }).SequenceEqual(source))
+            {
+                ShowProject(project, "既存の試験票を開きました。", project.Generation == 0);
+                return;
+            }
+            var next = await ReviewImport(project, source);
+            if (next is not null) ShowProject(next, "CSVの差分を適用しました。", true);
             return;
         }
-
-        var cases = TrialCsv.Parse(bytes);
-        TrialProject? next = null;
-        string? warning = null;
-        try { next = _store.Load(TestWorkspaceStore.ProjectKey(path, bytes)); }
-        catch (Exception e) { warning = $"旧DBは読み込めませんでした：{e.Message}"; }
-        next ??= new TrialProject { CsvPath = path, Cases = cases };
-        next.ResultPath = result;
-        var created = TrialResultFiles.Save(next, null);
-        ShowProject(next, created, warning ?? "結果CSVを作成しました。元のCSVは変更していません。");
+        var created = _store.Load(TestWorkspaceStore.ProjectKey(path, bytes)) ??
+            new TrialProject { CsvPath = path, Cases = source };
+        created.ResultPath = result;
+        TrialSheetFiles.NormalizeLegacy(created);
+        ShowProject(created, "試験票を作成しました。元のCSVは変更していません。", true);
     }
 
-    private void ShowProject(TrialProject project, string revision, string message)
+    private void ShowProject(TrialProject project, string message, bool save = false)
     {
-        _project = project; _resultRevision = revision; _case = null; _dirty = false;
+        if (save)
+        {
+            // Opening a different project must not replace the current UI until its DB commit succeeds.
+            if (project.Generation == 0) TrialSheetFiles.ImportLegacyEvidence(project, _store.LegacyCapturePath);
+            TrialSheetFiles.Save(project);
+        }
+        _project = project; _case = null; _dirty = false; _publishPending = true;
         _preferences.LastResultPath = project.ResultPath;
+        _status.Text = $"{message} （{project.Cases.Length}件） {Path.GetFileName(project.ResultPath)}";
+        Save();
         BuildTree(); Refresh();
         ToolTip.SetTip(_saved, project.ResultPath);
         try { _store.Save(_preferences); }
-        catch (Exception) { message += " 前回のファイル設定は保存できませんでした。CSVは次回も直接開けます。"; }
-        _status.Text = $"{message} （{project.Cases.Length}件） {Path.GetFileName(project.ResultPath)}";
+        catch (IOException) { /* The project can still be opened directly. */ }
+    }
+
+    private async Task RestoreTrial(string path, byte[] bytes)
+    {
+        if (!TrialSheetFiles.IsRecovery(bytes))
+        {
+            var legacy = TrialResultCsv.Parse(bytes, "");
+            var recovered = await PickCsvDestination("復元した結果CSVの保存先", "復元_result.csv");
+            if (recovered is null) return;
+            if (File.Exists(recovered) || File.Exists(TrialSheetFiles.Database(recovered)))
+                throw new IOException("復元先には新しい名前を指定してください。");
+            legacy.ResultPath = recovered;
+            TrialSheetFiles.NormalizeLegacy(legacy);
+            ShowProject(legacy, "旧バックアップから復元しました。", true);
+            return;
+        }
+        string recovery = path.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ? path[..^4] : path;
+        const string suffix = ".recovery.csv";
+        if (!recovery.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("復元用CSVは試験票のフォルダに元の名前で置いてください。");
+        string result = recovery[..^suffix.Length] + ".csv";
+        var destination = await PickCsvDestination("復元した結果CSVの保存先", "復元_result.csv");
+        if (destination is null) return;
+        var p = await Task.Run(() => TrialSheetFiles.RestoreToNew(bytes, result, destination, _lifetime.Token));
+        ShowProject(p, "復元用CSVから新しい試験票を復元しました。", true);
     }
 
     private async Task GenerateTemplate()
@@ -144,7 +180,7 @@ internal sealed partial class TestWorkspaceWindow
     private async Task ChangeCase(TrialCase? existing)
     {
         if (_busy || _project is not { } project || !Save()) return;
-        if (existing is not null && Active is not null)
+        if (HasOpenTrial)
         {
             _status.Text = "試験記録と手順・規格がずれないよう、実施中は項目を編集できません。";
             return;
@@ -159,9 +195,11 @@ internal sealed partial class TestWorkspaceWindow
             Avalonia.Automation.AutomationProperties.SetAutomationId(fields[i], $"TrialCaseField{i}");
         fields[0].PlaceholderText = "例：1-2-3-4";
         var hint = Label(existing is null ? "選択中の項目の直後に挿入します。未選択なら末尾に追加します。"
-            : "変更は結果CSVに保存します。元のCSVと試験番号は変えません。");
+            : "変更は試験票に保存します。元のCSVは変更しません。");
         var body = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children = { hint } };
         for (int i = 0; i < fields.Length; i++) { body.Children.Add(Label(TrialCsv.Headers[i])); body.Children.Add(fields[i]); }
+        var editorial = new CheckBox { Content = "表記のみ修正（再試験不要）", IsVisible = existing is not null };
+        body.Children.Add(editorial);
         TrialCase? edited = null;
         body.Children.Add(Button("保存", () =>
         {
@@ -179,37 +217,39 @@ internal sealed partial class TestWorkspaceWindow
 
         var previous = project.Cases;
         var updated = previous.ToList();
+        edited = existing is not null ? TrialReconcile.Revise(existing, edited, editorial.IsChecked == true) : TrialReconcile.NewItem(edited);
         if (existing is not null) updated[Array.IndexOf(previous, existing)] = edited;
         else updated.Insert(_case is null ? updated.Count : Array.IndexOf(previous, _case) + 1, edited);
-        project.Cases = updated.ToArray();
+        project.Cases = existing is null ? TrialReconcile.Renumber(updated, previous) : updated.ToArray();
         _dirty = true;
         if (!Save()) { project.Cases = previous; _dirty = false; return; }
-        _case = edited; BuildTree(); Refresh();
-        _status.Text = "試験項目を結果CSVに保存しました。";
+        _case = project.Cases.Single(c => c.Key == edited.Key); BuildTree(); Refresh();
+        if (!_publishPending) _status.Text = "試験項目を保存しました。";
     }
 
     private async Task DeleteCase()
     {
         if (_busy || _project is not { } project || _case is not { } item || !Save()) return;
-        if (Active is not null) { _status.Text = "実施中の試験項目は削除できません。"; return; }
+        if (HasOpenTrial) { _status.Text = "試験の実施中は項目を削除できません。"; return; }
         var dialog = Dialog("試験項目を削除", 540, 190);
         var confirm = Button("項目を削除する", () => { dialog.Close(true); return Task.CompletedTask; });
         dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children = {
-            Label($"{item.Id} の項目と実施履歴を結果CSVから削除します。元のCSVと収集済みファイルは変更しません。"), confirm } };
+            Label($"{item.Id} の項目を現行一覧から外します。実施履歴とエビデンスは退避し、残った項目を再採番します。"), confirm } };
         if (!await dialog.ShowDialog<bool>(this)) return;
 
         var previous = project.Cases;
-        project.Cases = previous.Where(c => c != item).ToArray();
-        project.Runs.Remove(item.Id, out var runs);
+        var oldArchived = project.Archived;
+        project.Archived = [..project.Archived, item];
+        project.Cases = TrialReconcile.Renumber(previous.Where(c => c != item), previous);
         _dirty = true;
         if (!Save())
         {
             project.Cases = previous;
-            if (runs is not null) project.Runs[item.Id] = runs;
+            project.Archived = oldArchived;
             _dirty = false;
             return;
         }
         _case = null; BuildTree(); Refresh();
-        _status.Text = "試験項目を削除しました。直前の状態は .bak に残っています。";
+        if (!_publishPending) _status.Text = "試験項目を現行一覧から外しました。履歴と証跡は保存されています。";
     }
 }

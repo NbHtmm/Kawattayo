@@ -40,7 +40,7 @@ internal sealed partial class TestWorkspaceWindow
     {
         try
         {
-            if (!WindowsShell.OpenFile(TrialEvidence.ExistingCopy(_store.CapturePath(capture.Id), file)))
+            if (!WindowsShell.OpenFile(TrialEvidence.ExistingCopy(CapturePath(capture.Id), file)))
             {
                 _status.Text = "収集済みファイルを開けません。";
             }
@@ -66,10 +66,10 @@ internal sealed partial class TestWorkspaceWindow
         }
         try
         {
-            var right = TrialEvidence.ExistingCopy(_store.CapturePath(capture.Id), file);
+            var right = TrialEvidence.ExistingCopy(CapturePath(capture.Id), file);
             var previous = PreviousEvidenceVersion(run.Captures, capture, file);
             string? left = previous is { } candidate
-                ? TrialEvidence.ExistingCopy(_store.CapturePath(candidate.Capture.Id), candidate.File)
+                ? TrialEvidence.ExistingCopy(CapturePath(candidate.Capture.Id), candidate.File)
                 : await PickEvidenceComparisonFile();
             if (left is null)
             {

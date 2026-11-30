@@ -9,14 +9,34 @@ internal static class TrialResultCsv
         "実施日時", "完了日時", "実施状況", "中止理由", "復元用履歴"];
 
     internal static byte[] Serialize(TrialProject project) => TrialCsv.EncodeRows([ResultHeaders,
-        ..project.Cases.Select(item => Row(item, project.Runs.GetValueOrDefault(item.Id) ?? []))]);
+        ..project.Cases.Select(item => Row(item, project.Runs.GetValueOrDefault(item.Key) ?? []))]);
+
+    internal static byte[] Projection(TrialProject project) => TrialCsv.EncodeRows(
+        [ResultHeaders[..14].Concat(new[] { "仕様版", "実施UUID", "エビデンス" }).ToArray(),
+            ..project.Cases.Select(item => ProjectionRow(project, item))]);
+
+    private static string[] ProjectionRow(TrialProject project, TrialCase item)
+    {
+        var runs = project.Runs.GetValueOrDefault(item.Key) ?? [];
+        var latest = TrialReconcile.Latest(item, runs);
+        var row = Row(item, latest is null ? [] : [latest])[..14];
+        if (latest is null && runs.Any(r => r.Completed is not null && (r.Specification?.Revision ?? 1) != item.Revision))
+            row[12] = "要再試験";
+        if (latest is null && runs.LastOrDefault() is { Completed: null }) row[12] = "実施中";
+        string path = latest is { EvidenceFolder.Length: > 0 }
+            ? Path.Combine(Path.GetFileName(TrialFolders.Root(project.ResultPath)), latest.EvidenceFolder) : "";
+        return [..row, item.Revision.ToString(CultureInfo.InvariantCulture), latest?.Id ?? "", Protect(path)];
+    }
+
+    internal static bool IsProjection(byte[] bytes) =>
+        TrialCsv.ReadRows(TrialCsv.Decode(bytes)).FirstOrDefault()?.Any(value => value.Trim() == "実施UUID") == true;
 
     private static string[] Row(TrialCase item, List<TrialRun> runs)
     {
         var latest = runs.LastOrDefault();
         return [..new[] { item.Id, item.Major, item.Middle, item.Minor, item.Title, item.Procedure, item.Criteria }.Select(Protect),
             latest is null || latest.Verdict == "未確定" ? "" : latest.Verdict,
-            Protect(latest?.Result ?? ""), latest?.Sha ?? "",
+            Protect(latest?.Result ?? ""), Protect(latest?.Sha ?? ""),
             latest?.Started.ToLocalTime().ToString("O", CultureInfo.InvariantCulture) ?? "",
             latest?.Completed?.ToLocalTime().ToString("O", CultureInfo.InvariantCulture) ?? "",
             latest is null ? "未実施" : latest.Completed is null ? "実施中" : latest.StopReason.Length != 0 ? "中止" : "完了",
@@ -68,12 +88,12 @@ internal static class TrialResultCsv
             ? date : throw new IOException($"結果CSV レコード {record}：実施日時または完了日時が無効です。");
 
     // 二重引用符だけではExcelの数式評価を防げない。結果CSVの再読込時には付加した印だけを外す。
-    private static string Protect(string value)
+    internal static string Protect(string value)
     {
         var trimmed = value.AsSpan().TrimStart();
         return value.StartsWith('\'') || value.StartsWith('\t') || value.StartsWith('\r') || value.StartsWith('\n') ||
             (!trimmed.IsEmpty && trimmed[0] is '=' or '+' or '-' or '@') ? "'" + value : value;
     }
 
-    private static string Unprotect(string value) => value.StartsWith('\'') ? value[1..] : value;
+    internal static string Unprotect(string value) => value.StartsWith('\'') ? value[1..] : value;
 }

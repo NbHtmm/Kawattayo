@@ -5,14 +5,23 @@ using System.Text;
 
 namespace ShareFileWatch;
 
-internal sealed record TrialCase(string Id, string Major, string Middle, string Minor, string Title, string Procedure, string Criteria);
+internal sealed record TrialCase(string Id, string Major, string Middle, string Minor, string Title, string Procedure, string Criteria)
+{
+    public string ItemKey { get; init; } = "";
+    public string SourceId { get; init; } = "";
+    public int Revision { get; init; } = 1;
+    public string Key => ItemKey.Length == 0 ? Id : ItemKey;
+}
 internal sealed record TrialDefect(string Text, string Procedure, string Criteria, string? CaptureId = null, string? EvidencePath = null);
-internal sealed record TrialArtifact(string Name, string Relative, string Status, string? Error, string? ChangeKind = null);
+internal sealed record TrialArtifact(string Name, string Relative, string Status, string? Error, string? ChangeKind = null, long? SourceModified = null, string? Sha256 = null);
 internal sealed record TrialCapture(string Id, DateTimeOffset At, List<TrialArtifact> Files, string Outcome = "");
 internal sealed class TrialRun
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public int Number { get; set; }
+    public TrialCase? Specification { get; set; }
+    public bool SpecificationUnknown { get; set; }
+    public string EvidenceFolder { get; set; } = "";
     public DateTimeOffset Started { get; set; }
     public DateTimeOffset? Completed { get; set; }
     public string Verdict { get; set; } = "未確定";
@@ -30,6 +39,12 @@ internal sealed class TrialProject
     public string CsvPath { get; set; } = "";
     public string ResultPath { get; set; } = "";
     public TrialCase[] Cases { get; set; } = [];
+    public TrialCase[] Archived { get; set; } = [];
+    public TrialCase[] Source { get; set; } = [];
+    public long Generation { get; set; }
+    public string? CsvDigest { get; set; }
+    public string? RecoveryDigest { get; set; }
+    public TrialFolderMove[] PendingMoves { get; set; } = [];
     public Dictionary<string, List<TrialRun>> Runs { get; set; } = [];
 }
 internal sealed class TrialPreferences
@@ -52,6 +67,11 @@ internal sealed class TrialPreferences
 }
 
 [JsonSerializable(typeof(TrialProject))]
+[JsonSerializable(typeof(TrialCase))]
+[JsonSerializable(typeof(TrialRun))]
+[JsonSerializable(typeof(TrialFolderMove[]))]
+[JsonSerializable(typeof(TrialRunManifest))]
+[JsonSerializable(typeof(TrialManifestFile[]))]
 [JsonSerializable(typeof(List<TrialRun>))]
 [JsonSerializable(typeof(TrialPreferences))]
 internal sealed partial class TrialJson : JsonSerializerContext;
@@ -86,7 +106,7 @@ internal sealed class TestWorkspaceStore(string directory)
         db.WriteTestWorkspace("preferences", JsonSerializer.Serialize(prefs, TrialJson.Default.TrialPreferences));
     }
 
-    internal string CapturePath(string id)
+    internal string LegacyCapturePath(string id)
     {
         if (!Guid.TryParseExact(id, "N", out _)) throw new IOException("収集IDが無効です。");
         return Path.Combine(directory, AppOwnedFiles.TrialEvidenceDirectory, id);
