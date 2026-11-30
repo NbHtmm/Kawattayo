@@ -185,7 +185,7 @@ internal sealed partial class CommunicationMapWindow
         double length = 0;
         for (int i = 1; i < route.Length; i++)
         {
-            length += Math.Abs(route[i].X - route[i - 1].X) + Math.Abs(route[i].Y - route[i - 1].Y);
+            length += MapFlowMotion.Distance(route[i - 1], route[i]);
         }
         // 宛先の箱は既に図にあるので、線上には中継点だけを追加する。
         int hopCount = Math.Max(0, result.Hops.Length - (result.Reached ? 1 : 0));

@@ -68,4 +68,21 @@ public sealed class CommunicationRoutesTests
                 Math.Min(pair.first.First.Y, pair.first.Second.Y) <= Math.Max(pair.second.First.Y, pair.second.Second.Y) &&
                 Math.Min(pair.second.First.Y, pair.second.Second.Y) <= Math.Max(pair.first.First.Y, pair.first.Second.Y));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_FacingPinsUseConfiguredStyle(bool preferStraight)
+    {
+        var graph = new MapGraph([new("a", "A", null, [Pin("pa", 100)]),
+            new("b", "B", null, [Pin("pb", 200)])],
+            [new("line", "a", "pa", "b", "pb", MapServer.Unknown)], 0);
+        var drawing = CommunicationRoutes.Route(graph,
+            new Dictionary<string, (int, int)> { ["a"] = (0, 0), ["b"] = (1, 1) }, preferStraight);
+        var route = drawing.Routes["line"];
+        Assert.Equal(drawing.Boxes["a"].Pins["pa"].Point, route[0]);
+        Assert.Equal(drawing.Boxes["b"].Pins["pb"].Point, route[^1]);
+        Assert.Equal(preferStraight, route.Length == 2);
+        Assert.Equal(preferStraight, route.Zip(route.Skip(1)).Any(s => s.First.X != s.Second.X && s.First.Y != s.Second.Y));
+    }
 }

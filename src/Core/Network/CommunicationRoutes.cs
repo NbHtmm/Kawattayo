@@ -6,7 +6,7 @@ internal sealed record MapBox(int X, int Y, int Width, int Height, IReadOnlyDict
 internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
     IReadOnlyDictionary<string, MapPoint[]> Routes, int Width, int Height);
 
-/// @brief 相手の位置に合わせてピンを並べ、交差と重なりの少ない直交経路を選ぶ。
+/// @brief 相手の位置に合わせてピンを並べ、直線を優先しつつ箱と交差を避ける。
 internal static class CommunicationRoutes
 {
     private const int Column = 319, Row = 142, Margin = 24, BoxWidth = 158, BoxHeight = 84;
@@ -14,7 +14,7 @@ internal static class CommunicationRoutes
     internal const int ExternalZoneStart = Margin + (Column * 2) - (Column - BoxWidth) / 2;
     private static readonly int[] TrackOffsets = [20, 37, 54, 71];
 
-    internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
+    internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places, bool preferStraight = true)
     {
         var boxes = BuildBoxes(graph, places);
         int slots = places.Count == 0 ? 0 : places.Values.Max(p => p.Slot) + 1;
@@ -24,7 +24,7 @@ internal static class CommunicationRoutes
             .ThenBy(e => e.Key, StringComparer.Ordinal).ToArray();
         foreach (var edge in edges)
         {
-            RouteEdge(edge, boxes, slots, routes, occupied);
+            RouteEdge(edge, boxes, slots, routes, occupied, preferStraight);
         }
         // 後から足した線と交差した先行ルートにも、同じ配置のまま別経路を一度試す。
         foreach (var edge in edges)
@@ -33,7 +33,7 @@ internal static class CommunicationRoutes
             occupied.Remove(edge.Key);
             if (ConflictCost(current, occupied.Values) > 0)
             {
-                RouteEdge(edge, boxes, slots, routes, occupied, routes[edge.Key]);
+                RouteEdge(edge, boxes, slots, routes, occupied, preferStraight, routes[edge.Key]);
             }
             else
             {
@@ -85,14 +85,14 @@ internal static class CommunicationRoutes
 
     /// @brief 交差の罰点を距離・折れの増加より重くする。再探索では現在の経路より悪くしない。
     private static void RouteEdge(MapEdge edge, Dictionary<string, MapBox> boxes, int slots,
-        Dictionary<string, MapPoint[]> routes, Dictionary<string, Segment[]> occupied, MapPoint[]? keep = null)
+        Dictionary<string, MapPoint[]> routes, Dictionary<string, Segment[]> occupied, bool preferStraight, MapPoint[]? keep = null)
     {
         var a = boxes[edge.LeftNode].Pins[edge.LeftPin];
         var b = boxes[edge.RightNode].Pins[edge.RightPin];
         var best = keep;
         Segment[] bestSegments = keep is null ? [] : Segments(keep);
         int bestCost = keep is null ? int.MaxValue : RouteCost(bestSegments, occupied.Values);
-        foreach (var path in Candidates(a, b, slots))
+        foreach (var path in Candidates(a, b, slots, preferStraight))
         {
             // 同じ通信口に戻る候補が一点に縮んだ場合は、折り返す別候補を選ぶ。
             if (path.Length < 2)
@@ -117,10 +117,15 @@ internal static class CommunicationRoutes
     }
 
     /// @brief 縦のレーンに複数トラックを作り、水平通路を少しずらした経路も候補にする。
-    private static IEnumerable<MapPoint[]> Candidates(MapPinPlacement a, MapPinPlacement b, int slots)
+    private static IEnumerable<MapPoint[]> Candidates(MapPinPlacement a, MapPinPlacement b, int slots, bool preferStraight)
     {
         var start = a.Point;
         var end = b.Point;
+        // 向き合ったピン同士だけを直結候補にし、同じ列の箱の側面には沿わせない。
+        if (preferStraight && ((a.Right && !b.Right && start.X < end.X) || (!a.Right && b.Right && start.X > end.X)))
+        {
+            yield return [start, end];
+        }
         var rows = Enumerable.Range(0, slots + 1)
             .SelectMany(i => new[] { Margin - 16 + Row * i, Margin - 4 + Row * i })
             .OrderBy(y => Math.Abs(start.Y - y) + Math.Abs(end.Y - y))
@@ -197,15 +202,34 @@ internal static class CommunicationRoutes
     private readonly record struct Segment(MapPoint A, MapPoint B, bool AtPortA, bool AtPortB)
     {
         private bool Vertical => A.X == B.X;
-        internal int Length => B.X - A.X + B.Y - A.Y;
+        private bool Diagonal => !Vertical && A.Y != B.Y;
+        internal int Length => (int)Math.Round(MapFlowMotion.Distance(A, B));
 
-        internal bool Hits(MapBox box) => Vertical
-            ? A.X > box.X && A.X < box.X + box.Width && A.Y < box.Y + box.Height && B.Y > box.Y
-            : A.Y > box.Y && A.Y < box.Y + box.Height && A.X < box.X + box.Width && B.X > box.X;
+        internal bool Hits(MapBox box)
+        {
+            if (Vertical)
+            {
+                return A.X > box.X && A.X < box.X + box.Width && A.Y < box.Y + box.Height && B.Y > box.Y;
+            }
+            // 箱の横幅と重なる区間だけを調べ、端のピンに接するだけなら衝突にしない。
+            int from = Math.Max(A.X, box.X), to = Math.Min(B.X, box.X + box.Width);
+            if (from >= to)
+            {
+                return false;
+            }
+            double slope = (double)(B.Y - A.Y) / (B.X - A.X);
+            double y1 = A.Y + (from - A.X) * slope, y2 = A.Y + (to - A.X) * slope;
+            return Math.Min(y1, y2) < box.Y + box.Height && Math.Max(y1, y2) > box.Y;
+        }
 
         /// @brief 完全一致だけでなく部分重複・直交・折れ点への接触を区別する。
         internal int Conflict(Segment other)
         {
+            // 斜めの候補では外積で線分同士の交差を判定する。直交区間には既存の平行間隔の罰点を適用する。
+            if (Diagonal || other.Diagonal)
+            {
+                return DiagonalConflict(other);
+            }
             if (Vertical != other.Vertical)
             {
                 var v = Vertical ? this : other;
@@ -229,6 +253,34 @@ internal static class CommunicationRoutes
                 : Overlap(A.X, B.X, other.A.X, other.B.X);
             return gap < 12 ? Math.Min(250, overlapLength * (12 - gap) / 12) : 0;
         }
+
+        private int DiagonalConflict(Segment other)
+        {
+            int start = Cross(A, B, other.A), end = Cross(A, B, other.B);
+            if (start == 0 && end == 0)
+            {
+                int overlap = Overlap(A.X, B.X, other.A.X, other.B.X);
+                bool sharedPort = (AtPortA && other.AtPortA && A == other.A) ||
+                    (AtPortB && other.AtPortB && B == other.B);
+                return Math.Max(0, overlap - (sharedPort ? TrackOffsets[0] : 0)) * 9;
+            }
+            if (Math.Max(A.X, other.A.X) > Math.Min(B.X, other.B.X) ||
+                Math.Max(Math.Min(A.Y, B.Y), Math.Min(other.A.Y, other.B.Y)) > Math.Min(Math.Max(A.Y, B.Y), Math.Max(other.A.Y, other.B.Y)))
+            {
+                return 0;
+            }
+            // 共通ピンから違う方向へ出る正常な分岐を交差として数えない。
+            if (AtPortA && (other.AtPortA && A == other.A || other.AtPortB && A == other.B) ||
+                AtPortB && (other.AtPortA && B == other.A || other.AtPortB && B == other.B))
+            {
+                return 0;
+            }
+            int near = Cross(other.A, other.B, A), far = Cross(other.A, other.B, B);
+            return Math.Sign(start) * Math.Sign(end) <= 0 && Math.Sign(near) * Math.Sign(far) <= 0 ? 950 : 0;
+        }
+
+        private static int Cross(MapPoint a, MapPoint b, MapPoint c) =>
+            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
         private static int Overlap(int from1, int to1, int from2, int to2) =>
             Math.Max(0, Math.Min(to1, to2) - Math.Max(from1, from2));

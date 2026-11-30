@@ -1,6 +1,6 @@
 namespace ShareFileWatch;
 
-/// @brief ノードの両端とイベントを照合し、直交経路の距離で動くマーカーを計算する。
+/// @brief ノードの両端とイベントを照合し、経路の距離で動くマーカーを計算する。
 internal static class MapFlowMotion
 {
     internal readonly record struct Key(string Protocol, string Source, string Destination);
@@ -36,5 +36,9 @@ internal static class MapFlowMotion
         return (path[^1].X, path[^1].Y);
     }
 
-    private static double Distance(MapPoint a, MapPoint b) => Math.Abs(b.X - a.X) + Math.Abs(b.Y - a.Y);
+    internal static double Distance(MapPoint a, MapPoint b)
+    {
+        double x = b.X - a.X, y = b.Y - a.Y;
+        return Math.Sqrt(x * x + y * y);
+    }
 }

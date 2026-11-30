@@ -18,4 +18,12 @@ public sealed class MapFlowMotionTests
         Assert.Equal(x, actual.X, 5);
         Assert.Equal(y, actual.Y, 5);
     }
+
+    [Fact]
+    public void Sample_DiagonalDistanceUsesEuclideanLength()
+    {
+        MapPoint[] points = [new(0, 0), new(3, 4), new(8, 4)];
+        Assert.Equal((3.0, 4.0), MapFlowMotion.Sample(points, 0.5, false));
+        Assert.Equal((3.0, 4.0), MapFlowMotion.Sample(points, 0.5, true));
+    }
 }

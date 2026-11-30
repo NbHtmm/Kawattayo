@@ -12,7 +12,7 @@ internal sealed partial class CommunicationMapWindow
 {
     private void DrawGraph(MapGraph graph, bool reset)
     {
-        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset));
+        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks);
         _canvas.Children.Clear();
         _pulseRoutes.Clear();
         _canvas.Width = drawing.Width;
@@ -106,11 +106,19 @@ internal sealed partial class CommunicationMapWindow
 
     private void DrawArrow(Point tip, Point from, IBrush brush)
     {
-        int sign = tip.X > from.X ? 1 : -1;
-        double x = tip.X - sign * 6;
+        var delta = tip - from;
+        var length = Math.Sqrt(delta.X * delta.X + delta.Y * delta.Y);
+        if (length < 1)
+        {
+            return;
+        }
+        var forward = new Vector(delta.X / length, delta.Y / length);
+        var sideways = new Vector(-forward.Y, forward.X);
+        var head = tip - forward * 6;
+        var tail = head - forward * 8;
         _canvas.Children.Add(new Polygon
         {
-            Points = new[] { new Point(x, tip.Y), new Point(x - sign * 8, tip.Y - 4), new Point(x - sign * 8, tip.Y + 4) },
+            Points = new[] { head, tail + sideways * 4, tail - sideways * 4 },
             Fill = brush, IsHitTestVisible = false
         });
     }

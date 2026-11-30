@@ -21,7 +21,7 @@ public sealed class CommunicationMapPreferencesTests
         using var temporary = new SettingsFixture();
         var preferences = new CommunicationMapPreferences
         {
-            Display = new(6, false, true, false, false, AlwaysObserve: true),
+            Display = new(6, false, true, false, false, AlwaysObserve: true, PreferStraightLinks: false),
             Groups = new() { ["試験"] = ["sample.exe"] }
         };
         CommunicationMapSettings.Save(preferences, temporary.Path);
