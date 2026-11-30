@@ -6,8 +6,8 @@ public sealed class WindowsWatchProbeTests
     private static readonly DateTimeOffset s_now = new(2026, 1, 10, 15, 0, 0, TimeSpan.Zero);
     private static readonly WindowsWatchProbe.Backend s_closed = new(
         _ => throw new InvalidOperationException("Unexpected file read"),
-        (_, _, _, _) => throw new InvalidOperationException("Unexpected full read"),
-        (_, _, _, _, _, _) => throw new InvalidOperationException("Unexpected delta read"),
+        (_, _, _, _, _) => throw new InvalidOperationException("Unexpected full read"),
+        (_, _, _, _, _, _, _) => throw new InvalidOperationException("Unexpected delta read"),
         _ => throw new InvalidOperationException("Unexpected timestamp query"), () => s_now);
 
     [Theory]
@@ -36,7 +36,7 @@ public sealed class WindowsWatchProbeTests
         var request = Request(folder: true, watchStamp: false);
         var checkedPaths = new List<string>();
         string owned = Path.Combine(request.Path, "owned.dat");
-        var backend = s_closed with { FullFolder = (path, recursive, excludes, token) =>
+        var backend = s_closed with { FullFolder = (path, recursive, excludes, token, _) =>
         {
             Assert.Equal(request.Path, path);
             Assert.True(recursive);
@@ -73,7 +73,7 @@ public sealed class WindowsWatchProbeTests
         string[] paths = [Path.Combine(request.Path, "updated.csv")];
         var backend = s_closed with
         {
-            FolderDelta = (path, recursive, prior, events, excludes, token) =>
+            FolderDelta = (path, recursive, prior, events, excludes, token, _) =>
             {
                 Assert.Equal(request.Path, path);
                 Assert.True(recursive);
@@ -102,7 +102,7 @@ public sealed class WindowsWatchProbeTests
     {
         var request = Request(folder: true, watchStamp: true);
         var backend = s_closed with {
-            FullFolder = (_, _, _, _) => mode == "no-inventory" ? new(null, "folder offline") : new(new()),
+            FullFolder = (_, _, _, _, _) => mode == "no-inventory" ? new(null, "folder offline") : new(new()),
             DirectoryStamp = _ => mode switch { "io" => throw new IOException("stamp failure"),
                 "access" => throw new UnauthorizedAccessException("stamp failure"), _ => throw new InvalidOperationException("timestamp must be suppressed") }
         };

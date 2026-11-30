@@ -169,7 +169,7 @@ internal static class FileProbe
                 // 列挙上限を超えたら途中までの一覧で差分を判定しない。
                 if (items.Count >= maxEntries)
                 {
-                    throw new IOException("監視範囲の上限を超えました。");
+                    throw new IOException("一度に列挙できる項目数の安全上限を超えました。");
                 }
 
                 items.Add(new(data.Name, (data.Attributes & DirectoryAttribute) != 0, new(

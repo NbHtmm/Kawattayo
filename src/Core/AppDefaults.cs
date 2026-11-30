@@ -8,5 +8,7 @@ internal static class AppDefaults
     internal const int MinimumPollSeconds = 5; //!< 許容する最短巡回間隔（秒）。
     internal const int MaximumPollSeconds = 86_400; //!< 許容する最長巡回間隔（秒）。
     internal const int DefaultPollSeconds = 60; //!< 初回起動時の巡回間隔（秒）。
+    internal const int DefaultEntryLimit = 50_000;
+    internal const int MaximumEntryLimit = 1_000_000;
     internal const int HistoryLimit = 1_000; //!< 最新から保持する履歴件数。
 }

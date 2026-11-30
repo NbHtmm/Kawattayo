@@ -7,12 +7,13 @@ internal sealed class WindowsWatchProbe(Func<string, bool> isInternalFile, Windo
 
     // Scripts can inject observations; only this default backend touches the filesystem or wall clock.
     internal sealed record Backend(Func<string, ProbeResult> SingleFile,
-        Func<string, bool, Func<string, bool>, CancellationToken, FolderResult> FullFolder,
-        Func<string, bool, Dictionary<string, Fingerprint>, string[], Func<string, bool>, CancellationToken, FolderResult> FolderDelta,
+        Func<string, bool, Func<string, bool>, CancellationToken, int, FolderResult> FullFolder,
+        Func<string, bool, Dictionary<string, Fingerprint>, string[], Func<string, bool>, CancellationToken, int, FolderResult> FolderDelta,
         Func<string, long> DirectoryStamp, Func<DateTimeOffset> Now);
 
-    private static readonly Backend Native = new(FileProbe.Read, FolderProbe.Read,
-        static (root, recursive, baseline, paths, exclude, stop) => FolderProbe.ReadChanges(root, recursive, baseline, paths, exclude, stop),
+    private static readonly Backend Native = new(FileProbe.Read,
+        static (root, recursive, exclude, stop, limit) => FolderProbe.ReadInventory(root, recursive, exclude, stop, FileProbe.ListDirectory, limit),
+        static (root, recursive, baseline, paths, exclude, stop, limit) => FolderProbe.ReadChanges(root, recursive, baseline, paths, exclude, stop, limit: limit),
         static path => Directory.GetLastWriteTimeUtc(path).ToFileTimeUtc(), static () => DateTimeOffset.Now);
 
     internal WatchObservation Read(WatchScanRequest target, CancellationToken cancellation = default, Dictionary<string,Fingerprint>? baseline = null, string[]? paths = null, string[]? priorExclusions = null)
@@ -22,8 +23,8 @@ internal sealed class WindowsWatchProbe(Func<string, bool> isInternalFile, Windo
         if (target.IsFolder)
         {
             bool Excluded(string path) => FileExclusions.Matches(path,target.Exclusions) || isInternalFile(path);
-            folder = (paths != null && baseline != null ? source.FolderDelta(target.Path,target.Recursive,baseline,paths,Excluded,cancellation)
-                : source.FullFolder(target.Path,target.Recursive,Excluded,cancellation)) with { Exclusions = target.Exclusions };
+            folder = (paths != null && baseline != null ? source.FolderDelta(target.Path,target.Recursive,baseline,paths,Excluded,cancellation,target.EntryLimit)
+                : source.FullFolder(target.Path,target.Recursive,Excluded,cancellation,target.EntryLimit)) with { Exclusions = target.Exclusions };
             // Saving the app's own cache changes its parent directory's timestamp.
             if (folder.Files != null && target.WatchDirectoryTime && !isInternalFile(Path.Combine(target.Path, AppDefaults.SettingsFileName)))
             {

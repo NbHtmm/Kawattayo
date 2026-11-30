@@ -1,4 +1,4 @@
-﻿# These local cases exercise real file operations and visible GUI outcomes, not the monitor's internal state.
+# These local cases exercise real file operations and visible GUI outcomes, not the monitor's internal state.
 function Invoke-SctMonitorLifecycle([string]$Package, [string]$Work, [string]$Mode) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -96,12 +96,6 @@ function Test-SctLowLoadWatcher($Process, $View, [string]$Root, [string]$Evidenc
 function Test-SctPauseResume($Process, $View, [string]$File, [string]$Evidence) {
     Invoke-SctUiButton $View '設定…'
     $settings = Wait-SctUi 'settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 設定' }
-    $tab = Get-SctUiLabel $settings '動作と表示'
-    $select = $null
-    if (!$tab -or !$tab.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$select)) {
-        throw 'Could not select the preferences tab.'
-    }
-    $select.Select()
     [void](Wait-SctUi 'pause button in preferences' { Get-SctUiLabel $settings '一時停止' })
     Invoke-SctUiButton $settings '一時停止'
     $view = Wait-SctUi 'monitor paused' {

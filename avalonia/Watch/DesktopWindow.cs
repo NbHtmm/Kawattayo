@@ -195,7 +195,7 @@ internal sealed partial class DesktopWindow : Window
     private void RefreshVisibleList()
     {
         if (__inboxDirty) RefreshInbox();
-        if (__targetsDirty && __settingsWindow?.IsVisible == true && __settingsTabs.SelectedIndex == 0) RefreshTargets();
+        if (__targetsDirty && __targetsWindow?.IsVisible == true) RefreshTargets();
         if (__historyDirty && __historyWindow?.IsVisible == true) RefreshHistory();
     }
 

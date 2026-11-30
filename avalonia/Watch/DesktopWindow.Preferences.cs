@@ -29,9 +29,13 @@ internal sealed partial class DesktopWindow
             Value = __state.PollSeconds, Width = 125
         };
         seconds.ValueChanged += (_, _) => { if (seconds.Value is { } value) __monitor.ApplyPollInterval((int)value); };
+        // 最大7桁を拡大文字で表示しても、右側のスピンボタンに数字が隠れない幅にする。
+        var limit = new NumericUpDown { Minimum = 1, Maximum = AppDefaults.MaximumEntryLimit, Increment = 10000, Value = __state.MonitorEntryLimit, Width = 240 };
+        var apply = Button("上限を適用", () => { if (limit.Value is { } n) { __state.MonitorEntryLimit = (int)n; __monitor.UpdateSettings(rescan: true); } });
         __pauseOption = Button("一時停止", __monitor.PauseOrResume);
         return OptionGroup("監視",
             Bar(SettingLabel("監視間隔（秒）"), seconds, __pauseOption),
+            Bar(SettingLabel("登録フォルダごとの監視上限（除外後のファイル数）"), limit, apply),
             Option("デフォルトでサブフォルダも再帰的に監視", __state.RecursiveFolders != false, v =>
             {
                 __state.RecursiveFolders = v;
@@ -124,26 +128,16 @@ internal sealed partial class DesktopWindow
         return box;
     }
 
-    private static void ApplyWindowBackground(Window window, IBrush background)
-    {
-        window.Background = background;
-        if (window.Content is Panel panel) panel.Background = background;
-        else if (window.Content is TabControl tabs) tabs.Background = background;
-    }
-
     private void ApplyAppearance()
     {
-        RequestedThemeVariant = __state.DarkMode ? ThemeVariant.Dark : ThemeVariant.Light;
+        WindowCommandBar.ApplyPalette(this, __state.DarkMode);
         FontSize = Math.Clamp(__state.TextSizePoints, 9, 22) * 4.0 / 3;
         Topmost = __state.Pinned;
-        var background = new SolidColorBrush(Color.Parse(__state.DarkMode ? "#20242B" : "#F5F6F8"));
-        ApplyWindowBackground(this, background);
-        foreach (var child in new[] { __settingsWindow, __historyWindow })
+        foreach (var child in new[] { __targetsWindow, __settingsWindow, __historyWindow })
         {
             if (child is null) continue;
-            child.RequestedThemeVariant = RequestedThemeVariant;
+            WindowCommandBar.ApplyPalette(child, __state.DarkMode);
             child.FontSize = FontSize;
-            ApplyWindowBackground(child, background);
         }
     }
 }

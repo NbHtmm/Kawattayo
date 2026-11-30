@@ -80,8 +80,6 @@ try {
     $settingsMs = [int]$measure.ElapsedMilliseconds
     if ($settingsMs -gt $MaxUiMilliseconds) { throw "Settings took ${settingsMs}ms; limit is ${MaxUiMilliseconds}ms." }
 
-    $tab = Get-SctUiLabel $settings '動作と表示'
-    $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     [void](Wait-SctUi 'pause control ready' { Get-SctUiLabel $settings '一時停止' })
     [void](Wait-SctUi 'ready to issue another scan' { Get-SctUiLabel $view '最終巡回 ' -Prefix })
     if (!(Request-ObservedScan $p $view)) {
@@ -102,10 +100,7 @@ try {
     })
     Invoke-SctUiButton $view 'すべて展開'
     [void](Wait-SctUi 'the correct unread file after resume' { Get-SctUiLabel $view 'added-while-paused.txt を既読にする' })
-    $settings = Open-SctPreferenceWindow $view $p
-    # Switch from Preferences back to the table, then confirm the scanner's displayed count.
-    $monitorTab = Get-SctUiLabel $settings '監視対象'
-    $monitorTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $settings = Open-SctTargetsWindow $view $p
     $countAfter = $Files + 1
     [void](Wait-SctUi 'scanner reports complete target inventory' { Get-SctUiLabel $settings ('{0:N0}' -f $countAfter) })
     $outcome = 'PASS'

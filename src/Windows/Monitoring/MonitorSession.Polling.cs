@@ -73,7 +73,7 @@ internal sealed partial class MonitorSession
         }
         var targets = __state.Items
             .Where(x => (x.IsFolder || !FileExclusions.Matches(x.Path, exclusions)) && Due(x))
-            .Select(x => new ScanTarget(new(x.Id, x.Path, x.IsFolder, x.Recursive, x.Revision, exclusions, __state.WatchDirectoryTime), low, feeds?.GetValueOrDefault(x.Id)));
+            .Select(x => new ScanTarget(new(x.Id, x.Path, x.IsFolder, x.Recursive, x.Revision, exclusions, __state.WatchDirectoryTime, __state.MonitorEntryLimit), low, feeds?.GetValueOrDefault(x.Id)));
         var groups = ClaimPollRoots(targets, static x => x.Path, __activeScanRoots);
 
         // 応答が返るのを待たずに次周期を予約する。遅い共有先以外は次周期でも巡回できる。

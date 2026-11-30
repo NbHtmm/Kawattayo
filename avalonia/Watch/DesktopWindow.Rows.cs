@@ -44,42 +44,45 @@ internal sealed partial class DesktopWindow
     private ContextMenu BuildRowMenu(Row row, ListBox list)
     {
         var menu = new ContextMenu();
-        void Add(string label, Action act)
+        var groups = new Dictionary<string, MenuItem>();
+        void Add(string label, Action act, string? group = null)
         {
             var item = new MenuItem { Header = label };
             item.Click += (_, _) => act();
-            menu.Items.Add(item);
+            if (group is null) { menu.Items.Add(item); return; }
+            if (!groups.TryGetValue(group, out var parent)) { parent = new MenuItem { Header = group }; groups.Add(group, parent); menu.Items.Add(parent); }
+            parent.Items.Add(item);
         }
         Row[] SelectionOrRow() => Selected(list) is { Length: > 0 } selected && selected.Any(x => x.Key == row.Key) ? selected : [row];
         Add("開く", () => _ = OpenRow(row, false));
         if (!row.Folder) Add("親フォルダを開く", () => _ = OpenRow(row, true));
-        Add("パスをコピー", () => _ = Copy(SelectionOrRow(), true));
-        Add("コピー", () => _ = Copy(SelectionOrRow(), false));
+        Add("パスをコピー", () => _ = Copy(SelectionOrRow(), true), "コピー・保存");
+        Add("コピー", () => _ = Copy(SelectionOrRow(), false), "コピー・保存");
         if (list == __inbox && SelectionOrRow().Any(CanDownload))
-            Add("ダウンロード…", () => _ = DownloadRows(SelectionOrRow(), false));
+            Add("ダウンロード…", () => _ = DownloadRows(SelectionOrRow(), false), "コピー・保存");
         if (list == __inbox && CanDownload(row) && LocalDownloads.CanOpen(row.Path!))
-            Add("ダウンロードして開く…", () => _ = DownloadRows([row], true));
+            Add("ダウンロードして開く…", () => _ = DownloadRows([row], true), "コピー・保存");
         if (row.Target is { } target)
         {
             Add("確認済みにする", () => Acknowledge(SelectionOrRow()));
             if (row.Root)
             {
-                Add("表示名を変更", () => _ = Rename(target));
+                Add("表示名を変更", () => _ = Rename(target), "登録の管理");
                 if (list == __targets)
                 {
                     bool wait = target.WaitForStableOverride ?? __state.WaitForStable;
-                    Add($"安定待ち：{(wait ? "オン" : "オフ")} → 切り替え", () => __monitor.SetTargetNotificationWait(target, !wait));
+                    Add($"安定待ち：{(wait ? "オン" : "オフ")} → 切り替え", () => __monitor.SetTargetNotificationWait(target, !wait), "監視オプション");
                     if (target.WaitForStableOverride is not null)
-                        Add("安定待ち：既定に戻す", () => __monitor.SetTargetNotificationWait(target, null));
+                        Add("安定待ち：既定に戻す", () => __monitor.SetTargetNotificationWait(target, null), "監視オプション");
                 }
-                Add("更新フック…", () => _ = ConfigureHook(target));
+                Add("更新フック…", () => _ = ConfigureHook(target), "監視オプション");
                 if (target.IsFolder)
                 {
-                    Add("再帰監視：オン", () => __monitor.SetTargetRecursion(target, true));
-                    Add("再帰監視：オフ", () => __monitor.SetTargetRecursion(target, false));
-                    Add("再帰監視：既定に戻す", () => __monitor.SetTargetRecursion(target, null));
+                    Add("再帰監視：オン", () => __monitor.SetTargetRecursion(target, true), "監視オプション");
+                    Add("再帰監視：オフ", () => __monitor.SetTargetRecursion(target, false), "監視オプション");
+                    Add("再帰監視：既定に戻す", () => __monitor.SetTargetRecursion(target, null), "監視オプション");
                 }
-                Add("登録解除", () => Remove(SelectionOrRow().Where(r => r.Root).Select(r => r.Target).OfType<WatchItem>()));
+                Add("登録解除", () => Remove(SelectionOrRow().Where(r => r.Root).Select(r => r.Target).OfType<WatchItem>()), "登録の管理");
             }
         }
         return menu;

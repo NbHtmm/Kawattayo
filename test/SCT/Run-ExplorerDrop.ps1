@@ -51,7 +51,7 @@ try {
         $window = Get-SctOwnedWindow $p.Id 'かわったよ v' -Prefix
         if ($window -and (Get-SctUiLabel $window '未読 0 件')) { $window }
     }
-    $settings = Open-SctPreferenceWindow $main $p
+    $settings = Open-SctTargetsWindow $main $p
     $before = Get-Content -Raw -LiteralPath $settingsFile | ConvertFrom-Json
     if ($before.Items.Count -ne 0) { throw 'The initial fixture was not empty.' }
     $ids = @{}

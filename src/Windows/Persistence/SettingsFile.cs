@@ -81,6 +81,7 @@ internal sealed class SettingsFile(string file, SettingsFile.IStorage? backend =
         }
         data.RecursiveFolders ??= true;
         data.ExcludedFilePatterns = FileExclusions.Normalize(data.ExcludedFilePatterns);
+        data.MonitorEntryLimit = Math.Clamp(data.MonitorEntryLimit, 1, AppDefaults.MaximumEntryLimit);
         data.PollSeconds = Math.Clamp(data.PollSeconds, AppDefaults.MinimumPollSeconds, AppDefaults.MaximumPollSeconds);
         data.StableSeconds = Math.Clamp(data.StableSeconds, 1, 300);
         return data;

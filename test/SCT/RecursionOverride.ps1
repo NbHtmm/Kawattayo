@@ -1,4 +1,4 @@
-﻿# A registration's explicit recursion choice overrides the global default until reset.
+# A registration's explicit recursion choice overrides the global default until reset.
 function Invoke-SctRecursionOverride([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -23,7 +23,7 @@ function Invoke-SctRecursionOverride([string]$Package,[string]$Work) {
             $w = Get-SctMonitorWindow $p
             if ($w -and (Get-SctUiLabel $w '最終巡回 ' -Prefix) -and (Get-SctUiLabel $w '未読 0 件')) { $w }
         }
-        $settings = Open-SctPreferenceWindow $main $p
+        $settings = Open-SctTargetsWindow $main $p
         Set-SctRecursionOverrideFromMenu $settings $p '再帰監視：オン' 'ON'
         [void](Wait-SctUi 'two files with override enabled' {
             (Get-SctUiLabel $settings '2') -and (Get-SctUiLabel $main '未読 0 件')
@@ -65,6 +65,7 @@ function Invoke-SctRecursionOverride([string]$Package,[string]$Work) {
 function Set-SctRecursionOverrideFromMenu($Settings,$Process,[string]$Command,[string]$Expected) {
     $row = Wait-SctUi 'recursion setting fixture row' { Get-SctUiLabel $Settings 'WatchOverride' }
     Show-SctTargetContextMenu $Settings $row $Process.Id
+    Expand-SctContextGroup $Process.Id '監視オプション'
     $element = [Windows.Automation.AutomationElement]
     $item = Wait-SctUi ('recursion menu: ' + $Command) {
         $condition = [Windows.Automation.AndCondition]::new(

@@ -42,7 +42,7 @@ internal sealed partial class DesktopWindow
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap },
             status, Bar(save, Button("キャンセル", () => dialog.Close()))
         }}};
-        await dialog.ShowDialog(__settingsWindow?.IsActive == true ? __settingsWindow : this);
+        await dialog.ShowDialog(__targetsWindow?.IsActive == true ? __targetsWindow : this);
     }
 
     private static async Task BrowseHook(Window dialog, TextBox exe)

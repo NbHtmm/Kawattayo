@@ -201,14 +201,34 @@ public sealed class FolderProbeTests
         Assert.Null(read.Error);
         Assert.Same(s_stamp, files["REPORT.TXT"]);
         Assert.Single(files);
-        Assert.Equal((s_root, 50000), Assert.Single(visits));
+        Assert.Equal((s_root, AppDefaults.DefaultEntryLimit), Assert.Single(visits));
 
         visits.Clear();
         var recursive = FolderProbe.ReadInventory(s_root, true, null, CancellationToken.None, List);
         var all = Assert.IsType<Dictionary<string, Fingerprint>>(recursive.Files);
         Assert.Equal(3, all.Count);
         Assert.Same(s_stamp, all[Path.Combine("sub", "report.txt")]);
-        Assert.Equal((Path.Combine(s_root, "sub"), 49997), visits[1]);
+        Assert.Equal((Path.Combine(s_root, "sub"), AppDefaults.DefaultEntryLimit - 3), visits[1]);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public void FullAndDelta_CountOnlyFilesLeftAfterExclusion(int limit, bool accepted)
+    {
+        var folder = Path.Combine(s_root, "sub");
+        var second = Path.Combine(folder, "new.txt");
+        bool Exclude(string path) => path.EndsWith(".tmp", StringComparison.Ordinal);
+        List<FileProbe.DirectoryEntry> List(string path, int _, CancellationToken stop) => path == s_root
+            ? [new("keep.txt", false, s_stamp), new("sub", true, s_stamp), new("ignore.tmp", false, s_stamp)]
+            : [new("new.txt", false, s_stamp)];
+        var stop = TestContext.Current.CancellationToken;
+        var full = FolderProbe.ReadInventory(s_root, true, Exclude, stop, List, limit);
+        var source = s_closedBoundary with { Attributes = _ => FileAttributes.Normal, ReadFile = _ => new(ProbeState.Found, s_stamp) };
+        var delta = FolderProbe.ReadChanges(s_root, true, new() { ["keep.txt"] = s_stamp }, [second], Exclude, stop, source, limit);
+        Assert.Equal(full.Error, delta.Error);
+        if (accepted) Assert.Equal(full.Files!.Keys.Order(), delta.Files!.Keys.Order());
+        else { Assert.Null(full.Files); Assert.Null(delta.Files); Assert.NotNull(full.Error); }
     }
 
     [Fact]
