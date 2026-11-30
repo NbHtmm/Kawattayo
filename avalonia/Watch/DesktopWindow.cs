@@ -201,7 +201,6 @@ internal sealed partial class DesktopWindow : Window
 
     private void RefreshStatus()
     {
-        __summary.Text = $"未読 {__state.Items.Sum(x => (long)x.Unread):N0} 件";
         __registered.Text = $"登録 {__state.Items.Count:N0} 件";
         if (__pin is not null) WindowCommandBar.SetPin(__pin, __state.Pinned);
         if (__pause is not null) __pause.Content = __state.Paused ? "監視を再開" : "照会を中断";

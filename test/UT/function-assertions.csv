@@ -409,3 +409,7 @@ avalonia/Collection/CollectorWindow.cs,"ShareFileWatch.CollectorWindow.SelectedC
 "src/Windows/Monitoring/MonitorSession.cs","ShareFileWatch.MonitorSession.StopScans()","MonitorSessionPollingTests","Scan_PausedWhileWaitingForFeedDoesNotStartProbe","1"
 "src/Windows/Monitoring/MonitorSession.cs","ShareFileWatch.MonitorSession.StopScans()","MonitorSessionPollingTests","Scan_RescheduleSuppressesOldProbeErrorAndPrioritizesNextPoll","1"
 "src/Windows/Monitoring/MonitorSession.cs","ShareFileWatch.MonitorSession.UpdateStatus()","MonitorSessionPollingTests","FlushScanUpdates_UnchangedScanRetriesAnOutstandingSaveFailure","1"
+"avalonia/Watch/DesktopWindow.Rows.cs","ShareFileWatch.DesktopWindow.CountUnreadPaths(IEnumerable<WatchItem> items)","DesktopWindowRowsTests","CountUnreadPaths_DeduplicatesRegistrationsAndIgnoresRepeatEvents","1"
+"avalonia/Watch/DesktopWindow.Rows.cs","ShareFileWatch.DesktopWindow.CountUnreadPaths(IEnumerable<WatchItem> items)","DesktopWindowRowsTests","CountUnreadPaths_CountsFolderWithoutDetailsOrWithRootMarkerOnce","1"
+"avalonia/Watch/DesktopWindow.Rows.cs","ShareFileWatch.DesktopWindow.BuildInboxRoot(WatchItem target)","DesktopWindowRowsTests","CountUnreadPaths_DeduplicatesRegistrationsAndIgnoresRepeatEvents","1"
+"avalonia/Watch/DesktopWindow.Rows.cs","ShareFileWatch.DesktopWindow.BuildInboxRoot(WatchItem target)","DesktopWindowRowsTests","CountUnreadPaths_CountsFolderWithoutDetailsOrWithRootMarkerOnce","1"

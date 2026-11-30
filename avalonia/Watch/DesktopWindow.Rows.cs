@@ -129,8 +129,7 @@ internal sealed partial class DesktopWindow
     {
         __inboxDirty = false;
         var roots = __state.Items.Where(x => x.Unread > 0)
-            .Select(x => new Row(x.Id.ToString(), x, Label(x), $"{x.Unread:N0} 件  ｜  {Age(x.LastChanged)}",
-                x.LastChanged, x.Unread, x.Path, Folder: x.IsFolder, Root: true));
+            .Select(BuildInboxRoot);
         var rows = new List<Row>();
         foreach (var root in Order(roots, __inboxSort, __inboxReverse))
         {
@@ -143,9 +142,40 @@ internal sealed partial class DesktopWindow
             AppendExpandedRows(rows, target, root.Key, children, __expanded, __inboxSort, __inboxReverse);
         }
         Assign(__inbox, rows);
+        __summary.Text = $"未読 {CountUnreadPaths(__state.Items):N0} 件";
         __emptyInbox.IsVisible = rows.Count == 0;
         RefreshDetails();
         RefreshDownloadButton();
+    }
+
+    internal static Row BuildInboxRoot(WatchItem target)
+    {
+        // 監視登録単位の一覧では、未読の相対パス1つを1件とする。
+        // パス明細がない未読（単一ファイルや旧キャッシュ）は登録先自体を1件とする。
+        int count = Math.Max(1, target.PendingFiles.Count);
+        return new Row(target.Id.ToString(), target, Label(target), $"{count:N0} 件  ｜  {Age(target.LastChanged)}",
+            target.LastChanged, count, target.Path, Folder: target.IsFolder, Root: true);
+    }
+
+    internal static int CountUnreadPaths(IEnumerable<WatchItem> items)
+    {
+        // 全体では、親フォルダと個別ファイルの両方で検知した同じパスも1件にする。
+        // 未読一覧の更新時にメモリ上で集計し、共有先へはアクセスしない。
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in items)
+        {
+            if (target.Unread <= 0) continue;
+            var root = Path.TrimEndingDirectorySeparator(target.Path);
+            if (!target.IsFolder || target.PendingFiles.Count == 0)
+            {
+                paths.Add(root);
+                continue;
+            }
+
+            foreach (var relative in target.PendingFiles.Keys)
+                paths.Add(relative == "." ? root : Path.Combine(root, relative));
+        }
+        return paths.Count;
     }
 
     // 展開中の枝だけを深さ優先で投影する。長い階層でも呼び出しスタックを使わない。
@@ -183,7 +213,7 @@ internal sealed partial class DesktopWindow
             {
                 string path = Path.Combine(target.Path, change.Relative);
                 var row = new Row(root + "|" + change.Relative, target, rest.ToString(), $"{change.Kind}  ｜  {Age(change.DetectedAt)}",
-                    change.DetectedAt, change.Count, path, change, Depth: depth);
+                    change.DetectedAt, 1, path, change, Depth: depth);
                 siblings.Add(new(row));
                 continue;
             }

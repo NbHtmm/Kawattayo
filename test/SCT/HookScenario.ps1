@@ -150,7 +150,7 @@ function Invoke-SctHookNegativeChecks($Main,[string]$Root,[string]$Target,[strin
     Invoke-SctHookScan $Main 'first observed version' { Get-SctUiLabel $Main '未読 2 件' }
     if ([IO.File]::Exists($Log)) { throw 'A hook ran before the second file version was written.' }
     [IO.File]::WriteAllText($Target,'this update is observable')
-    Invoke-SctHookScan $Main 'second observed version' { Get-SctUiLabel $Main '未読 3 件' }
+    Invoke-SctHookScan $Main 'second observed version (still two distinct unread files)' { Get-SctUiLabel $Main '未読 2 件' }
 }
 
 function Invoke-SctHookScan($Main,[string]$Description,[scriptblock]$Result) {
