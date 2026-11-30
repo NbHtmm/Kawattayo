@@ -18,9 +18,12 @@ internal sealed class CollectorWindow : Window
     private readonly TextBlock status = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private readonly Button create, compare, collect, reload, cancel;
     private CancellationTokenSource? work;
+    internal bool CollectionBusy => work is not null;
+    internal Func<bool>? RestoreBusy { get; set; }
+    internal Action? OpenRestore { get; set; }
     private CheckpointInfo? preview;
 
-    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor)
+    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Button>? tools = null)
     {
         this.checkpoints = checkpoints;
         // Placeholders disappear after input; keep the fields named for assistive technology.
@@ -63,14 +66,15 @@ internal sealed class CollectorWindow : Window
         }};
         var bottom = new StackPanel { Spacing = 6, Children =
         {
-            new WrapPanel { Children = { collect, cancel, Command("更新監視を開く", () => { showMonitor(); return Task.CompletedTask; }) } },
+            new WrapPanel { Children = { collect, cancel, Command("チェックポイント管理…", () => { OpenRestore?.Invoke(); return Task.CompletedTask; }), Command("更新監視を開く", () => { showMonitor(); return Task.CompletedTask; }) } },
             new ScrollViewer { MaxHeight = 92, Content = status }
         }};
         DockPanel.SetDock(fields, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
-        Content = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, results } };
+        var body = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, results } };
+        Content = tools is null ? body : WindowCommandBar.Wrap(this, body, "collector-caption.png", tools());
         Opened += async (_, _) => await Run(stop => Reload(stop));
-        Closing += (_, _) => work?.Cancel();
+        Closing += (_, e) => { if (RestoreBusy?.Invoke() == true) e.Cancel = true; else work?.Cancel(); };
         saved.SelectionChanged += (_, _) => { ClearPreview(); UpdateButtons(); };
         results.SelectionChanged += (_, _) => UpdateButtons();
         UpdateButtons();
@@ -145,6 +149,7 @@ internal sealed class CollectorWindow : Window
     private async Task Run(Func<CancellationToken, Task> action)
     {
         if (work is not null) return;
+        if (RestoreBusy?.Invoke() == true) { status.Text = "チェックポイント操作が終わるまでお待ちください。"; return; }
         using var source = new CancellationTokenSource();
         work = source;
         status.Text = "処理中…";

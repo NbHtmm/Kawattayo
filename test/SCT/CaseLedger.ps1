@@ -3,7 +3,7 @@ function Read-SctCaseLedger([string]$Path) {
     $status = @{}
     foreach ($line in [IO.File]::ReadLines($Path)) {
         if ($line -notmatch '^\|\s*SCT-') { continue }
-        if ($line -notmatch '^\|\s*(SCT-[A-Z]+-\d{3})\s*\|.*\|\s*(自動|予定|要環境)\s*\|\s*$') {
+        if ($line -notmatch '^\|\s*(SCT-(?:[A-Z]+-\d{3}|TW-\d{2}))\s*\|.*\|\s*(自動|予定|要環境)\s*\|\s*$') {
             throw "Invalid SCT ledger row: $line"
         }
         $id, $kind = $Matches[1], $Matches[2]

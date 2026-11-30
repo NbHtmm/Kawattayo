@@ -1,0 +1,316 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Templates;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace ShareFileWatch;
+
+internal sealed partial class TestWorkspaceWindow : Window
+{
+    private readonly Checkpoints _checkpoints;
+    private readonly TestWorkspaceStore _store;
+    private readonly Action _openCheckpointCreator;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly TextBlock _headline = Label("CSVを読み込んでください");
+    private readonly TextBlock _status = Label("");
+    private readonly TextBlock _resultTitle = Label("試験結果");
+    private readonly TextBox _procedure = Document();
+    private readonly TextBox _criteria = Document();
+    private readonly TextBox _result = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 100, PlaceholderText = "実測値・観測結果・判定の根拠" };
+    private readonly TextBlock _saved = Label("");
+    private readonly TextBox _filter = new() { PlaceholderText = "試験番号・項目名" };
+    private readonly CheckBox _unfinished = new() { Content = "未判定のみ" };
+    private readonly TreeView _cases = new();
+    private readonly ListBox _defects = new();
+    private readonly ListBox _history = new();
+    private readonly ListBox _oldDefects = new();
+    private readonly TextBlock _oldDetails = Label("");
+    private readonly TextBlock _oldTitle = Label("選択した回の不具合（閲覧のみ）");
+    private readonly ComboBox _verdict = new() { ItemsSource = new[] { "未確定", "合格", "不合格" }, SelectedIndex = 0 };
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private TrialPreferences _preferences = new();
+    private TrialProject? _project;
+    private TrialCase? _case;
+    private string _key = "";
+    private bool _refreshing, _dirty, _busy;
+    internal Func<bool>? RestoreBusy { get; set; }
+    internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
+    private readonly TextBlock _caseCount = Label("");
+    private Button _primary = null!, _pauseButton = null!, _gitButton = null!;
+    private static readonly IBrush PanelBorder = new SolidColorBrush(Color.Parse("#3D4653"));
+    private static readonly IBrush HeaderBackground = new SolidColorBrush(Color.Parse("#262C35"));
+
+    internal TestWorkspaceWindow(Checkpoints checkpoints, string dataDirectory, Action openCheckpointCreator, Func<Button>? createToolsMenu = null)
+    {
+        _checkpoints = checkpoints;
+        _store = new(dataDirectory);
+        _openCheckpointCreator = openCheckpointCreator;
+        Title = "かわったよ | 試験ワークスペース";
+        Width = 1600; Height = 930; MinWidth = 760; MinHeight = 540;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        FontSize = 13;
+        Content = WindowCommandBar.Wrap(this, BuildContent(), "collector-caption.png", createToolsMenu is null ? [] : [createToolsMenu()]);
+        WindowCommandBar.ApplyPalette(this, true);
+        _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Save(); };
+        _cases.SelectionChanged += (_, _) => SelectCase();
+        _filter.TextChanged += (_, _) => BuildTree();
+        _unfinished.IsCheckedChanged += (_, _) => BuildTree();
+        // TextChanged can arrive after rebinding; write only when the active run actually differs.
+        _result.TextChanged += (_, _) =>
+        {
+            if (_refreshing || Active is not { } run || run.Result == (_result.Text ?? "")) return;
+            run.Result = _result.Text ?? ""; _dirty = true; _saved.Text = "保存待ち";
+            _saveTimer.Stop(); _saveTimer.Start();
+        };
+        _history.SelectionChanged += (_, _) => RefreshHistoryDetails();
+        _oldDefects.SelectionChanged += (_, _) => ShowOldDefect();
+        ConfigureEvidence();
+        Opened += (_, _) => LoadLast();
+        Closing += (_, args) => { if (!Save()) args.Cancel = true; };
+        Closed += (_, _) => { _lifetime.Cancel(); _saveTimer.Stop(); };
+        Refresh();
+    }
+
+    private List<TrialRun> Runs => _case is { } c && _project is { } p && p.Runs.TryGetValue(c.Id, out var runs) ? runs : [];
+    private TrialRun? Current => Runs.LastOrDefault();
+    private TrialRun? Active => Current is { Completed: null } run ? run : null;
+
+    private Control BuildContent()
+    {
+        var toolbar = new WrapPanel { Children = { Button("CSVを開く", Import), Button("チェックポイントを作成…", () => { _openCheckpointCreator(); return Task.CompletedTask; }), Button("収集元・Git設定…", ConfigureTrialSources), Button("プレビュー設定…", EditPreviewTypes), Button("SHAをコピー", CopySha), Button("試験を中止…", AbortTrial) } };
+        var grid = new Grid { ColumnSpacing = 1, ColumnDefinitions = new("1.18*,5,3.05*,5,1.32*") };
+        grid.ColumnDefinitions[0].MinWidth = 170;
+        grid.ColumnDefinitions[2].MinWidth = 280;
+        grid.ColumnDefinitions[4].MinWidth = 215;
+        var legend = Label("緑：合格　赤：不合格　青：実施中　灰：未判定・中止");
+        legend.FontSize = 11; legend.Margin = new Thickness(5, 3);
+        DockPanel.SetDock(legend, Dock.Bottom);
+        _cases.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
+        Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), legend, _cases } }), 0);
+        Place(grid, Split(false), 1);
+        var reading = new Grid { ColumnDefinitions = new("*,5,*") };
+        Place(reading, Section("試験手順（原文）", _procedure), 0);
+        Place(reading, Split(false), 1);
+        Place(reading, Section("試験規格（原文）", _criteria), 2);
+        var center = new Grid { RowDefinitions = new("1.17*,5,1*") };
+        var evidenceSplitter = Split(true);
+        Place(center, reading, 0, 0); Place(center, evidenceSplitter, 0, 1);
+        Place(center, EvidencePanel(expanded =>
+        {
+            // 折りたたみ時には余った高さを原文に戻す。再展開時は直前の比率を復元する。
+            if (expanded) center.RowDefinitions[2].Height = _expandedEvidenceHeight;
+            else { _expandedEvidenceHeight = center.RowDefinitions[2].Height; center.RowDefinitions[2].Height = GridLength.Auto; }
+            evidenceSplitter.IsVisible = expanded;
+            center.RowDefinitions[1].Height = new GridLength(expanded ? 5 : 0);
+        }), 0, 2);
+        Place(grid, center, 2);
+        Place(grid, Split(false), 3);
+        var right = new StackPanel { Spacing = 7, Children = {
+            Section(_resultTitle, new StackPanel { Spacing = 4, Children = { Bar(Label("判定"), _verdict, _saved), _result } }),
+            Section("今回の不具合", new StackPanel { Children = { Button("追加…", AddDefect), _defects } }),
+            Section("実施履歴", new StackPanel { Children = { _history, Button("選択した回のエビデンスを閲覧", ViewHistoricalEvidence) } }),
+            Section(_oldTitle, new StackPanel { Children = { _oldDefects, _oldDetails } }) } };
+        _defects.MaxHeight = _oldDefects.MaxHeight = 106; _history.MaxHeight = 120;
+        Place(grid, new ScrollViewer { Content = right, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }, 4);
+        _pauseButton = Button("中断して保存", Pause);
+        _primary = Button("試験開始", () => Active is null ? StartTrial() : Finish());
+        _primary.Classes.Add("accent");
+        _gitButton = Button("Git SHAを記録…", RecordSha);
+        var actions = new DockPanel { Children = { Right(Bar(_pauseButton, _primary)), _status } };
+        var whole = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), RowSpacing = 6, Margin = new Thickness(8) };
+        Place(whole, toolbar, 0, 0); Place(whole, Bar(_headline, _gitButton), 0, 1); Place(whole, grid, 0, 2); Place(whole, actions, 0, 3);
+        return whole;
+    }
+
+    private static GridSplitter Split(bool horizontal) => new() { ResizeDirection = horizontal ? GridResizeDirection.Rows : GridResizeDirection.Columns,
+        Background = new SolidColorBrush(Color.Parse("#454B55")), HorizontalAlignment = horizontal ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
+        VerticalAlignment = horizontal ? VerticalAlignment.Center : VerticalAlignment.Stretch, Width = horizontal ? double.NaN : 3, Height = horizontal ? 3 : double.NaN };
+    private static TextBox Document() => new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Label(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private static Button Button(string text, Func<Task> action)
+    {
+        var button = new Button { Content = text, Padding = new Thickness(8, 4), Margin = new Thickness(0, 0, 4, 0) };
+        button.Click += async (_, _) => await action();
+        return button;
+    }
+    private static Border Section(string text, Control body) => Section(Label(text), body);
+    private static Border Section(TextBlock title, Control body)
+    {
+        title.FontWeight = FontWeight.SemiBold;
+        title.Margin = new Thickness(5, 3);
+        var header = new Border { Background = HeaderBackground, Child = title };
+        return new Border { BorderBrush = PanelBorder, BorderThickness = new Thickness(1), Margin = new Thickness(2),
+            Child = new DockPanel { Children = { Top(header), body } } };
+    }
+    private static T Top<T>(T control) where T : Control { DockPanel.SetDock(control, Dock.Top); return control; }
+    private static T Right<T>(T control) where T : Control { DockPanel.SetDock(control, Dock.Right); return control; }
+    private static WrapPanel Bar(params Control[] controls) { var panel = new WrapPanel(); foreach (var c in controls) panel.Children.Add(c); return panel; }
+    private static void Place(Grid grid, Control control, int column, int row = 0)
+    {
+        Grid.SetColumn(control, column); Grid.SetRow(control, row); grid.Children.Add(control);
+    }
+
+    private void LoadLast()
+    {
+        try
+        {
+            _preferences = _store.Preferences();
+            _key = _preferences.LastProject;
+            if (_key.Length > 0) _project = _store.Load(_key);
+            BuildTree();
+            Refresh();
+        }
+        catch (Exception e) { _status.Text = e.Message; }
+    }
+
+    private async Task Import()
+    {
+        if (_busy || !Save()) return;
+        var files = await StorageProvider.OpenFilePickerAsync(new() { Title = "試験仕様CSVを開く", AllowMultiple = false,
+            FileTypeFilter = [new("CSV") { Patterns = ["*.csv"] }] });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+        await Work(async stop =>
+        {
+            var bytes = await TrialEvidence.ReadBounded(path, TrialEvidence.MaxTextBytes, stop);
+            var cases = await Task.Run(() => TrialCsv.Parse(bytes), stop);
+            string key = TestWorkspaceStore.ProjectKey(path, bytes);
+            var next = _store.Load(key) ?? new TrialProject { CsvPath = path, Cases = cases };
+            _store.Save(key, next);
+            _preferences.LastProject = key;
+            _store.Save(_preferences);
+            _key = key; _project = next; _case = null;
+            BuildTree(); Refresh();
+            _status.Text = $"{cases.Length} 件を読み込みました。";
+        });
+    }
+
+    private void BuildTree()
+    {
+        var before = _case;
+        _refreshing = true;
+        try
+        {
+            _cases.Items.Clear();
+            var term = _filter.Text?.Trim() ?? "";
+            var map = new Dictionary<string, TreeViewItem>();
+            TreeViewItem? selected = null;
+            int visible = 0;
+            foreach (var c in _project?.Cases ?? [])
+            {
+                var latest = _project!.Runs.GetValueOrDefault(c.Id)?.LastOrDefault();
+                var verdict = latest is null ? null : RunState(latest);
+                if (_unfinished.IsChecked == true && verdict is "合格" or "不合格") continue;
+                if (term.Length != 0 && !(c.Id + " " + c.Title + " " + c.Major + " " + c.Middle + " " + c.Minor).Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
+                var segments = c.Id.Split('-');
+                ItemsControl parent = _cases;
+                var groups = new[] { c.Major, c.Middle, c.Minor };
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    var prefix = string.Join("-", segments.Take(i + 1));
+                    if (!map.TryGetValue(prefix, out var group))
+                    {
+                        group = TreeRow($"{prefix} {groups[i]}"); group.IsExpanded = true;
+                        map.Add(prefix, group); parent.Items.Add(group);
+                    }
+                    parent = group;
+                }
+                var item = TreeRow(c.Id + "  " + c.Title);
+                item.Tag = c;
+                item.Background = new SolidColorBrush(Color.Parse(verdict switch { "合格" => "#20382B", "不合格" => "#44272C", "実施中" => "#253958", _ => "#252932" }));
+                Avalonia.Automation.AutomationProperties.SetHelpText(item, verdict ?? "未判定");
+                parent.Items.Add(item);
+                visible++;
+                if (before == c) selected = item;
+            }
+            _caseCount.Text = $"{visible} / {_project?.Cases.Length ?? 0}件";
+            if (selected is not null) { selected.IsSelected = true; _cases.SelectedItem = selected; }
+        }
+        finally { _refreshing = false; }
+    }
+
+    private static TreeViewItem TreeRow(string name)
+    {
+        var title = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var item = new TreeViewItem { Header = title, Padding = new Thickness(0, 2), MinHeight = 24 };
+        ToolTip.SetTip(item, name);
+        return item;
+    }
+
+    private void SelectCase()
+    {
+        if (_refreshing || _cases.SelectedItem is not TreeViewItem { Tag: TrialCase item } || item == _case) return;
+        if (_busy || !Save()) { BuildTree(); return; }
+        _case = item;
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        _refreshing = true;
+        try
+        {
+            var run = Current;
+            _procedure.Text = _case?.Procedure ?? ""; _criteria.Text = _case?.Criteria ?? "";
+            _headline.Text = _case is null ? "試験項目を選択してください。" : $"{_case.Id}  {_case.Title}" +
+                (run is null ? "  ｜ 未実施" : $"  ｜ 第{run.Number}回  {RunState(run)}  ｜ 実施 {run.Started.ToLocalTime():MM/dd HH:mm}  ｜ 完了 {(run.Completed is { } end ? end.ToLocalTime().ToString("MM/dd HH:mm") : "未記録")}  ｜ Git SHA {ShortSha(run.Sha)}");
+            ToolTip.SetTip(_headline, run is null ? null : $"{run.GitNote}\n{run.StopReason}".Trim());
+            _primary.IsEnabled = _case is not null;
+            _primary.Content = Active is not null ? "判定を記録" : run is null ? "試験開始" : "再試験を開始";
+            _pauseButton.IsVisible = Active is not null;
+            _gitButton.IsEnabled = Active is not null;
+            _resultTitle.Text = run is null ? "試験結果" : $"試験結果（第{run.Number}回）";
+            _result.IsReadOnly = Active is null; _result.Text = run?.Result ?? "";
+            _saved.Text = Active is null ? "" : "下書き保存済み";
+            _verdict.IsEnabled = Active is not null; _verdict.SelectedItem = run?.Verdict ?? "未確定";
+            _defects.ItemsSource = run?.Defects.Select((d, i) => $"{i + 1}. {d.Text}").ToArray() ?? [];
+            _history.ItemsSource = Runs.AsEnumerable().Reverse().Select(x => new ListBoxItem { Content = $"第{x.Number}回  {RunState(x)}  {x.Started.ToLocalTime():MM/dd HH:mm}  {ShortSha(x.Sha)}", Tag = x }).ToArray();
+            _history.SelectedIndex = Runs.Count > 1 ? 1 : -1;
+            RefreshHistoryDetails(); RefreshBaseline(); ShowCapture(run);
+        }
+        finally { _refreshing = false; }
+    }
+
+    private static string RunState(TrialRun run) => run.Completed is null ? "実施中" : run.StopReason.Length > 0 ? "中止" : run.Verdict;
+    private static string ShortSha(string sha) => sha.Length == 0 ? "未設定" : sha[..Math.Min(8, sha.Length)];
+    private TrialRun? Viewed => (_history.SelectedItem as ListBoxItem)?.Tag as TrialRun;
+
+    private void RefreshHistoryDetails()
+    {
+        _oldTitle.Text = Viewed is { } r ? $"第{r.Number}回の不具合（閲覧のみ）" : "選択した回の不具合（閲覧のみ）";
+        _oldDefects.ItemsSource = Viewed?.Defects.Select((d, i) => $"{i + 1}. {d.Text}").ToArray() ?? [];
+        _oldDefects.SelectedIndex = Viewed?.Defects.Count > 0 ? 0 : -1;
+        ShowOldDefect();
+    }
+
+    private void ShowOldDefect()
+    {
+        var i = _oldDefects.SelectedIndex;
+        _oldDetails.Text = Viewed is { } r && i >= 0 && i < r.Defects.Count
+            ? $"手順：{r.Defects[i].Procedure}\n規格：{r.Defects[i].Criteria}\n内容：{r.Defects[i].Text}\nエビデンス：{r.Defects[i].EvidencePath ?? "未指定"}" : "";
+    }
+
+    internal bool SaveBeforeApplicationExit() => Save();
+
+    private bool Save()
+    {
+        if (!_dirty || _project is null) return true;
+        try
+        {
+            _store.Save(_key, _project); _dirty = false; _saved.Text = "下書き保存済み"; return true;
+        }
+        catch (Exception e) { _saved.Text = "未保存"; _status.Text = $"保存できません：{e.Message}"; return false; }
+    }
+
+    private async Task Work(Func<CancellationToken, Task> task)
+    {
+        if (_busy) return;
+        _busy = true;
+        try { await task(_lifetime.Token); }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { if (!_lifetime.IsCancellationRequested) _status.Text = e.Message; }
+        finally { _busy = false; }
+    }
+}

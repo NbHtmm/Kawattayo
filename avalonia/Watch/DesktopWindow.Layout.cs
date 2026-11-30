@@ -25,7 +25,7 @@ internal sealed partial class DesktopWindow
     {
         __pin = Button("", TogglePinned);
         var commands = Bar(Button("↻ 更新", () => _ = __monitor.Scan()), __pin,
-            Button("履歴", ShowHistory), Button("設定…", () => ShowSettings()), BuildToolsMenu());
+            Button("履歴", ShowHistory), Button("設定…", () => ShowSettings()));
         commands.HorizontalAlignment = HorizontalAlignment.Right;
         __summary.VerticalAlignment = VerticalAlignment.Center;
         var header = new DockPanel { LastChildFill = true };
@@ -41,7 +41,7 @@ internal sealed partial class DesktopWindow
         __status.VerticalAlignment = VerticalAlignment.Center;
         __status.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(__status, "");
-        return DockPage(header, BuildInbox(), status);
+        return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", BuildToolsMenu());
     }
 
     private void TogglePinned()
@@ -155,19 +155,11 @@ internal sealed partial class DesktopWindow
         Hide();
     }
 
-    private Control BuildToolsMenu()
-    {
-        var item = new MenuItem { Header = "差分収集…" };
-        item.Click += (_, _) => ShowCollector();
-        var button = new Button { Content = "ツール ▾", ContextMenu = new ContextMenu { Items = { item } } };
-        button.Click += (_, _) => button.ContextMenu!.Open(button);
-        return button;
-    }
-
     private void CloseChildWindows()
     {
         __settingsWindow?.Close();
         __historyWindow?.Close();
+        trialWorkspace?.Close();
         collector?.Close();
     }
 

@@ -1,0 +1,30 @@
+using Xunit;
+
+namespace ShareFileWatch;
+
+public class TestWorkspaceDataTests
+{
+    [Fact]
+    public void Store_RoundTripsAttemptsAndKeepsRevisionsSeparate()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string spec = Path.Combine(directory, "test.csv");
+            var old = TestWorkspaceStore.ProjectKey(spec, [1]);
+            var current = TestWorkspaceStore.ProjectKey(spec, [2]);
+            var store = new TestWorkspaceStore(directory);
+            store.Save(old, new TrialProject { CsvPath = spec, Runs = { ["1-1-1-1"] = [new() { Number = 1, Result = "過去の結果" }, new() { Number = 2, Result = "現在の下書き" }] } });
+            Assert.Null(store.Load(current));
+            Assert.Equal("過去の結果", store.Load(old)!.Runs["1-1-1-1"][0].Result);
+            Assert.Equal("現在の下書き", store.Load(old)!.Runs["1-1-1-1"][1].Result);
+            Assert.Throws<IOException>(() => store.CapturePath("../outside"));
+        }
+        finally
+        {
+            File.Delete(Path.Combine(directory, "trial-workspace.sqlite3"));
+            Directory.Delete(directory);
+        }
+    }
+}

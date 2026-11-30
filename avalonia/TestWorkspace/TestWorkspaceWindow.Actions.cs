@@ -1,0 +1,232 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
+
+namespace ShareFileWatch;
+
+internal sealed partial class TestWorkspaceWindow
+{
+    private async Task StartTrial()
+    {
+        if (_busy || RestoreBusy?.Invoke() == true || _case is not { } item || _project is not { } project ||
+            Active is not null || !Save()) return;
+        await Work(async stop =>
+        {
+            if (!project.Runs.TryGetValue(item.Id, out var runs)) project.Runs[item.Id] = runs = [];
+            var run = new TrialRun { Number = runs.Count + 1, Started = DateTimeOffset.UtcNow };
+            if (_baseline.SelectedItem is ListBoxItem { Tag: CheckpointInfo existing })
+                run.Baselines = [existing.Id];
+            else if (_preferences.EvidenceRoots.Length > 0)
+            {
+                _status.Text = "収集基準を作成中…";
+                run.Baselines = await Task.Run(() => _preferences.EvidenceRoots.Select(root =>
+                    _checkpoints.Create($"試験 {item.Id} / {run.Number} / {Path.GetFileName(root)}", root,
+                        _preferences.EvidenceRecursive, _preferences.EvidenceExclusions, stop).Id).ToArray(), stop);
+            }
+            if (_preferences.GitDirectory.Length > 0)
+            {
+                try
+                {
+                    var git = _preferences.GitDirectory;
+                    var head = (await ReadGit(git, ["rev-parse", "--verify", "HEAD"])).Trim();
+                    if (!ValidSha(head)) throw new IOException("不正なコミットSHAです。");
+                    run.Sha = head;
+                    if ((await ReadGit(git, ["--no-optional-locks", "status", "--porcelain"])).Length > 0)
+                        run.GitNote = "開始時に未コミットの変更があります。";
+                }
+                catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                { run.GitNote = $"Git取得失敗：{e.Message}"; }
+            }
+            stop.ThrowIfCancellationRequested();
+            run.Started = DateTimeOffset.UtcNow;
+            runs.Add(run); _dirty = true;
+            if (!Save()) { runs.Remove(run); return; }
+            _selectedBaseline = null;
+            BuildTree(); Refresh();
+            _status.Text = run.Baselines.Length > 0
+                ? $"試験開始。収集基準 {run.Baselines.Length} 件。{run.GitNote}"
+                : $"試験開始（収集元未設定。この試行は自動差分収集なし）。{run.GitNote}";
+        });
+    }
+
+    private async Task ConfigureTrialSources()
+    {
+        if (_busy) return;
+        var roots = new TextBox { Text = string.Join(Environment.NewLine, _preferences.EvidenceRoots), AcceptsReturn = true, MinHeight = 120 };
+        var exclusions = new TextBox { Text = _preferences.EvidenceExclusions, AcceptsReturn = true, MinHeight = 55 };
+        var git = new TextBox { Text = _preferences.GitDirectory };
+        var recursive = new CheckBox { Content = "サブフォルダを含める", IsChecked = _preferences.EvidenceRecursive };
+        var hint = Label("変更は次に開始する試行から適用します。収集元は1行に1フォルダです。");
+        var dialog = Dialog("試験の収集元とGit設定", 670, 530);
+        var pick = Button("収集元を追加…", async () =>
+        {
+            var selected = await dialog.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = true });
+            var paths = selected.Select(f => f.TryGetLocalPath()).OfType<string>();
+            roots.Text = string.Join(Environment.NewLine, Lines(roots.Text).Concat(paths).Distinct(StringComparer.OrdinalIgnoreCase));
+        });
+        var gitPick = Button("Gitリポジトリを選択…", async () =>
+        {
+            var selected = await dialog.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
+            if (selected.FirstOrDefault()?.TryGetLocalPath() is { } path) git.Text = path;
+        });
+        var save = Button("保存", () =>
+        {
+            try
+            {
+                if (Lines(roots.Text).Any(x => !Path.IsPathFullyQualified(x)) ||
+                    !string.IsNullOrWhiteSpace(git.Text) && !Path.IsPathFullyQualified(git.Text))
+                    throw new ArgumentException("フォルダは絶対パスで指定してください。");
+                _ = FileExclusions.Parse(exclusions.Text ?? "");
+                dialog.Close(true);
+            }
+            catch (ArgumentException e) { hint.Text = e.Message; }
+            return Task.CompletedTask;
+        });
+        dialog.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children =
+            { hint, Label("収集元"), roots, pick, recursive, Label("除外パターン"), exclusions, Label("Gitリポジトリ（任意）"), git, Bar(gitPick, save) } } };
+        if (!await dialog.ShowDialog<bool>(this)) return;
+        _preferences.EvidenceRoots = Lines(roots.Text).Select(x => Path.TrimEndingDirectorySeparator(Path.GetFullPath(x)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        _preferences.EvidenceExclusions = exclusions.Text ?? "";
+        _preferences.EvidenceRecursive = recursive.IsChecked == true;
+        _preferences.GitDirectory = git.Text?.Trim() ?? "";
+        try { _store.Save(_preferences); RefreshBaseline(); }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private static string[] Lines(string? text) =>
+        (text ?? "").Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    private async Task AbortTrial()
+    {
+        if (_busy || Active is not { } run) return;
+        var reason = new TextBox { AcceptsReturn = true, MinHeight = 60 };
+        var dialog = Dialog("試験を中止", 490, 235);
+        dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children =
+            { Label("記録と収集済みファイルは残します。中止理由を入力してください。"), reason,
+              Button("中止を確定", () => { if (!string.IsNullOrWhiteSpace(reason.Text)) dialog.Close(true); return Task.CompletedTask; }) } };
+        if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
+        run.StopReason = reason.Text!.Trim(); run.Completed = DateTimeOffset.UtcNow; _dirty = true;
+        if (!Save()) { run.StopReason = ""; run.Completed = null; return; }
+        BuildTree(); Refresh();
+    }
+
+    private async Task CopySha()
+    {
+        if (Current is { Sha.Length: > 0 } run && Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(run.Sha);
+    }
+
+    private Task Pause()
+    {
+        if (Active is null || _busy) return Task.CompletedTask;
+        if (Save()) _status.Text = "中断しました。同じ項目を開くと下書きから再開できます。";
+        return Task.CompletedTask;
+    }
+
+    private async Task Finish()
+    {
+        if (Active is not { } run || _busy) return;
+        if (_verdict.SelectedItem is not string verdict || verdict is not ("合格" or "不合格"))
+        {
+            _status.Text = "先に判定を選んでください。";
+            return;
+        }
+        if (run.Captures.LastOrDefault(x => x.Outcome != "手動添付") is { Outcome: "収集失敗" or "一部成功" or "中止" })
+        {
+            var dialog = Dialog("収集結果を確認", 500, 155);
+            dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =
+            { Label("最新の差分収集に失敗・中止が含まれます。判定を確定しますか？"),
+              Button("確認して確定", () => { dialog.Close(true); return Task.CompletedTask; }) } };
+            if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
+        }
+        string old = run.Verdict;
+        run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
+        if (!Save()) { run.Verdict = old; run.Completed = null; return; }
+        BuildTree(); Refresh();
+        _status.Text = $"第{run.Number}回の判定を記録しました。";
+        return;
+    }
+
+    private async Task AddDefect()
+    {
+        if (_busy || Active is not { } run) return;
+        var procedure = new TextBox { Text = _procedure.SelectedText, AcceptsReturn = true };
+        var criteria = new TextBox { Text = _criteria.SelectedText, AcceptsReturn = true };
+        var description = new TextBox { AcceptsReturn = true, MinHeight = 85 };
+        var selected = _evidenceRun == run && _capture is not null && (_files.SelectedItem as ListBoxItem)?.Tag is TrialArtifact { Status: "収集済み" } file
+            ? (Capture: _capture.Id, Path: file.Relative) : (Capture: (string?)null, Path: (string?)null);
+        var link = new CheckBox { Content = "選択したエビデンスを関連付ける", IsEnabled = selected.Capture is not null };
+        var dialog = Dialog("不具合を追加", 480, 460);
+        var add = Button("登録", () =>
+        {
+            if (!string.IsNullOrWhiteSpace(description.Text)) dialog.Close(true);
+            return Task.CompletedTask;
+        });
+        dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children =
+            { Label($"第{run.Number}回"), Label("手順の原文・抜粋"), procedure, Label("規格の原文・抜粋"), criteria, Label("観測した現象と実測値"), description, link, add } };
+        if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
+        run.Defects.Add(new(description.Text!.Trim(), procedure.Text ?? "", criteria.Text ?? "", link.IsChecked == true ? selected.Capture : null, link.IsChecked == true ? selected.Path : null));
+        _dirty = true; Save(); Refresh();
+    }
+
+    private async Task RecordSha()
+    {
+        if (_busy || Active is not { } run) return;
+        var value = new TextBox { Text = run.Sha, PlaceholderText = "試験したビルドのフルコミットSHA" };
+        var hint = Label("別のビルドを試験している場合は、そのビルド自身のSHAを入力してください。");
+        var dialog = Dialog("試験したGitコミット", 610, 250);
+        var choose = Button("ローカルリポジトリのHEADを読み込む…", async () =>
+        {
+            try
+            {
+                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new() { Title = "対象のGitリポジトリ", AllowMultiple = false });
+                if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+                string head = await ReadGit(path, ["rev-parse", "--verify", "HEAD"]);
+                string status = await ReadGit(path, ["--no-optional-locks", "status", "--porcelain"]);
+                value.Text = head.Trim();
+                hint.Text = status.Length == 0 ? "ローカルのHEADです。実際に試験したビルドと一致することを確認してください。"
+                    : "未コミットの変更があります。SHAだけでは試験した内容を特定できません。";
+            }
+            catch (Exception e) { hint.Text = $"取得できません：{e.Message}"; }
+        });
+        var save = Button("このSHAを記録", () =>
+        {
+            if (ValidSha(value.Text?.Trim() ?? "")) dialog.Close(true);
+            else hint.Text = "40桁または64桁の16進数のコミットSHAを入力してください。";
+            return Task.CompletedTask;
+        });
+        dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 7, Children = { hint, value, Bar(choose, save) } };
+        if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
+        run.Sha = value.Text!.Trim().ToLowerInvariant(); run.GitNote = hint.Text ?? ""; _dirty = true; Save(); Refresh();
+    }
+
+    internal static bool ValidSha(string text) => text.Length is 40 or 64 && text.All(Uri.IsHexDigit);
+
+    private static async Task<string> ReadGit(string directory, string[] args)
+    {
+        var start = new ProcessStartInfo("git") { CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = directory };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new IOException("Gitを起動できません。");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var error = process.StandardError.ReadToEndAsync(timeout.Token);
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill();
+            throw new IOException("Gitの応答がタイムアウトしました。");
+        }
+        if (process.ExitCode != 0) throw new IOException((await error).Trim());
+        return await output;
+    }
+
+    private Window Dialog(string title, int width, int height) => new()
+    {
+        Title = title, Width = width, Height = height, MinWidth = 360, FontSize = FontSize,
+        RequestedThemeVariant = RequestedThemeVariant, WindowStartupLocation = WindowStartupLocation.CenterOwner
+    };
+}

@@ -142,8 +142,15 @@ function Wait-SctCollector($Process,[int]$Count) {
     }
 }
 
+function Get-SctCollectorEdit($View,[string]$Label) {
+    $element = [Windows.Automation.AutomationElement]
+    $byName = [Windows.Automation.PropertyCondition]::new($element::NameProperty, $Label)
+    $byType = [Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+    return $View.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.AndCondition]::new($byName,$byType))
+}
+
 function Set-SctCollectorText($View,[string]$Label,[string]$Text) {
-    $field = Wait-SctUi "collector edit $Label" { Get-SctUiLabel $View $Label }
+    $field = Wait-SctUi "collector edit $Label" { Get-SctCollectorEdit $View $Label }
     $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue($Text)
     if ($value.Current.Value -cne $Text) { throw "Unexpected value in $Label." }

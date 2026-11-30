@@ -23,6 +23,7 @@
     <ProjectReference Include="../src/Windows/Kawattayo.Windows.csproj" />
     <InternalsVisibleTo Include="Kawattayo.Core.Tests" />
     <EmbeddedResource Include="../src/Assets/collector.ico" LogicalName="collector.ico" />
+    <EmbeddedResource Include="../src/Assets/*-caption.png" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="../src/Assets/folder-bell.ico" LogicalName="folder-bell.ico" />
   </ItemGroup>
   <!-- Copy only runtime files; keep existing settings and SQLite data in bin. -->

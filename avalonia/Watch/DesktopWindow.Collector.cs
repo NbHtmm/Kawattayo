@@ -1,8 +1,11 @@
+using Avalonia.Controls;
 namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
     private CollectorWindow? collector;
+    private TestWorkspaceWindow? trialWorkspace;
+    private RestoreCheckpointWindow? restoreWindow;
 
     internal void ActivateWindow(WindowRequest request)
     {
@@ -16,17 +19,59 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (collector is null)
         {
-            collector = new(checkpoints, ShowFromTray);
+            collector = new(checkpoints, ShowFromTray, BuildToolsMenu);
+            collector.RestoreBusy = () => restoreWindow?.IsMutating == true;
+            collector.OpenRestore = ShowRestoreManager;
             collector.Closed += (_, _) =>
             {
                 collector = null;
-                if (!__closing && !IsVisible && !__native.IsVisible) ShowFromTray();
+                RestoreMonitorIfOnlyWindow();
             };
             // 所有ウィンドウにしない。監視画面をトレイへ隠してもこちらは残す。
             collector.Show();
         }
-        if (collector.WindowState == Avalonia.Controls.WindowState.Minimized)
-            collector.WindowState = Avalonia.Controls.WindowState.Normal;
-        collector.Activate();
+        FocusTool(collector);
+    }
+
+    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace);
+
+    private void ShowTestWorkspace()
+    {
+        if (__closing) return;
+        if (trialWorkspace is null)
+        {
+            trialWorkspace = new(checkpoints, AppContext.BaseDirectory, ShowCollector, BuildToolsMenu)
+            {
+                RestoreBusy = () => restoreWindow?.IsMutating == true
+            };
+            trialWorkspace.Closed += (_, _) => { trialWorkspace = null; RestoreMonitorIfOnlyWindow(); };
+            trialWorkspace.Show();
+        }
+        FocusTool(trialWorkspace);
+    }
+
+    private void ShowRestoreManager()
+    {
+        if (collector is not { } window || __closing) return;
+        if (restoreWindow is null)
+        {
+            restoreWindow = new(new RestoreCheckpoint(AppContext.BaseDirectory),
+                () => collector?.CollectionBusy == true || trialWorkspace?.HasOpenTrial == true, false);
+            restoreWindow.Closed += (_, _) => restoreWindow = null;
+            restoreWindow.Show(window);
+        }
+        FocusTool(restoreWindow);
+    }
+
+    private void RestoreMonitorIfOnlyWindow()
+    {
+        if (!__closing && !IsVisible && !__native.IsVisible && collector?.IsVisible != true && trialWorkspace?.IsVisible != true)
+            ShowFromTray();
+    }
+
+    private static void FocusTool(Window window)
+    {
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Activate();
     }
 }

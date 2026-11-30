@@ -94,7 +94,7 @@ internal sealed partial class DesktopWindow : Window
             if (__closed) return;
             e.Cancel = true;
             if (__closing) return;
-            if (__native.IsVisible || collector?.IsVisible == true) { HideToTray(); return; }
+            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true) { HideToTray(); return; }
             Dispatcher.UIThread.Post(async () => await CloseFully());
         };
         Closed += (_, _) => { __downloadStop?.Cancel(); __native.Dispose(); };
@@ -221,6 +221,8 @@ internal sealed partial class DesktopWindow : Window
     private async Task CloseFully()
     {
         if (__closing) return;
+        if (restoreWindow is { IsMutating: true } restore) { FocusTool(restore); return; }
+        if (trialWorkspace?.SaveBeforeApplicationExit() == false) { ShowTestWorkspace(); return; }
         __closing = true;
         try { await __monitor.Close(); }
         catch (IOException error)
