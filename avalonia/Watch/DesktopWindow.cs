@@ -119,7 +119,7 @@ internal sealed partial class DesktopWindow : Window
                 return;
             }
 
-            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true) { HideToTray(); return; }
+            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true || _communicationMap?.IsVisible == true) { HideToTray(); return; }
             Dispatcher.UIThread.Post(async () => await CloseFully());
         };
         Closed += (_, _) => { __downloadStop?.Cancel(); __native.Dispose(); };

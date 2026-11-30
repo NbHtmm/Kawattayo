@@ -5,6 +5,7 @@ internal sealed partial class DesktopWindow
 {
     private CollectorWindow? collector;
     private TestWorkspaceWindow? trialWorkspace;
+    private CommunicationMapWindow? _communicationMap;
     private RestoreCheckpointWindow? restoreWindow;
     private CheckpointCreateWindow? _checkpointCreator;
 
@@ -34,7 +35,27 @@ internal sealed partial class DesktopWindow
         FocusTool(collector);
     }
 
-    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace);
+    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace, ShowCommunicationMap);
+
+    /// @brief 通信マップは独立ウィンドウとし、更新監視を閉じない。
+    private void ShowCommunicationMap()
+    {
+        if (__closing)
+        {
+            return;
+        }
+        if (_communicationMap is null)
+        {
+            _communicationMap = new(BuildToolsMenu, CommonSettingsButton);
+            _communicationMap.Closed += (_, _) =>
+            {
+                _communicationMap = null;
+                RestoreMonitorIfOnlyWindow();
+            };
+            _communicationMap.Show();
+        }
+        FocusTool(_communicationMap);
+    }
 
     private void ShowTestWorkspace()
     {
@@ -99,7 +120,7 @@ internal sealed partial class DesktopWindow
 
     private void RestoreMonitorIfOnlyWindow()
     {
-        if (!__closing && !IsVisible && !__native.IsVisible && collector?.IsVisible != true && trialWorkspace?.IsVisible != true)
+        if (!__closing && !IsVisible && !__native.IsVisible && collector?.IsVisible != true && trialWorkspace?.IsVisible != true && _communicationMap?.IsVisible != true)
             ShowFromTray();
     }
 

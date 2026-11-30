@@ -16,6 +16,7 @@ internal sealed partial class DesktopWindow
             try
             {
                 await VerifySaveRetry();
+                await VerifyCommunicationMap();
                 var inventoryFixture = Directory.CreateDirectory(Path.Combine(fixture, "inventory")).FullName;
                 InventoryTests.TestSplit(inventoryFixture);
                 InventoryTests.VerifyBulkFileRemoval(inventoryFixture);
@@ -121,6 +122,23 @@ internal sealed partial class DesktopWindow
             catch (Exception error) { File.WriteAllText(report, error.ToString()); }
             finally { __closed = true; CloseChildWindows(); Close(); }
         };
+    }
+
+    /// @brief この試験プロセス内のループバックのみを開き、新規画面の実データ描画を確認する。
+    private async Task VerifyCommunicationMap()
+    {
+        using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        using var client = new System.Net.Sockets.TcpClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await client.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)server.LocalEndpoint).Port, timeout.Token);
+        using var peer = await server.AcceptTcpClientAsync(timeout.Token);
+        var tool = BuildToolsMenu();
+        var command = tool.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "通信マップ"));
+        command.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(_communicationMap is { IsVisible: true } && IsVisible, "通信マップを独立画面で開く");
+        Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際のTCP接続をピンに配線");
+        _communicationMap.Close();
     }
 
     // 実データに触れず、運用中に近い複数行と階層を全画面で撮影する。
