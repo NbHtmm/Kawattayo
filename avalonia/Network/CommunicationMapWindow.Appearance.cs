@@ -21,6 +21,10 @@ internal sealed partial class CommunicationMapWindow
     private const string UdpColor = "Map.Udp";
     private const string SelectionColor = "Map.Selection";
     private const string SelectedSurface = "Map.SelectedSurface";
+    private const string LocalScopeColor = "Map.LocalScope";
+    private const string RemoteScopeColor = "Map.RemoteScope";
+    private const string ObserveActiveColor = "Map.ObserveActive";
+    private const string ObserveWarningColor = "Map.ObserveWarning";
     private const string RemoteZone = "Map.RemoteZone";
     private const string RemoteSurface = "Map.RemoteSurface";
     private readonly TextBlock _mapCount = Label("プロセス未選択"); //!< 現在の図に表示している件数
@@ -44,7 +48,15 @@ internal sealed partial class CommunicationMapWindow
             Setters = { new Setter(Button.BackgroundProperty, DesktopAppearance.Resource(AccentSurface)),
                 new Setter(Button.ForegroundProperty, DesktopAppearance.Resource(AccentText)) }
         });
-        ActualThemeVariantChanged += (_, _) => Render(true);
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            // 共通設定でテーマが変わっても、観測状態そのものは変えない。
+            if (_observationButton is not null)
+            {
+                UpdateObservationStatus();
+            }
+            Render(true);
+        };
     }
 
     /// @brief 意味別に色を持たせ、選択色とTCP・UDPの識別を分ける。
@@ -57,12 +69,16 @@ internal sealed partial class CommunicationMapWindow
         [AccentSurface] = Brush.Parse(dark ? "#244361" : "#DCEEFF"),
         [AccentText] = Brush.Parse(dark ? "#D2EBFF" : "#164D7C"),
         [GridDot] = Brush.Parse(dark ? "#314055" : "#CFDCE9"),
-        [TcpColor] = Brush.Parse(dark ? "#65B9FB" : "#196DB6"),
-        [UdpColor] = Brush.Parse(dark ? "#F1B466" : "#A85E13"),
+        [TcpColor] = Brush.Parse(dark ? "#65C7FF" : "#135DAB"),
+        [UdpColor] = Brush.Parse(dark ? "#FFBC62" : "#9D420D"),
         [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
         [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
-        [RemoteZone] = Brush.Parse(dark ? "#242335" : "#F0EDF8"),
-        [RemoteSurface] = Brush.Parse(dark ? "#332E48" : "#EEE7FA")
+        [LocalScopeColor] = Brush.Parse(dark ? "#8BCBF9" : "#275B89"),
+        [RemoteScopeColor] = Brush.Parse(dark ? "#D3B8FF" : "#654389"),
+        [ObserveActiveColor] = Brush.Parse(dark ? "#70E0A4" : "#176A42"),
+        [ObserveWarningColor] = Brush.Parse(dark ? "#FFC978" : "#8C4409"),
+        [RemoteZone] = Brush.Parse(dark ? "#2F2441" : "#EDE2F8"),
+        [RemoteSurface] = Brush.Parse(dark ? "#403152" : "#F7F0FE")
     };
 
     /// @brief 描画準備と色見本で同じテーマのブラシを使う。

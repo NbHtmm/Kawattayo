@@ -38,12 +38,13 @@ internal sealed partial class CommunicationMapWindow
         var udp = new CheckBox { Content = "UDPポートと通信線を表示", IsChecked = display.ShowUdp };
         var history = new CheckBox { Content = "送受信イベント欄を表示", IsChecked = display.ShowTimeline };
         var role = new CheckBox { Content = "図に S / C（推定の役割）を表示", IsChecked = display.ShowRoles };
+        var auto = new CheckBox { Content = "通信マップを開いている間は常に観測", IsChecked = display.AlwaysObserve };
         var notice = Label(_preferencesBlocked ? "設定を読み込めなかったため、上書きはできません。" : "");
         notice.Foreground = Brushes.IndianRed;
         var save = ActionButton("保存", () =>
         {
             var next = new MapDisplayPreferences((int)(interval.Value ?? display.RefreshSeconds),
-                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true);
+                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true);
             // 保存できなければ設定画面を開いたままにし、再試行やキャンセルを可能にする。
             if (TrySaveDisplayPreferences(next))
             {
@@ -65,7 +66,8 @@ internal sealed partial class CommunicationMapWindow
             SectionTitle("表示と更新"), Label("更新周期（秒）"), interval,
             Label("Windowsの接続一覧を読む間隔です。相手に確認パケットは送信しません。"),
             new Separator(), external, udp, history, role,
-            new Separator(), Label("送受信の観測は、通信マップのボタンから手動で開始します。"),
+            new Separator(), SectionTitle("送受信の観測（ETW）"), auto,
+            Label("画面を閉じると停止します。本文は取得せず、自動でファイルに保存しません。"),
             notice, buttons } };
         dialog.Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
         return dialog;
@@ -87,6 +89,11 @@ internal sealed partial class CommunicationMapWindow
             return false;
         }
         ApplyDisplayPreferences();
+        // 観測方法が変わった場合のみ、現在のセッションを作り直す。
+        if (original.AlwaysObserve != _preferences.Display.AlwaysObserve)
+        {
+            ResetObservationMode();
+        }
         return true;
     }
 

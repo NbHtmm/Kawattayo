@@ -35,7 +35,7 @@ internal sealed partial class CommunicationMapWindow
     /// @brief PC外のレーンを薄い帯で区切る。ルーターや経路の存在は表さない。
     private void DrawScopeBands(MapGraph graph, MapDrawing drawing)
     {
-        AddAt(new Point(26, 2), SectionTitle("この PC"));
+        AddAt(new Point(26, 2), ScopeLabel("この PC", external: false));
         // 外部ノードが表示中のときだけ、帯と見出しを敷く。
         if (!graph.Nodes.Any(IsExternal))
         {
@@ -43,10 +43,17 @@ internal sealed partial class CommunicationMapWindow
         }
         int boundary = CommunicationRoutes.ExternalZoneStart;
         var zone = new Border { Width = drawing.Width - boundary, Height = drawing.Height,
-            Background = MapBrush(RemoteZone), BorderBrush = MapBrush(Divider),
+            Background = MapBrush(RemoteZone), BorderBrush = MapBrush(RemoteScopeColor),
             BorderThickness = new Thickness(1, 0, 0, 0), IsHitTestVisible = false };
         AddAt(new Point(boundary, 0), zone);
-        AddAt(new Point(boundary + 14, 2), SectionTitle("別ホスト（LAN・インターネット）"));
+        AddAt(new Point(boundary + 14, 2), ScopeLabel("別ホスト（LAN・インターネット）", external: true));
+    }
+
+    private TextBlock ScopeLabel(string text, bool external)
+    {
+        var caption = SectionTitle(text);
+        caption.Foreground = MapBrush(external ? RemoteScopeColor : LocalScopeColor);
+        return caption;
     }
 
     private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
@@ -133,7 +140,7 @@ internal sealed partial class CommunicationMapWindow
             Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
             BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : Divider), BorderThickness = new Thickness(1.5),
             Content = new StackPanel { Spacing = 5,
-                Children = { Hint(NodeScope(node)), name, NodePortSummary(node) } }
+                Children = { ScopeLabel(NodeScope(node), IsExternal(node)), name, NodePortSummary(node) } }
         };
         AutomationProperties.SetName(button, node.Name);
         ToolTip.SetTip(button, node.Process?.Path ?? node.Name);
@@ -294,6 +301,6 @@ internal sealed partial class CommunicationMapWindow
         }
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
             "矢印は直近の観測窓でデータが確認できた向きです。"));
-        AddRecordingControls(left, right, edge);
+        _details.Children.Add(Hint("通信マップは経路の確認用です。パケットの詳細は試験ワークスペースで確認してください。"));
     }
 }

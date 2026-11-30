@@ -5,13 +5,13 @@ using System.Runtime.InteropServices;
 
 namespace ShareFileWatch;
 
-/// @brief 明示操作で専用ETWセッションを起動し、登録PIDの送受信メタデータだけをメモリに保持する。
+/// @brief 手動操作または利用者が保存した設定に従い専用ETWセッションを起動し、登録PIDの送受信メタデータだけをメモリに保持する。
 internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
 {
     private static readonly Guid Tcp = new("9a280ac0-c8e0-11d1-84e2-00c04fb998a2");
     private static readonly Guid Udp = new("bf3a50c5-a9c9-4988-a005-2df0b7c80f80");
     private readonly string _name = "KawattayoMap-" + Guid.NewGuid().ToString("N");
-    private readonly HashSet<int> _scope;
+    private HashSet<int> _scope;
     private readonly Queue<MapTraffic> _events = new();
     private ulong _session;
     private ulong _consumer = ulong.MaxValue;
@@ -22,10 +22,10 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
     internal long Dropped => Interlocked.Read(ref _dropped);
     internal Task Completion => _worker;
 
-    internal WindowsTrafficEvents(IEnumerable<int> pids)
+    internal WindowsTrafficEvents(IEnumerable<int> pids, bool allowEmptyScope = false)
     {
         _scope = pids.Where(p => p > 0).ToHashSet();
-        if (_scope.Count == 0)
+        if (_scope.Count == 0 && !allowEmptyScope)
         {
             throw new ArgumentException("観測するプロセスを選択してください。");
         }
@@ -59,6 +59,10 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
             throw;
         }
     }
+
+    /// @brief コールバックが参照する集合を変更せず、対象の一覧を一括で差し替える。
+    internal void UpdateScope(IEnumerable<int> pids) =>
+        Volatile.Write(ref _scope, pids.Where(p => p > 0).ToHashSet());
 
     internal MapTraffic[] Drain()
     {
@@ -150,7 +154,7 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
         {
             var owner = (WindowsTrafficEvents)GCHandle.FromIntPtr(record->Context).Target!;
             var payload = new ReadOnlySpan<byte>((void*)record->Data, record->Length);
-            if (!owner._scope.Contains(BinaryPrimitives.ReadInt32LittleEndian(payload)))
+            if (!Volatile.Read(ref owner._scope).Contains(BinaryPrimitives.ReadInt32LittleEndian(payload)))
             {
                 return;
             }

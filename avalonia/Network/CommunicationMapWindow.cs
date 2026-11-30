@@ -42,6 +42,7 @@ internal sealed partial class CommunicationMapWindow : Window
         LoadOrganization();
         Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", MapSettingsButton(), commonSettings(this), tools());
         ApplyDisplayPreferences();
+        UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); };
@@ -69,7 +70,7 @@ internal sealed partial class CommunicationMapWindow : Window
         var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 4, 3) };
         var observe = ObservationButton();
         observe.Classes.Add("map-accent");
-        foreach (var control in new Control[] { observe, SaveRecordingButton(), pause,
+        foreach (var control in new Control[] { _observationBadge, observe, pause,
                      ActionButton("再整列", () => Render(true, reset: true)), _externalToggle, _udpToggle,
                      _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
         {
@@ -119,7 +120,7 @@ internal sealed partial class CommunicationMapWindow : Window
 
     private async Task Refresh()
     {
-        if (_loading || (_paused && _observer is null) || _closed)
+        if (_loading || (_paused && _observer is null && !_preferences.Display.AlwaysObserve) || _closed)
         {
             return;
         }
@@ -132,6 +133,12 @@ internal sealed partial class CommunicationMapWindow : Window
                 return;
             }
             CollectTraffic(data);
+            await EnsureAutomaticObservation(data);
+            // 非同期の開始処理中に閉じられた場合はGUIを更新しない。
+            if (_closed)
+            {
+                return;
+            }
             if (_paused)
             {
                 return;
@@ -202,7 +209,7 @@ internal sealed partial class CommunicationMapWindow : Window
                 Edges = graph.Edges.Where(e => e.Protocol != "UDP").ToArray() };
         }
         _status.Text = (data.Incomplete ? "一部取得不可" : $"更新 {data.Observed:HH:mm:ss}") +
-            (graph.Omitted == 0 ? "" : $" · 省略 {graph.Omitted} 件") + _observationNotice + _preferencesNotice;
+            (graph.Omitted == 0 ? "" : $" · 省略 {graph.Omitted} 件") + _preferencesNotice;
         _gateways.Text = data.Gateways.Length == 0 ? "OSのゲートウェイ：未取得" : "OSのゲートウェイ（経路の参考）: " + string.Join("  /  ", data.Gateways);
         string signature = string.Join("|", graph.Nodes.Select(n => n.Key + ":" + string.Join(',', n.Pins.Select(p => p.Key + p.Status)))) +
             ";" + string.Join("|", graph.Edges.Select(e => e.Key + ":" + e.Server + ":" + e.Data));
