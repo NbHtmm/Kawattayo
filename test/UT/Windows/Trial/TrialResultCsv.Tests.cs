@@ -73,6 +73,28 @@ public class TrialResultCsvTests
     }
 
     [Fact]
+    public void Projection_UsesCurrentCompletedResultWithoutEmbeddingPreviousHistory()
+    {
+        var item = new TrialCase("1-2-3-4", "大", "中", "小", "項目", "手順", "規格");
+        var time = new DateTimeOffset(2026, 11, 30, 6, 0, 0, TimeSpan.Zero);
+        var earlier = new TrialRun { Number = 1, Started = time, Completed = time, Verdict = "不合格", Result = "old-only" };
+        var current = new TrialRun { Number = 2, Started = time.AddMinutes(1), Completed = time.AddMinutes(2),
+            Verdict = "合格", Result = "current", EvidenceFolder = "saved" };
+        var project = new TrialProject { ResultPath = "test_result.csv", Cases = [item],
+            Runs = { [item.Key] = [earlier, current] } };
+
+        byte[] bytes = TrialResultCsv.Projection(project);
+        var rows = TrialCsv.ReadRows(TrialCsv.Decode(bytes)).ToArray();
+
+        Assert.True(TrialResultCsv.IsProjection(bytes));
+        Assert.False(TrialResultCsv.IsResult(bytes));
+        Assert.Equal(new[] { "合格", "current" }, rows[1][7..9]);
+        Assert.Equal(current.Id, rows[1][Array.IndexOf(rows[0], "実施UUID")]);
+        Assert.EndsWith("saved", rows[1][Array.IndexOf(rows[0], "エビデンス")]);
+        Assert.DoesNotContain("old-only", TrialCsv.Decode(bytes));
+    }
+
+    [Fact]
     public void EmptyResult_RoundTripsAfterLastItemIsDeleted()
     {
         var bytes = TrialLegacyFixture.Serialize(new());
