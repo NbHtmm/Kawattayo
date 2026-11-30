@@ -209,32 +209,127 @@ internal sealed class CommunicationMapLayout
         {
             _placed.Remove(stale);
         }
+        bool freshLayout = _placed.Count == 0;
         var occupied = _placed.Values.ToHashSet();
-        var degree = graph.Edges.SelectMany(e => new[] { e.LeftNode, e.RightNode }).ToLookup(k => k);
-        foreach (var node in graph.Nodes.OrderByDescending(n => degree[n.Key].Count()).ThenBy(n => n.Key, StringComparer.Ordinal))
+        var neighbors = graph.Edges.Where(e => e.LeftNode != e.RightNode)
+            .SelectMany(e => new[] { (Node: e.LeftNode, Peer: e.RightNode), (Node: e.RightNode, Peer: e.LeftNode) })
+            .ToLookup(e => e.Node, e => e.Peer, StringComparer.Ordinal);
+        int localCount = graph.Nodes.Count(n => !IsRemote(n));
+        int localRows = Math.Max(1, (localCount + 1) / 2);
+        var ordered = graph.Nodes.Select(n => (Node: n, Remote: IsRemote(n),
+                Peers: neighbors[n.Key].Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()))
+            .OrderBy(n => n.Remote)
+            .ThenByDescending(n => n.Peers.Length)
+            .ThenByDescending(n => neighbors[n.Node.Key].Count())
+            .ThenBy(n => n.Node.Key, StringComparer.Ordinal).ToArray();
+        // つながる相手の多い箱から置く。外部の列は固定し、既存の箱は自動更新では動かさない。
+        foreach (var (node, remote, peers) in ordered)
         {
             if (_placed.ContainsKey(node.Key))
             {
                 continue;
             }
-            bool remote = node.Key.StartsWith("remote:", StringComparison.Ordinal);
-            bool listener = graph.Edges.Any(e => (e.RightNode == node.Key && e.Server == MapServer.Right) ||
-                (e.LeftNode == node.Key && e.Server == MapServer.Left));
-            int preferred = remote ? 2 : listener ? 1 : 0;
-            var nearby = graph.Edges.Where(e => e.LeftNode == node.Key || e.RightNode == node.Key)
-                .Select(e => e.LeftNode == node.Key ? e.RightNode : e.LeftNode)
-                .Where(_placed.ContainsKey).Select(k => _placed[k].Slot).Order().ToArray();
-            int row = nearby.Length == 0 ? 0 : nearby[nearby.Length / 2];
+
+            var nearby = peers.Where(_placed.ContainsKey).Select(k => _placed[k]).ToArray();
+            int centerRow = (localRows - 1) / 2;
+            int preferredLane = remote ? 2 : peers.Length > 1 ? 1 : 0;
             var position = Enumerable.Range(0, graph.Nodes.Length + 1)
-                .SelectMany(i => remote ? new[] { (Lane: 2, Slot: i) } :
-                    new[] { (Lane: preferred, Slot: i), (Lane: 1 - preferred, Slot: i) })
+                .SelectMany(i => remote ? new[] { (Lane: 2, Slot: i) } : new[] { (Lane: 0, Slot: i), (Lane: 1, Slot: i) })
                 .Where(p => !occupied.Contains(p))
-                .OrderBy(p => Math.Abs(p.Slot - row) * 3 + (p.Lane == preferred ? 0 : 2))
+                // 行数を抑えた候補の中で、接続先までの横・縦の距離を短くする。
+                // 同じ相手への複数ポートはまとめて扱い、特定の相手だけに引っ張られないようにする。
+                .OrderBy(p => remote ? 0 : Math.Max(0, p.Slot - localRows + 1))
+                .ThenBy(p => nearby.Length > 0
+                    ? nearby.Sum(peer => Math.Abs(p.Lane - peer.Lane) * 2 + Math.Abs(p.Slot - peer.Slot))
+                    : Math.Abs(p.Slot - (peers.Length > 0 && !remote ? centerRow : 0)))
+                .ThenBy(p => p.Lane != preferredLane)
                 .ThenBy(p => p.Slot).First();
-            var (lane, slot) = position;
             occupied.Add(position);
-            _placed.Add(node.Key, (lane, slot));
+            _placed.Add(node.Key, position);
+        }
+        if (freshLayout)
+        {
+            var hub = ordered.FirstOrDefault(n => !n.Remote && n.Peers.Length > 1).Node?.Key;
+            ReduceCrossings(graph, ordered.Select(n => n.Node.Key).Where(k => k != hub).ToArray());
         }
         return _placed;
     }
+
+    /// @brief 枠間を結ぶ線で候補を評価する。実際の配線は配置確定後にピンと障害物を考慮して描く。
+    private void ReduceCrossings(MapGraph graph, string[] movable)
+    {
+        var pairs = graph.Edges.Where(e => e.LeftNode != e.RightNode)
+            .Select(e => string.CompareOrdinal(e.LeftNode, e.RightNode) < 0
+                ? (A: e.LeftNode, B: e.RightNode) : (A: e.RightNode, B: e.LeftNode))
+            .Distinct().ToArray();
+        if (pairs.Length < 2)
+        {
+            return;
+        }
+
+        var segments = new ((int Lane, int Slot) A, (int Lane, int Slot) B)[pairs.Length];
+        var best = Measure();
+        // 全組合せの探索はしない。上限内で配置を入れ替え、交差数→距離の順で改善した結果だけ採用する。
+        int remaining = 400;
+        for (int sweep = 0; sweep < 3 && remaining > 0; sweep++)
+        {
+            bool improved = false;
+            for (int i = 0; i < movable.Length && remaining > 0; i++)
+            {
+                for (int j = i + 1; j < movable.Length && remaining > 0; j++)
+                {
+                    string a = movable[i], b = movable[j];
+                    var p = _placed[a];
+                    var q = _placed[b];
+                    if ((p.Lane == 2) != (q.Lane == 2))
+                    {
+                        continue;
+                    }
+                    remaining--;
+                    (_placed[a], _placed[b]) = (q, p);
+                    var candidate = Measure();
+                    if (candidate.CompareTo(best) < 0)
+                    {
+                        best = candidate;
+                        improved = true;
+                    }
+                    else
+                    {
+                        (_placed[a], _placed[b]) = (p, q);
+                    }
+                }
+            }
+            if (!improved)
+            {
+                break;
+            }
+        }
+
+        (int Crossings, int Length) Measure()
+        {
+            int length = 0, crossings = 0;
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                var a = _placed[pairs[i].A];
+                var b = _placed[pairs[i].B];
+                segments[i] = (a, b);
+                length += Math.Abs(a.Lane - b.Lane) * 2 + Math.Abs(a.Slot - b.Slot);
+                for (int j = 0; j < i; j++)
+                {
+                    var (c, d) = segments[j];
+                    // 同じ箱での合流は交差に数えない。枝の重なりは後段の配線で扱う。
+                    if (Side(a, b, c) * Side(a, b, d) < 0 && Side(c, d, a) * Side(c, d, b) < 0)
+                    {
+                        crossings++;
+                    }
+                }
+            }
+            return (crossings, length);
+        }
+    }
+
+    private static int Side((int Lane, int Slot) a, (int Lane, int Slot) b, (int Lane, int Slot) p) =>
+        Math.Sign((b.Lane - a.Lane) * (p.Slot - a.Slot) - (b.Slot - a.Slot) * (p.Lane - a.Lane));
+
+    private static bool IsRemote(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
 }

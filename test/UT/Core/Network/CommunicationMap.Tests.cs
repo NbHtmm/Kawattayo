@@ -74,6 +74,46 @@ public sealed class CommunicationMapTests
     }
 
     [Fact]
+    public void Layout_PutsHubNearCenterAndKeepsExternalHostsSeparate()
+    {
+        MapNode[] nodes = new[] { "another", "client-a", "client-b", "hub", "logger", "remote:192.0.2.5" }
+            .Select(key => new MapNode(key, key, null, [])).ToArray();
+        var graph = new MapGraph(nodes, [
+            Edge("1", "hub", "client-a"), Edge("2", "hub", "client-b"),
+            Edge("3", "hub", "logger"), Edge("4", "hub", "remote:192.0.2.5"),
+            Edge("5", "another", "client-a"), Edge("6", "another", "client-a"),
+            Edge("7", "another", "client-a"), Edge("8", "another", "client-a")], 0);
+        var layout = new CommunicationMapLayout();
+
+        var placed = layout.Place(graph).ToDictionary();
+        Assert.Equal((1, 1), placed["hub"]);
+        Assert.Equal((2, 1), placed["remote:192.0.2.5"]);
+        Assert.InRange(Math.Abs(placed["client-a"].Slot - placed["hub"].Slot), 0, 1);
+        Assert.Equal(nodes.Length, placed.Values.Distinct().Count());
+        Assert.Equal(placed.OrderBy(p => p.Key), layout.Place(graph with { Nodes = nodes.Reverse().ToArray(),
+            Edges = graph.Edges.Reverse().ToArray() }, reset: true).OrderBy(p => p.Key));
+
+        static MapEdge Edge(string key, string left, string right) => new(key, left, "a", right, "b", MapServer.Unknown);
+    }
+
+    [Fact]
+    public void Layout_SwapsBoxesToEliminateCrossingsInSmallGraph()
+    {
+        var nodes = new[] { "a", "b", "c", "d", "e", "f" }.Select(key => new MapNode(key, key, null, [])).ToArray();
+        (string From, string To)[] endpoints = [("a", "c"), ("a", "d"), ("a", "e"), ("a", "f"), ("b", "c"), ("b", "d")];
+        var edges = endpoints.Select(p => new MapEdge(p.From + p.To, p.From, "out", p.To, "in", MapServer.Unknown)).ToArray();
+        var placed = new CommunicationMapLayout().Place(new MapGraph(nodes, edges, 0));
+        var segments = endpoints.Select(p => (A: placed[p.From], B: placed[p.To])).ToArray();
+
+        Assert.DoesNotContain(from first in segments from second in segments select (first, second), p =>
+            Side(p.first.A, p.first.B, p.second.A) * Side(p.first.A, p.first.B, p.second.B) < 0 &&
+            Side(p.second.A, p.second.B, p.first.A) * Side(p.second.A, p.second.B, p.first.B) < 0);
+
+        static int Side((int Lane, int Slot) a, (int Lane, int Slot) b, (int Lane, int Slot) p) =>
+            (b.Lane - a.Lane) * (p.Slot - a.Slot) - (b.Slot - a.Slot) * (p.Lane - a.Lane);
+    }
+
+    [Fact]
     public void Build_UdpToOwnAdapterIsLocalButOtherLanIpIsExternal()
     {
         var now = DateTimeOffset.UtcNow;
