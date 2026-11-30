@@ -1,7 +1,25 @@
 namespace ShareFileWatch;
 
 internal readonly record struct MapPoint(int X, int Y);
-internal readonly record struct MapPinPlacement(MapPoint Point, bool Right);
+internal enum MapPinSide { Left, Right, Top, Bottom }
+internal readonly record struct MapPinPlacement(MapPoint Point, MapPinSide Side)
+{
+    internal bool Horizontal => Side is MapPinSide.Left or MapPinSide.Right;
+    internal MapPoint Exit(int distance) => Side switch
+    {
+        MapPinSide.Left => Point with { X = Math.Max(4, Point.X - distance) },
+        MapPinSide.Right => Point with { X = Point.X + distance },
+        MapPinSide.Top => Point with { Y = Math.Max(4, Point.Y - distance) },
+        _ => Point with { Y = Point.Y + distance }
+    };
+    internal bool Faces(MapPoint toward) => Side switch
+    {
+        MapPinSide.Left => toward.X < Point.X,
+        MapPinSide.Right => toward.X > Point.X,
+        MapPinSide.Top => toward.Y < Point.Y,
+        _ => toward.Y > Point.Y
+    };
+}
 internal sealed record MapBox(int X, int Y, int Width, int Height, IReadOnlyDictionary<string, MapPinPlacement> Pins);
 internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
     IReadOnlyDictionary<string, MapPoint[]> Routes, int Width, int Height);
@@ -58,28 +76,57 @@ internal static class CommunicationRoutes
             {
                 var links = ends[(node.Key, pin.Key)].ToArray();
                 var peers = links.Select(e => places[e.Peer]).ToArray();
-                bool right = peers.Count(p => p.Lane >= lane) >= peers.Count(p => p.Lane < lane);
-                double rank = peers.Length == 0 ? slot + .75 :
+                var side = PinSideFor(peers, lane, slot);
+                bool vertical = side is MapPinSide.Top or MapPinSide.Bottom;
+                double rank = peers.Length == 0 ? slot + .75 : vertical ? peers.Average(p => p.Lane) :
                     peers.Average(p => p.Slot - (p.Slot == slot ? .2 * Math.Abs(p.Lane - lane) : 0));
+                int bias = peers.Length == 0 ? 0 : Math.Sign(rank - (vertical ? lane : slot));
                 // 並行線では両端が同じ順に並ぶよう、一方の箱のピンを共通の基準にする。
                 string order = links.Length == 1 && string.CompareOrdinal(node.Key, links[0].Peer) > 0
                     ? links[0].Peer + "/" + links[0].PeerPin : node.Key + "/" + pin.Key;
-                return (Pin: pin, Right: right, Rank: rank, Order: order);
+                return (Pin: pin, Side: side, Rank: rank, Order: order, Bias: bias);
             }).OrderBy(p => p.Rank).ThenBy(p => p.Order, StringComparer.Ordinal)
                 .ThenBy(p => p.Pin.Endpoint.Port).ThenBy(p => p.Pin.Key, StringComparer.Ordinal).ToArray();
             var pins = new Dictionary<string, MapPinPlacement>(StringComparer.Ordinal);
-            PlacePins(pins, ranked.Where(p => !p.Right).Select(p => p.Pin.Key).ToArray(), x, y, false);
-            PlacePins(pins, ranked.Where(p => p.Right).Select(p => p.Pin.Key).ToArray(), x + BoxWidth, y, true);
+            foreach (var side in Enum.GetValues<MapPinSide>())
+            {
+                PlacePins(pins, ranked.Where(p => p.Side == side).Select(p => (p.Pin.Key, p.Bias)).ToArray(), x, y, side);
+            }
             boxes.Add(node.Key, new(x, y, BoxWidth, BoxHeight, pins));
         }
         return boxes;
     }
 
-    private static void PlacePins(Dictionary<string, MapPinPlacement> pins, string[] keys, int x, int y, bool right)
+    /// @brief 大きい方向成分で面を選ぶ。同じ箱や未接続のピンは従来どおり右へ出す。
+    private static MapPinSide PinSideFor((int Lane, int Slot)[] peers, int lane, int slot)
     {
+        if (peers.Length == 0)
+        {
+            return MapPinSide.Right;
+        }
+        return peers.Select(p =>
+        {
+            int dx = (p.Lane - lane) * Column, dy = (p.Slot - slot) * Row;
+            return Math.Abs(dy) > Math.Abs(dx) ? (dy < 0 ? MapPinSide.Top : MapPinSide.Bottom)
+                : dx < 0 ? MapPinSide.Left : MapPinSide.Right;
+        }).GroupBy(side => side).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
+    }
+
+    private static void PlacePins(Dictionary<string, MapPinPlacement> pins, (string Key, int Bias)[] keys, int x, int y, MapPinSide side)
+    {
+        bool vertical = side is MapPinSide.Top or MapPinSide.Bottom;
+        int size = vertical ? BoxWidth : BoxHeight;
         for (int i = 0; i < keys.Length; i++)
         {
-            pins.Add(keys[i], new(new(x, y + 12 + (BoxHeight - 24) * (i + 1) / (keys.Length + 1)), right));
+            int at = 12 + (size - 24) * (i + 1) / (keys.Length + 1);
+            // 一本だけのときは、角そのものを避けつつ相手側の角へ寄せる。
+            if (keys.Length == 1)
+            {
+                at += keys[i].Bias * ((size - 24) / 4);
+            }
+            var point = vertical ? new MapPoint(x + at, y + (side == MapPinSide.Bottom ? BoxHeight : 0))
+                : new MapPoint(x + (side == MapPinSide.Right ? BoxWidth : 0), y + at);
+            pins.Add(keys[i].Key, new(point, side));
         }
     }
 
@@ -121,10 +168,18 @@ internal static class CommunicationRoutes
     {
         var start = a.Point;
         var end = b.Point;
-        // 向き合ったピン同士だけを直結候補にし、同じ列の箱の側面には沿わせない。
-        if (preferStraight && ((a.Right && !b.Right && start.X < end.X) || (!a.Right && b.Right && start.X > end.X)))
+        // 両端から正しく外側へ出る場合だけ直結する。真上・真下の直結は折れ線モードでも使える。
+        if (a.Faces(end) && b.Faces(start) && (preferStraight || start.X == end.X || start.Y == end.Y))
         {
             yield return [start, end];
+        }
+        if (!a.Horizontal || !b.Horizontal)
+        {
+            foreach (var candidate in VerticalPortCandidates(a, b))
+            {
+                yield return candidate;
+            }
+            yield break;
         }
         var rows = Enumerable.Range(0, slots + 1)
             .SelectMany(i => new[] { Margin - 16 + Row * i, Margin - 4 + Row * i })
@@ -133,10 +188,10 @@ internal static class CommunicationRoutes
             .Take(8).Concat([start.Y, end.Y]).Distinct().ToArray();
         foreach (int offA in TrackOffsets)
         {
-            int ax = Track(start.X, a.Right, offA);
+            int ax = a.Exit(offA).X;
             foreach (int offB in TrackOffsets)
             {
-                int bx = Track(end.X, b.Right, offB);
+                int bx = b.Exit(offB).X;
                 foreach (int y in rows)
                 {
                     yield return Simplify([start, new(ax, start.Y), new(ax, y), new(bx, y), new(bx, end.Y), end]);
@@ -145,7 +200,40 @@ internal static class CommunicationRoutes
         }
     }
 
-    private static int Track(int x, bool right, int offset) => right ? x + offset : Math.Max(4, x - offset);
+    /// @brief 上下ピンを行間に出し、必要なら箱列の外にある縦通路を通す。
+    private static IEnumerable<MapPoint[]> VerticalPortCandidates(MapPinPlacement a, MapPinPlacement b)
+    {
+        foreach (int offset in new[] { 16, 26 })
+        {
+            var u = a.Exit(offset);
+            var v = b.Exit(offset);
+            yield return Simplify([a.Point, u, new(u.X, v.Y), v, b.Point]);
+            yield return Simplify([a.Point, u, new(v.X, u.Y), v, b.Point]);
+            foreach (int x in new[] { 4, Margin + BoxWidth + 36, Margin + BoxWidth + Column + 36, Margin + BoxWidth + 2 * Column + 36 })
+            {
+                foreach (int rowA in EscapeRows(a, u))
+                {
+                    foreach (int rowB in EscapeRows(b, v))
+                    {
+                        yield return Simplify([a.Point, u, new(u.X, rowA), new(x, rowA), new(x, rowB),
+                            new(v.X, rowB), v, b.Point]);
+                    }
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<int> EscapeRows(MapPinPlacement pin, MapPoint exit)
+    {
+        if (!pin.Horizontal)
+        {
+            yield return exit.Y;
+            yield break;
+        }
+        int boxTop = Margin + ((pin.Point.Y - Margin) / Row) * Row;
+        yield return boxTop - 11;
+        yield return boxTop + BoxHeight + 11;
+    }
 
     /// @brief 重複点や引き返しを取り除き、描画側が両端の実際の進行方向を読める形にする。
     private static MapPoint[] Simplify(MapPoint[] points)

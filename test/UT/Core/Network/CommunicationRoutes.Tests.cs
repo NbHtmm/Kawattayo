@@ -63,11 +63,18 @@ public sealed class CommunicationRoutesTests
         var a = drawing.Routes[one];
         var b = drawing.Routes[two];
         Assert.DoesNotContain(from first in a.Zip(a.Skip(1)) from second in b.Zip(b.Skip(1)) select (first, second),
-            pair => Math.Min(pair.first.First.X, pair.first.Second.X) <= Math.Max(pair.second.First.X, pair.second.Second.X) &&
-                Math.Min(pair.second.First.X, pair.second.Second.X) <= Math.Max(pair.first.First.X, pair.first.Second.X) &&
-                Math.Min(pair.first.First.Y, pair.first.Second.Y) <= Math.Max(pair.second.First.Y, pair.second.Second.Y) &&
-                Math.Min(pair.second.First.Y, pair.second.Second.Y) <= Math.Max(pair.first.First.Y, pair.first.Second.Y));
+            pair => Intersects(pair.first.First, pair.first.Second, pair.second.First, pair.second.Second));
     }
+
+    private static bool Intersects(MapPoint a, MapPoint b, MapPoint c, MapPoint d)
+    {
+        bool overlaps = Math.Min(a.X, b.X) <= Math.Max(c.X, d.X) && Math.Min(c.X, d.X) <= Math.Max(a.X, b.X) &&
+            Math.Min(a.Y, b.Y) <= Math.Max(c.Y, d.Y) && Math.Min(c.Y, d.Y) <= Math.Max(a.Y, b.Y);
+        return overlaps && Side(a, b, c) * Side(a, b, d) <= 0 && Side(c, d, a) * Side(c, d, b) <= 0;
+    }
+
+    private static int Side(MapPoint a, MapPoint b, MapPoint p) =>
+        Math.Sign((b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X));
 
     [Theory]
     [InlineData(true)]
@@ -84,5 +91,35 @@ public sealed class CommunicationRoutesTests
         Assert.Equal(drawing.Boxes["b"].Pins["pb"].Point, route[^1]);
         Assert.Equal(preferStraight, route.Length == 2);
         Assert.Equal(preferStraight, route.Zip(route.Skip(1)).Any(s => s.First.X != s.Second.X && s.First.Y != s.Second.Y));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_BoxesInSameLaneUseFacingTopAndBottomPins(bool preferStraight)
+    {
+        var graph = new MapGraph([new("a", "A", null, [Pin("p", 100)]),
+            new("b", "B", null, [Pin("q", 200)])],
+            [new("line", "a", "p", "b", "q", MapServer.Unknown)], 0);
+        var drawing = CommunicationRoutes.Route(graph,
+            new Dictionary<string, (int, int)> { ["a"] = (1, 0), ["b"] = (1, 1) }, preferStraight);
+        var a = drawing.Boxes["a"].Pins["p"];
+        var b = drawing.Boxes["b"].Pins["q"];
+        Assert.Equal(MapPinSide.Bottom, a.Side);
+        Assert.Equal(MapPinSide.Top, b.Side);
+        Assert.Equal(a.Point.X, b.Point.X);
+        Assert.Equal(new[] { a.Point, b.Point }, drawing.Routes["line"]);
+    }
+
+    [Fact]
+    public void Route_VerticalConnectionDetoursAroundOccupiedMiddleSlot()
+    {
+        var graph = new MapGraph([new("a", "A", null, [Pin("p", 100)]),
+            new("blocking", "Blocking", null, []), new("b", "B", null, [Pin("q", 200)])],
+            [new("line", "a", "p", "b", "q", MapServer.Unknown)], 0);
+        var drawing = CommunicationRoutes.Route(graph,
+            new Dictionary<string, (int, int)> { ["a"] = (1, 0), ["blocking"] = (1, 1), ["b"] = (1, 2) });
+        var block = drawing.Boxes["blocking"];
+        Assert.Contains(drawing.Routes["line"], p => p.X < block.X || p.X > block.X + block.Width);
     }
 }

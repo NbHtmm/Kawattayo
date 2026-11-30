@@ -129,7 +129,10 @@ internal sealed partial class CommunicationMapWindow
         label.IsHitTestVisible = false;
         label.FontSize = 11;
         label.Foreground = MapBrush(TcpColor);
-        AddAt(new Point(near.X > pin.X ? pin.X + 10 : pin.X - 18, pin.Y - 18), label);
+        var difference = near - pin;
+        var offset = Math.Abs(difference.Y) > Math.Abs(difference.X)
+            ? new Vector(9, difference.Y > 0 ? 6 : -18) : new Vector(difference.X > 0 ? 10 : -18, -18);
+        AddAt(pin + offset, label);
     }
 
     private void DrawNode(MapNode node, MapBox box)
@@ -183,7 +186,14 @@ internal sealed partial class CommunicationMapWindow
                 caption.TextWrapping = TextWrapping.NoWrap;
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 caption.IsHitTestVisible = false;
-                AddAt(new Point(position.Point.X + (position.Right ? 8 : -64), position.Point.Y - 16), caption);
+                var offset = position.Side switch
+                {
+                    MapPinSide.Top => new Vector(8, -23),
+                    MapPinSide.Bottom => new Vector(8, 8),
+                    MapPinSide.Left => new Vector(-64, -16),
+                    _ => new Vector(8, -16)
+                };
+                AddAt(new Point(position.Point.X, position.Point.Y) + offset, caption);
             }
             AutomationProperties.SetName(dot, PinText(node, pin));
             dot.Click += (_, _) => Select(key);
