@@ -36,7 +36,11 @@ public class TestWorkspaceDataTests
             var old = TestWorkspaceStore.ProjectKey(spec, [1]);
             var current = TestWorkspaceStore.ProjectKey(spec, [2]);
             var store = new TestWorkspaceStore(directory);
-            store.Save(old, new TrialProject { CsvPath = spec, Runs = { ["1-1-1-1"] = [new() { Number = 1, Result = "過去の結果" }, new() { Number = 2, Result = "現在の下書き" }] } });
+            var legacy = new TrialProject { CsvPath = spec, Runs = { ["1-1-1-1"] = [new() { Number = 1, Result = "過去の結果" }, new() { Number = 2, Result = "現在の下書き" }] } };
+            using (var db = new InventoryDb(Path.Combine(directory, AppOwnedFiles.TrialDatabase), true))
+            {
+                db.WriteTestWorkspace(old, System.Text.Json.JsonSerializer.Serialize(legacy, TrialJson.Default.TrialProject));
+            }
             Assert.Null(store.Load(current));
             Assert.Equal("過去の結果", store.Load(old)!.Runs["1-1-1-1"][0].Result);
             Assert.Equal("現在の下書き", store.Load(old)!.Runs["1-1-1-1"][1].Result);

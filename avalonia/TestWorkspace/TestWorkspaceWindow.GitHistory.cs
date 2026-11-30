@@ -58,7 +58,7 @@ internal sealed partial class TestWorkspaceWindow
         {
             var entry = new MenuItem { Header = ShortCommitLabel(commit) };
             ToolTip.SetTip(entry, $"{commit.Sha}\n{commit.Subject}");
-            entry.Click += (_, _) => ApplyCommit(directory, project, item, run, commit);
+            entry.Click += async (_, _) => await ApplyCommit(directory, project, item, run, commit);
             menu.Items.Add(entry);
         }
         if (page.Length > GitRecentCount)
@@ -69,7 +69,7 @@ internal sealed partial class TestWorkspaceWindow
                 var selected = await ChooseOlderCommit(directory, page[0].Sha);
                 if (selected is not null)
                 {
-                    ApplyCommit(directory, project, item, run, selected);
+                    await ApplyCommit(directory, project, item, run, selected);
                 }
             };
             menu.Items.Add(new Separator());
@@ -82,7 +82,7 @@ internal sealed partial class TestWorkspaceWindow
         !_busy && IsVisible && ReferenceEquals(_project, project) && ReferenceEquals(_case, item) &&
         ReferenceEquals(Active, run) && string.Equals(directory, _preferences.GitDirectory, StringComparison.OrdinalIgnoreCase);
 
-    private void ApplyCommit(string directory, TrialProject project, TrialCase item, TrialRun? run, GitCommit commit)
+    private async Task ApplyCommit(string directory, TrialProject project, TrialCase item, TrialRun? run, GitCommit commit)
     {
         if (!CanChooseCommit(directory, project, item, run))
         {
@@ -100,13 +100,16 @@ internal sealed partial class TestWorkspaceWindow
         run.Sha = commit.Sha;
         run.GitNote = SelectedGitNote;
         _dirty = true;
-        if (!Save())
+        if (!await SaveAsync())
         {
             (run.Sha, run.GitNote) = previous;
             return;
         }
         Refresh();
-        _status.Text = $"試験のSHAを {ShortSha(commit.Sha)} に変更しました。";
+        if (!_publishPending)
+        {
+            _status.Text = $"試験のSHAを {ShortSha(commit.Sha)} に変更しました。";
+        }
     }
 
     private async Task<GitCommit?> ChooseOlderCommit(string directory, string anchor)

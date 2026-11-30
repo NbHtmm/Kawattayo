@@ -8,9 +8,6 @@ internal static class TrialResultCsv
     private static readonly string[] ResultHeaders = [..TrialCsv.Headers, "合否", "試験結果", "Git SHA",
         "実施日時", "完了日時", "実施状況", "中止理由", "復元用履歴"];
 
-    internal static byte[] Serialize(TrialProject project) => TrialCsv.EncodeRows([ResultHeaders,
-        ..project.Cases.Select(item => Row(item, project.Runs.GetValueOrDefault(item.Key) ?? []))]);
-
     internal static byte[] Projection(TrialProject project) => TrialCsv.EncodeRows(
         [ResultHeaders[..14].Concat(new[] { "仕様版", "実施UUID", "エビデンス" }).ToArray(),
             ..project.Cases.Select(item => ProjectionRow(project, item))]);
@@ -19,7 +16,7 @@ internal static class TrialResultCsv
     {
         var runs = project.Runs.GetValueOrDefault(item.Key) ?? [];
         var latest = TrialReconcile.Latest(item, runs);
-        var row = Row(item, latest is null ? [] : [latest])[..14];
+        var row = Row(item, latest);
         if (latest is null && runs.Any(r => r.Completed is not null && (r.Specification?.Revision ?? 1) != item.Revision))
             row[12] = "要再試験";
         if (latest is null && runs.LastOrDefault() is { Completed: null }) row[12] = "実施中";
@@ -31,16 +28,15 @@ internal static class TrialResultCsv
     internal static bool IsProjection(byte[] bytes) =>
         TrialCsv.ReadRows(TrialCsv.Decode(bytes)).FirstOrDefault()?.Any(value => value.Trim() == "実施UUID") == true;
 
-    private static string[] Row(TrialCase item, List<TrialRun> runs)
+    private static string[] Row(TrialCase item, TrialRun? latest)
     {
-        var latest = runs.LastOrDefault();
         return [..new[] { item.Id, item.Major, item.Middle, item.Minor, item.Title, item.Procedure, item.Criteria }.Select(Protect),
             latest is null || latest.Verdict == "未確定" ? "" : latest.Verdict,
             Protect(latest?.Result ?? ""), Protect(latest?.Sha ?? ""),
             latest?.Started.ToLocalTime().ToString("O", CultureInfo.InvariantCulture) ?? "",
             latest?.Completed?.ToLocalTime().ToString("O", CultureInfo.InvariantCulture) ?? "",
             latest is null ? "未実施" : latest.Completed is null ? "実施中" : latest.StopReason.Length != 0 ? "中止" : "完了",
-            Protect(latest?.StopReason ?? ""), JsonSerializer.Serialize(runs, TrialJson.Default.ListTrialRun)];
+            Protect(latest?.StopReason ?? "")];
     }
 
     internal static bool IsResult(byte[] bytes) =>

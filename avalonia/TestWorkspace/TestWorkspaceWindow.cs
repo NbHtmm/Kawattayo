@@ -36,6 +36,8 @@ internal sealed partial class TestWorkspaceWindow : Window
     private TrialProject? _project;
     private TrialCase? _case;
     private bool _publishPending;
+    private Task<bool>? _saveInFlight; //!< 同じ試験票への複数の保存を重ねない。
+    private bool _allowClose; //!< 非同期保存後の再度のCloseを許可する。
     private bool _refreshing, _dirty, _busy;
     internal Func<bool>? RestoreBusy { get; set; }
     internal bool HasOpenTrial => _busy || _project?.Runs.Values.Any(r => r.Any(x => x.Completed is null)) == true;
@@ -61,8 +63,8 @@ internal sealed partial class TestWorkspaceWindow : Window
         if (createToolsMenu is not null) commands.Add(createToolsMenu());
         Content = WindowCommandBar.Wrap(this, BuildContent(), "collector-caption.png", commands.ToArray());
 
-        _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Save(); };
-        _cases.SelectionChanged += (_, _) => SelectCase();
+        _saveTimer.Tick += async (_, _) => { _saveTimer.Stop(); await SaveAsync(); };
+        _cases.SelectionChanged += async (_, _) => await SelectCase();
         _filter.TextChanged += (_, _) => BuildTree();
         _unfinished.IsCheckedChanged += (_, _) => BuildTree();
         // TextChanged can arrive after rebinding; write only when the active run actually differs.
@@ -88,8 +90,8 @@ internal sealed partial class TestWorkspaceWindow : Window
         _oldDefects.SelectionChanged += (_, _) => ShowOldDefect();
         Avalonia.Automation.AutomationProperties.SetAutomationId(_result, "TrialResultText");
         ConfigureEvidence();
-        Opened += async (_, _) => await LoadLast();
-        Closing += (_, args) => { if (_busy || !Save()) args.Cancel = true; };
+        Opened += async (_, _) => await Work(_ => LoadLast());
+        Closing += HandleTrialClosing;
         Closed += (_, _) => { _lifetime.Cancel(); _saveTimer.Stop(); };
         Refresh();
     }
@@ -145,10 +147,13 @@ internal sealed partial class TestWorkspaceWindow : Window
         }), 0, 2);
         Place(grid, center, 2);
         Place(grid, Split(false), 3);
-        _retrySave = Button("保存を再試行", () =>
+        _retrySave = Button("保存を再試行", async () =>
         {
-            if (Save() && !_publishPending) { _retrySave.IsVisible = false; _status.Text = "結果CSVを保存しました。"; }
-            return Task.CompletedTask;
+            if (await SaveAsync() && !_publishPending)
+            {
+                _retrySave.IsVisible = false;
+                _status.Text = "結果CSVを保存しました。";
+            }
         });
         _retrySave.IsVisible = false;
         var right = new StackPanel { Spacing = 7, Children = {
@@ -257,10 +262,10 @@ internal sealed partial class TestWorkspaceWindow : Window
         return item;
     }
 
-    private void SelectCase()
+    private async Task SelectCase()
     {
         if (_refreshing || _cases.SelectedItem is not TreeViewItem { Tag: TrialCase item } || item == _case) return;
-        if (_busy || !Save()) { BuildTree(); return; }
+        if (_busy || !await SaveAsync()) { BuildTree(); return; }
         _case = item;
         Refresh();
     }
@@ -312,14 +317,79 @@ internal sealed partial class TestWorkspaceWindow : Window
             ? $"手順：{r.Defects[i].Procedure}\n規格：{r.Defects[i].Criteria}\n内容：{r.Defects[i].Text}\nエビデンス：{r.Defects[i].EvidencePath ?? "未指定"}" : "";
     }
 
-    internal bool SaveBeforeApplicationExit() => Save();
+    internal void AllowCloseForApplicationExit() => _allowClose = true;
 
-    private bool Save()
+    internal Task<bool> SaveBeforeApplicationExit() => _busy ? Task.FromResult(false) : SaveAsync();
+
+    /// @brief 保存中は閉じず、DB保存に成功したら閉じ直す。CSVの出力待ちは次回起動で再試行する。
+    private async void HandleTrialClosing(object? sender, WindowClosingEventArgs args)
     {
-        if (_project is null || !_dirty && !_publishPending) return true;
-        if (_dirty)
+        if (_allowClose || !_busy && _saveInFlight is null && !_dirty && !_publishPending)
         {
-            try { _projects.Save(_project); _dirty = false; _publishPending = true; }
+            return;
+        }
+
+        args.Cancel = true;
+        // 収集中は記録が未確定なので、閉じる操作は次回に委ねる。
+        if (_busy || !await SaveAsync())
+        {
+            return;
+        }
+
+        _allowClose = true;
+        Close();
+    }
+
+    /// @brief UI側で編集を止め、同じ試験票のDB・証跡・CSVをワーカーで順番に更新する。
+    private async Task<bool> SaveAsync()
+    {
+        if (_saveInFlight is { } running)
+        {
+            return await running;
+        }
+        if (_project is not { } project || !_dirty && !_publishPending)
+        {
+            return true;
+        }
+
+        var surface = Content as Control;
+        var hadFocus = FocusManager?.GetFocusedElement() as Control;
+        if (surface is not null)
+        {
+            surface.IsEnabled = false;
+        }
+
+        var save = SaveOnWorker(project, _dirty);
+        _saveInFlight = save;
+        try
+        {
+            return await save;
+        }
+        finally
+        {
+            _saveInFlight = null;
+            if (surface is not null)
+            {
+                surface.IsEnabled = true;
+            }
+            if (IsActive && hadFocus is { IsEffectivelyEnabled: true })
+            {
+                hadFocus.Focus();
+            }
+        }
+    }
+
+    private async Task<bool> SaveOnWorker(TrialProject project, bool writeDatabase)
+    {
+        // DB保存と外部出力の成否を区別するため、それぞれを待ってからUIに反映する。
+        if (writeDatabase)
+        {
+            try
+            {
+                await Task.Run(() => _projects.Save(project));
+                _dirty = false;
+                _publishPending = true;
+            }
             catch (Exception e)
             {
                 _retrySave.IsVisible = true;
@@ -328,9 +398,10 @@ internal sealed partial class TestWorkspaceWindow : Window
                 return false;
             }
         }
+
         try
         {
-            _projects.Publish(_project);
+            await Task.Run(() => _projects.Publish(project));
             _publishPending = false;
             _retrySave.IsVisible = false;
             _saved.Text = "保存済み";
@@ -344,9 +415,9 @@ internal sealed partial class TestWorkspaceWindow : Window
         return true;
     }
 
-    private Task OpenSubmission()
+    private async Task OpenSubmission()
     {
-        if (_project is not { } project || _busy || !Save() || _publishPending) return Task.CompletedTask;
+        if (_project is not { } project || _busy || !await SaveAsync() || _publishPending) return;
         var dir = TrialFolders.Within(TrialFolders.Root(project.ResultPath), TrialFolders.Published);
         try
         {
@@ -354,7 +425,6 @@ internal sealed partial class TestWorkspaceWindow : Window
             WindowsShell.OpenFolder(dir);
         }
         catch (Exception e) { _status.Text = "提出用フォルダを開けません：" + e.Message; }
-        return Task.CompletedTask;
     }
 
     private string CapturePath(string id)

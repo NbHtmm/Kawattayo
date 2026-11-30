@@ -375,7 +375,7 @@ internal sealed partial class TestWorkspaceWindow
 
     private async Task Collect()
     {
-        if (Active is not { } run || _evidenceRun != run || _busy || RestoreBusy?.Invoke() == true || !Save()) return;
+        if (Active is not { } run || _evidenceRun != run || _busy || RestoreBusy?.Invoke() == true || !await SaveAsync()) return;
         var baselines = BaselineIds(run);
         if (baselines.Length == 0) { _status.Text = "この試行には収集基準がありません。収集元の設定は次の試行から適用されます。"; return; }
         await Work(async stop =>
@@ -389,8 +389,12 @@ internal sealed partial class TestWorkspaceWindow
             {
                 var capture = await Task.Run(() => TrialEvidence.Collect(_checkpoints, baselines, id, CapturePath(id), linked.Token));
                 run.Captures.Add(capture); _dirty = true;
-                bool saved = Save(); ShowCapture(run);
-                if (saved) _status.Text = $"{capture.Outcome}（差分 {capture.Files.Count} 件）。";
+                bool saved = await SaveAsync();
+                ShowCapture(run);
+                if (saved && !_publishPending)
+                {
+                    _status.Text = $"{capture.Outcome}（差分 {capture.Files.Count} 件）。";
+                }
             }
             finally { _collection = null; }
         });
@@ -527,7 +531,7 @@ internal sealed partial class TestWorkspaceWindow
 
     private async Task PasteImage()
     {
-        if (Active is not { } run || _evidenceRun != run || _busy || RestoreBusy?.Invoke() == true || !Save()) return;
+        if (Active is not { } run || _evidenceRun != run || _busy || RestoreBusy?.Invoke() == true || !await SaveAsync()) return;
         await Work(async stop =>
         {
             // 撮影はせず、手動で貼り付けた画像を確認してから保存する。クリップボードは読み取りのみ。
@@ -550,7 +554,7 @@ internal sealed partial class TestWorkspaceWindow
             const string image = "clipboard.png";
             bitmap.Save(Path.Combine(folder, image), PngBitmapEncoderOptions.Default);
             run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(image, image, "収集済み", null, Sha256: TrialEvidence.Digest(Path.Combine(folder, image)))], "手動添付"));
-            _dirty = true; Save(); ShowCapture(run);
+            _dirty = true; await SaveAsync(); ShowCapture(run);
         });
     }
 }

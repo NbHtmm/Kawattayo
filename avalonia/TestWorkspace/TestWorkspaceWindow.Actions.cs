@@ -10,7 +10,7 @@ internal sealed partial class TestWorkspaceWindow
     private async Task StartTrial()
     {
         if (_busy || RestoreBusy?.Invoke() == true || _case is not { } item || _project is not { } project ||
-            HasOpenTrial || !Save()) return;
+            HasOpenTrial || !await SaveAsync()) return;
         if (project.PendingMoves.Length != 0) { _status.Text = "エビデンスの反映を再試行してから試験を開始してください。"; return; }
         await Work(async stop =>
         {
@@ -49,10 +49,16 @@ internal sealed partial class TestWorkspaceWindow
             run.Started = DateTimeOffset.Now;
             TrialFolders.Initialize(TrialFolders.Root(project.ResultPath), run);
             runs.Add(run); _dirty = true;
-            if (!Save()) { runs.Remove(run); return; }
+            if (!await SaveAsync()) { runs.Remove(run); return; }
             _selectedBaseline = null;
             _pendingGit = null;
-            BuildTree(); Refresh();
+            BuildTree();
+            Refresh();
+            // DB保存後でも出力に失敗した場合は、再試行の案内を残す。
+            if (_publishPending)
+            {
+                return;
+            }
             _status.Text = run.Baselines.Length > 0
                 ? $"試験開始。収集基準 {run.Baselines.Length} 件。{run.GitNote}"
                 : $"試験開始（収集元未設定。この試行は自動差分収集なし）。{run.GitNote}";
@@ -115,7 +121,7 @@ internal sealed partial class TestWorkspaceWindow
               Button("中止を確定", () => { if (!string.IsNullOrWhiteSpace(reason.Text)) dialog.Close(true); return Task.CompletedTask; }) } };
         if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
         run.StopReason = reason.Text!.Trim(); run.Completed = DateTimeOffset.UtcNow; _dirty = true;
-        if (!Save()) { run.StopReason = ""; run.Completed = null; return; }
+        if (!await SaveAsync()) { run.StopReason = ""; run.Completed = null; return; }
         BuildTree(); Refresh();
     }
 
@@ -125,11 +131,13 @@ internal sealed partial class TestWorkspaceWindow
             await clipboard.SetTextAsync(run.Sha);
     }
 
-    private Task Pause()
+    private async Task Pause()
     {
-        if (Active is null || _busy) return Task.CompletedTask;
-        if (Save()) _status.Text = "中断しました。同じ項目を開くと下書きから再開できます。";
-        return Task.CompletedTask;
+        if (Active is null || _busy) return;
+        if (await SaveAsync() && !_publishPending)
+        {
+            _status.Text = "中断しました。同じ項目を開くと下書きから再開できます。";
+        }
     }
 
     private async Task Finish(string verdict)
@@ -145,7 +153,7 @@ internal sealed partial class TestWorkspaceWindow
         }
         string old = run.Verdict;
         run.Verdict = verdict; run.Completed = DateTimeOffset.UtcNow; _dirty = true;
-        if (!Save()) { run.Verdict = old; run.Completed = null; return; }
+        if (!await SaveAsync()) { run.Verdict = old; run.Completed = null; return; }
         BuildTree(); Refresh();
         if (!_publishPending) _status.Text = $"第{run.Number}回の判定「{verdict}」を記録しました。";
         return;
@@ -170,7 +178,7 @@ internal sealed partial class TestWorkspaceWindow
             { Label($"第{run.Number}回"), Label("手順の原文・抜粋"), procedure, Label("規格の原文・抜粋"), criteria, Label("観測した現象と実測値"), description, link, add } };
         if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
         run.Defects.Add(new(description.Text!.Trim(), procedure.Text ?? "", criteria.Text ?? "", link.IsChecked == true ? selected.Capture : null, link.IsChecked == true ? selected.Path : null));
-        _dirty = true; Save(); Refresh();
+        _dirty = true; await SaveAsync(); Refresh();
     }
 
     private async Task RecordSha()
@@ -202,7 +210,7 @@ internal sealed partial class TestWorkspaceWindow
         });
         dialog.Content = new StackPanel { Margin = new Thickness(12), Spacing = 7, Children = { hint, value, Bar(choose, save) } };
         if (!await dialog.ShowDialog<bool>(this) || Active != run) return;
-        run.Sha = value.Text!.Trim().ToLowerInvariant(); run.GitNote = hint.Text ?? ""; _dirty = true; Save(); Refresh();
+        run.Sha = value.Text!.Trim().ToLowerInvariant(); run.GitNote = hint.Text ?? ""; _dirty = true; await SaveAsync(); Refresh();
     }
 
     internal static bool ValidSha(string text) => TrialReconcile.ValidSha(text);

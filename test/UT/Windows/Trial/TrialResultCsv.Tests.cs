@@ -3,6 +3,40 @@ using Xunit;
 
 namespace ShareFileWatch;
 
+// 旧版で作られたCSVの書式を試験用に残し、製品側は読み込みだけを担当する。
+internal static class TrialLegacyFixture
+{
+    internal static byte[] Serialize(TrialProject project)
+    {
+        var headers = TrialCsv.ReadRows(TrialCsv.Decode(TrialResultCsv.Projection(new TrialProject()))).First();
+        List<string[]> rows = [[..headers[..14], "復元用履歴"]];
+        foreach (var item in project.Cases)
+        {
+            var runs = project.Runs.GetValueOrDefault(item.Key) ?? [];
+            var latest = runs.LastOrDefault();
+            string P(string value) => TrialResultCsv.Protect(value);
+            rows.Add([..new[] { item.Id, item.Major, item.Middle, item.Minor, item.Title, item.Procedure, item.Criteria }.Select(P),
+                latest?.Verdict is "合格" or "不合格" ? latest.Verdict : "", P(latest?.Result ?? ""), latest?.Sha ?? "",
+                latest?.Started.ToString("O") ?? "", latest?.Completed?.ToString("O") ?? "", "", P(latest?.StopReason ?? ""),
+                System.Text.Json.JsonSerializer.Serialize(runs, TrialJson.Default.ListTrialRun)]);
+        }
+        return TrialCsv.EncodeRows(rows);
+    }
+
+    internal static string Save(TrialProject project, string? expected)
+    {
+        byte[] bytes = Serialize(project);
+        TrialResultFiles.Write(project.ResultPath, bytes, expected);
+        return TrialResultFiles.Revision(bytes);
+    }
+
+    internal static (TrialProject Project, string Revision) Read(string path)
+    {
+        byte[] bytes = TrialResultFiles.ReadBytes(path);
+        return (TrialResultCsv.Parse(bytes, path), TrialResultFiles.Revision(bytes));
+    }
+}
+
 public class TrialResultCsvTests
 {
     [Fact]
@@ -19,7 +53,7 @@ public class TrialResultCsvTests
                     Captures = [new("sample", completed, [new("sample.log", "sample.log", "収集済み", null)])] }
             ] } };
 
-        var bytes = TrialResultCsv.Serialize(project);
+        var bytes = TrialLegacyFixture.Serialize(project);
         Assert.True(bytes.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()));
         Assert.True(TrialResultCsv.IsResult(bytes));
         var visible = TrialCsv.ReadRows(TrialCsv.Decode(bytes)).ToArray();
@@ -41,7 +75,7 @@ public class TrialResultCsvTests
     [Fact]
     public void EmptyResult_RoundTripsAfterLastItemIsDeleted()
     {
-        var bytes = TrialResultCsv.Serialize(new());
+        var bytes = TrialLegacyFixture.Serialize(new());
         Assert.Empty(TrialResultCsv.Parse(bytes, "empty.csv").Cases);
         Assert.False(TrialResultCsv.IsResult(TrialCsv.EncodeRows([TrialCsv.Headers])));
     }

@@ -1,14 +1,13 @@
 namespace ShareFileWatch;
 
-// 巡回の起動と結果の取り込み。表示状態とキャッシュ更新の境界をここに置く。
-/// @brief 受信箱と監視のライフサイクルを管理するメイン画面。
+/// @brief 巡回を予約し、観測結果を状態・保存・通知へ反映する。
 internal sealed partial class MonitorSession
 {
     private int __scanGeneration; //!< 一時停止をまたいだ照会結果を破棄する世代番号。
     private string? __pollError;
     private readonly HashSet<string> __activeScanRoots = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<CancellationTokenSource> __runningScans = [];
-    // Shared by all roots, UI thread only. Never wait for a slow share before checkpointing.
+    // UIの直列コンテキストで共有する。遅い共有先を待たず、完了した照会から反映する。
     private readonly ChangeBatch<MonitorAlert> __scanChanges = new();
 #if KAWATTAYO_SMOKE
     internal Action? BeforeApplyForTest { get; set; }

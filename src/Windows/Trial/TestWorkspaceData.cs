@@ -17,7 +17,7 @@ internal sealed partial class TrialJson : JsonSerializerContext;
 
 internal sealed class TestWorkspaceStore(string directory)
 {
-    // 既存監視のキャッシュ初期化やクリアから、試験記録を分離する。
+    // 共通設定と旧形式の試験票を読む。新規の実施記録は試験票ごとのDBに出す。
     private string Database => Path.Combine(directory, AppOwnedFiles.TrialDatabase);
 
     internal TrialPreferences Preferences()
@@ -31,12 +31,6 @@ internal sealed class TestWorkspaceStore(string directory)
     {
         using var db = new InventoryDb(Database, true);
         return db.ReadTestWorkspace(key) is { } payload ? JsonSerializer.Deserialize(payload, TrialJson.Default.TrialProject) : null;
-    }
-
-    internal void Save(string key, TrialProject project)
-    {
-        using var db = new InventoryDb(Database, true);
-        db.WriteTestWorkspace(key, JsonSerializer.Serialize(project, TrialJson.Default.TrialProject));
     }
 
     internal void Save(TrialPreferences prefs)

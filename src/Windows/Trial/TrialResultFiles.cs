@@ -21,19 +21,6 @@ internal static class TrialResultFiles
 
     internal static string Revision(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    internal static (TrialProject Project, string Revision) Read(string path)
-    {
-        var bytes = ReadBytes(path);
-        return (TrialResultCsv.Parse(bytes, path), Revision(bytes));
-    }
-
-    internal static string Save(TrialProject project, string? expectedRevision)
-    {
-        var bytes = TrialResultCsv.Serialize(project);
-        Write(project.ResultPath, bytes, expectedRevision);
-        return Revision(bytes);
-    }
-
     internal static void Write(string path, byte[] bytes, string? expectedRevision = null)
     {
         if (bytes.Length > MaxCsvBytes) throw new IOException("結果CSVが64 MBを超えています。");

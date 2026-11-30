@@ -78,7 +78,7 @@ internal sealed partial class TestWorkspaceWindow
         var bottom = Bar(attach, Button("閉じる", () => { dialog.Close(false); return Task.CompletedTask; }));
         DockPanel.SetDock(bottom, Dock.Bottom);
         dialog.Content = new DockPanel { Margin = new Thickness(12), Children = { Top(top), bottom, details } };
-        if (!await dialog.ShowDialog<bool>(this) || Active != run || entries.Length == 0 || !Save())
+        if (!await dialog.ShowDialog<bool>(this) || Active != run || entries.Length == 0 || !await SaveAsync())
         {
             return;
         }
@@ -100,7 +100,7 @@ internal sealed partial class TestWorkspaceWindow
         await File.WriteAllTextAsync(Path.Combine(directory, file), content.ToString(), new UTF8Encoding(true), stop);
         run.Captures.Add(new(id, DateTimeOffset.UtcNow, [new(file, file, "収集済み", null, Sha256: TrialEvidence.Digest(Path.Combine(directory, file)))], "手動添付"));
         _dirty = true;
-        if (Save())
+        if (await SaveAsync() && !_publishPending)
         {
             _status.Text = "Windowsイベントログをエビデンスに保存しました。";
         }
