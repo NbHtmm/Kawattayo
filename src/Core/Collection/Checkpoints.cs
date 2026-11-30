@@ -60,7 +60,10 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
             var view = ScanTarget(info, target, remaining, stop);
             remaining = Math.Max(0, remaining - view.EntriesVisited);
             if (view.Errors.Count != 0)
+            {
+                AppLog.Warning("checkpoint.baseline.unconfirmed");
                 throw new IOException($"基準を保存できません。確認不能：{target.Path}（{view.Errors.Count}件） {view.Errors.First().Value}");
+            }
             if (target.IsFile && view.Files.Count == 0)
                 throw new IOException($"基準を保存できません。指定したファイルが見つかりません：{target.Path}");
             foreach (var (relative, value) in view.Files)
@@ -72,6 +75,7 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
         }
         var result = info with { At = clock.GetUtcNow() };
         repository.Save(result, all, stop);
+        AppLog.Info("checkpoint.baseline.saved");
         return result;
     }
 
@@ -110,6 +114,10 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
                 .Select(x => x with { TargetIndex = index, TargetLabel = label }));
         }
         stop.ThrowIfCancellationRequested();
+        if (changes.Any(change => change.Kind == DifferenceKind.Unconfirmed))
+        {
+            AppLog.Warning("checkpoint.compare.unconfirmed");
+        }
         return (info, changes.ToArray());
     }
 
@@ -158,7 +166,16 @@ internal sealed class Checkpoints(ICheckpointRepository repository, ICheckpointS
         }
         // バッチ全体を検証してから、対象の外にのみ書き込む。
         stop.ThrowIfCancellationRequested();
-        return downloads.Save(output, requests, stop);
+        var results = downloads.Save(output, requests, stop);
+        if (results.Any(item => item.Saved is null))
+        {
+            AppLog.Warning("checkpoint.collect.partial");
+        }
+        else
+        {
+            AppLog.Info("checkpoint.collect.completed");
+        }
+        return results;
     }
 
     private static bool Touches(CheckpointTarget target, string path) => target.IsFile

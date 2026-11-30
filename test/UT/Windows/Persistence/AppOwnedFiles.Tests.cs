@@ -35,6 +35,18 @@ public sealed class AppOwnedFilesTests
     }
 
     [Fact]
+    public void Contains_ExcludesLocalAppLogsWithoutHidingAdjacentFiles()
+    {
+        var root = Path.GetFullPath("test-distribution");
+        var files = new AppOwnedFiles(Path.Combine(root, "settings.json"), Path.Combine(root, "cache.sqlite3"));
+        var logs = Assert.IsType<string>(AppLog.DirectoryPath);
+        Assert.True(files.Contains(logs));
+        Assert.True(files.Contains(Path.Combine(logs, "app.log")));
+        Assert.True(files.Contains(Path.Combine(logs, "app.log.1")));
+        Assert.False(files.Contains(Path.Combine(logs + "-other", "app.log")));
+    }
+
+    [Fact]
     public void Contains_RespectsCustomSettingsAndDoesNotHideLegacyCache()
     {
         var root = Path.GetFullPath("test-distribution");

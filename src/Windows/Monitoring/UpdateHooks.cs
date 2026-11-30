@@ -120,7 +120,10 @@ internal sealed class UpdateHooks : IUpdateHooks
             catch (TimeoutException) { results[job.Id] = "実行がタイムアウトしました：" + job.Path; }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
-        { results[job.Id] = "フック実行失敗：" + error.Message; }
+        {
+            AppLog.Warning("monitor.hook.failed", error);
+            results[job.Id] = "フック実行失敗：" + error.Message;
+        }
     }
 
     internal static ProcessStartInfo StartInfo(HookRule rule, string path) =>

@@ -17,15 +17,35 @@ internal static class Program
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length == 0 || args is ["--help"] or ["-h"]) { Console.WriteLine(Usage); return 0; }
+        using var log = AppLog.Initialize();
+        AppLog.Info("cli.start");
         using var cancel = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cancel.Cancel(); };
         Console.CancelKeyPress += onCancel;
-        try { return Run(args, new WindowsAppPaths(AppContext.BaseDirectory).CreateCheckpoints(), cancel.Token, Console.Out, Console.OpenStandardOutput); }
-        catch (OperationCanceledException) { return 130; }
-        catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 2; }
+        try
+        {
+            int code = Run(args, new WindowsAppPaths(AppContext.BaseDirectory).CreateCheckpoints(), cancel.Token, Console.Out, Console.OpenStandardOutput);
+            if (code != 0)
+            {
+                AppLog.Warning("cli.partial_result");
+            }
+            return code;
+        }
+        catch (OperationCanceledException) { AppLog.Info("cli.cancelled"); return 130; }
+        catch (ArgumentException ex) { AppLog.Warning("cli.invalid_arguments", ex); Console.Error.WriteLine(ex.Message); return 2; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        { Console.Error.WriteLine(ex.Message); return 4; }
-        finally { Console.CancelKeyPress -= onCancel; }
+        { AppLog.Error("cli.failed", ex); Console.Error.WriteLine(ex.Message); return 4; }
+        catch (Exception ex)
+        {
+            AppLog.Error("cli.unhandled", ex);
+            Console.Error.WriteLine("予期しないエラーが発生しました。診断ログを確認してください。");
+            return 4;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+            AppLog.Info("cli.stop");
+        }
     }
 
     internal static int Run(string[] args, Checkpoints points, CancellationToken stop, TextWriter outputWriter, Func<Stream> openJsonOutput)

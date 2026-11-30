@@ -72,6 +72,10 @@ internal sealed partial class MonitorSession
         }
 
         __pollError = null;
+        if (!automatic)
+        {
+            AppLog.Info("monitor.manual_scan");
+        }
         UpdateStatus();
         int generation = __scanGeneration;
         return Task.WhenAll(groups.Select(group => ScanRoot(group.Key, group, generation)));
@@ -101,6 +105,7 @@ internal sealed partial class MonitorSession
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            AppLog.Warning("monitor.scan.failed", ex);
             if (CanApplyScan(generation, __scanGeneration, __closing, __state.Paused))
             {
                 __pollError = "照会に失敗：" + ex.Message;
@@ -183,6 +188,10 @@ internal sealed partial class MonitorSession
     private void UpdateCheckpoint(ScanTarget target, WatchObservation result, long stamp, bool full)
     {
         bool success = target.IsFolder ? result.Folder?.Files is not null : result.File?.State != ProbeState.Unavailable;
+        if (!success)
+        {
+            AppLog.Warning("monitor.target.unavailable");
+        }
         if (!target.Low)
         {
             if (!success) __checks.Remove(target.Id);

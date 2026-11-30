@@ -49,6 +49,10 @@ internal sealed class WindowsCommandRunner : ICommandRunner
             var (stderr, truncatedError) = await readError.ConfigureAwait(false);
             if (truncatedOut || truncatedError)
                 throw new IOException("外部コマンドの出力が上限を超えました。");
+            if (process.ExitCode != 0)
+            {
+                AppLog.Warning("process.nonzero_exit");
+            }
             return new(process.ExitCode, stdout, stderr);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
@@ -56,11 +60,13 @@ internal sealed class WindowsCommandRunner : ICommandRunner
             // 終了済みとの競合や権限で終了できない場合も、本来のキャンセルを上書きしない。
             if (stopProcessOnCancellation || !stop.IsCancellationRequested) TryStop(process);
             stop.ThrowIfCancellationRequested();
+            AppLog.Warning("process.timed_out");
             throw new TimeoutException("外部コマンドがタイムアウトしました。");
         }
-        catch
+        catch (Exception ex)
         {
             TryStop(process);
+            AppLog.Error("process.execution_failed", ex);
             throw;
         }
     }
@@ -68,11 +74,24 @@ internal sealed class WindowsCommandRunner : ICommandRunner
     private static void TryStop(Process process)
     {
         try { if (!process.HasExited) process.Kill(); }
-        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception)
+        {
+            AppLog.Warning("process.stop_failed", e);
+        }
     }
 
-    private static Process Start(ProcessCommand command, bool capture, bool hideWindow) =>
-        Process.Start(StartInfo(command, capture, hideWindow)) ?? throw new IOException("外部コマンドを起動できません。");
+    private static Process Start(ProcessCommand command, bool capture, bool hideWindow)
+    {
+        try
+        {
+            return Process.Start(StartInfo(command, capture, hideWindow)) ?? throw new IOException("外部コマンドを起動できません。");
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception or ArgumentException or InvalidOperationException)
+        {
+            AppLog.Error("process.start_failed", ex);
+            throw;
+        }
+    }
 
     private static async Task<(string, bool)> Drain(StreamReader reader, int limit, CancellationToken stop)
     {
