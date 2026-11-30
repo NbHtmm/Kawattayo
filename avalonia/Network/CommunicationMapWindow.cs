@@ -13,7 +13,7 @@ internal sealed partial class CommunicationMapWindow : Window
 {
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly ListBox _processList = new();
-    private readonly TextBox _search = new() { PlaceholderText = "プロセス名・PID", Width = 170 };
+    private readonly TextBox _search = new() { PlaceholderText = "名前・EXE・PID", Width = 170 };
     private readonly TextBlock _status = Label("読み込み中…");
     private readonly Canvas _canvas = new() { Width = 855, Height = 410, Background = Brushes.Transparent };
     private readonly StackPanel _details = new() { Spacing = 7, Margin = new Thickness(10) };
@@ -191,10 +191,11 @@ internal sealed partial class CommunicationMapWindow : Window
         }
         string? previous = (_processList.SelectedItem as MapProcessItem)?.Process.Key;
         string query = _search.Text?.Trim() ?? "";
-        var list = data.Processes.Values.Where(p => p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-            p.Pid.ToString().Contains(query, StringComparison.Ordinal))
-            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Pid)
-            .Select(p => new MapProcessItem(p)).ToArray();
+        var list = data.Processes.Values.Select(p => new MapProcessItem(p, _preferences.ProcessDisplayName(p)))
+            .Where(item => item.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                item.Process.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                item.Process.Pid.ToString().Contains(query, StringComparison.Ordinal))
+            .OrderBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Process.Pid).ToArray();
         if (_processList.ItemsSource is MapProcessItem[] current && list.SequenceEqual(current))
         {
             return;
@@ -302,8 +303,8 @@ internal sealed partial class CommunicationMapWindow : Window
         return button;
     }
 
-    private sealed record MapProcessItem(MapProcess Process)
+    private sealed record MapProcessItem(MapProcess Process, string DisplayName)
     {
-        public override string ToString() => $"{Process.Name} · {Process.Pid}";
+        public override string ToString() => $"{DisplayName} · {Process.Pid}";
     }
 }

@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using System.Text.Json;
 
 namespace ShareFileWatch;
@@ -141,21 +143,84 @@ internal sealed partial class CommunicationMapWindow
         }));
     }
 
-    private void PersistOrganization()
+    private string NodeDisplayName(MapNode node) =>
+        node.Process is { } process ? _preferences.ProcessDisplayName(process) : node.Name;
+
+    /// @brief 監視更新で入力を失わないよう、インスペクターとは別のダイアログで編集する。
+    private async Task EditProcessName(MapProcess process)
+    {
+        if (process.Path is not { } path || _preferencesBlocked)
+        {
+            return;
+        }
+        var dialog = new Window
+        {
+            Title = "EXE の表示名", Width = 480, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        string? previous = _preferences.ProcessNames.GetValueOrDefault(path);
+        var input = new TextBox { Text = previous, PlaceholderText = process.Name, MaxLength = 80 };
+        var notice = Label("");
+        var save = ActionButton("保存", () =>
+        {
+            string name = input.Text?.Trim() ?? "";
+            if (name.Length == 0)
+            {
+                _preferences.ProcessNames.Remove(path);
+            }
+            else
+            {
+                _preferences.ProcessNames[path] = name;
+            }
+            if (!PersistOrganization())
+            {
+                if (previous is null)
+                {
+                    _preferences.ProcessNames.Remove(path);
+                }
+                else
+                {
+                    _preferences.ProcessNames[path] = previous;
+                }
+                notice.Text = "表示名を保存できませんでした。";
+                return;
+            }
+            FillProcesses();
+            Render(true);
+            dialog.Close();
+        });
+        save.IsDefault = true;
+        var cancel = ActionButton("キャンセル", dialog.Close);
+        cancel.IsCancel = true;
+        dialog.Content = new StackPanel { Spacing = 9, Margin = new Thickness(20), Children =
+        {
+            new SelectableTextBlock { Text = path, TextWrapping = TextWrapping.Wrap },
+            Hint("同じパスから起動したすべてのプロセスに適用します。空欄で元の名前に戻ります。"),
+            input, notice,
+            new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                Spacing = 8, Children = { cancel, save } }
+        } };
+        dialog.Opened += (_, _) => input.Focus();
+        await dialog.ShowDialog(this);
+    }
+
+    private bool PersistOrganization()
     {
         if (_preferencesBlocked)
         {
-            return;
+            return false;
         }
         try
         {
             CommunicationMapSettings.Save(_preferences);
             _preferencesNotice = "";
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
             _preferencesNotice = " · 表示設定を保存できません";
             AppLog.Warning("map.preferences.save_failed", e);
+            return false;
         }
     }
 }

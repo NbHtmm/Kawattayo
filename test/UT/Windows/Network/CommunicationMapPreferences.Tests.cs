@@ -30,6 +30,23 @@ public sealed class CommunicationMapPreferencesTests
         Assert.Equal("sample.exe", Assert.Single(reloaded.Groups["試験"]));
     }
 
+    [Fact]
+    public void ProcessDisplayName_RoundTripsByFullPathAndSharesNameAcrossPids()
+    {
+        using var temporary = new SettingsFixture();
+        var preferences = new CommunicationMapPreferences();
+        preferences.ProcessNames[@"C:\BenchA\Worker.exe"] = "データ受信";
+        CommunicationMapSettings.Save(preferences, temporary.Path);
+        var reloaded = CommunicationMapSettings.Load(temporary.Path);
+
+        Assert.Equal("データ受信", reloaded.ProcessDisplayName(new(1, "Worker.exe", @"C:\BenchA\Worker.exe", 10)));
+        Assert.Equal("データ受信", reloaded.ProcessDisplayName(new(2, "Worker.exe", @"c:\bencha\worker.exe", 20)));
+        Assert.Equal("Worker.exe", reloaded.ProcessDisplayName(new(3, "Worker.exe", @"C:\BenchB\Worker.exe", 30)));
+        Assert.Equal("Worker.exe", reloaded.ProcessDisplayName(new(4, "Worker.exe", null, 40)));
+        Assert.True(reloaded.ProcessNames.Remove(@"c:\BENCHA\worker.exe"));
+        Assert.Equal("Worker.exe", reloaded.ProcessDisplayName(new(1, "Worker.exe", @"C:\BenchA\Worker.exe", 10)));
+    }
+
     [Theory]
     [InlineData(-1, 1)]
     [InlineData(900, 15)]

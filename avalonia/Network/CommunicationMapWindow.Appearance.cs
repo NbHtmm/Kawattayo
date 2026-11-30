@@ -121,7 +121,7 @@ internal sealed partial class CommunicationMapWindow
         _processList.Background = Brushes.Transparent;
         _processList.ItemTemplate = new FuncDataTemplate<MapProcessItem>((item, _) => item is null ? null :
             new StackPanel { Spacing = 2, Children = {
-                new TextBlock { Text = item.Process.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                new TextBlock { Text = item.DisplayName, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
                 Hint($"PID {item.Process.Pid}") } });
         var pane = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new Thickness(10) };
         SetRow(pane, SectionTitle("プロセス"), 0);

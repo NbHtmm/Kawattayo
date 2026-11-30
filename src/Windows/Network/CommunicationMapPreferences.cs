@@ -6,6 +6,19 @@ namespace ShareFileWatch;
 internal sealed class CommunicationMapPreferences
 {
     public Dictionary<string, string> Aliases { get; init; } = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _processNames = new(StringComparer.OrdinalIgnoreCase);
+
+    // Windows の実行パスは大文字・小文字を区別せず、再起動しても同じ表示名を使う。
+    public Dictionary<string, string> ProcessNames
+    {
+        get => _processNames;
+        init => _processNames = value is null ? new(StringComparer.OrdinalIgnoreCase) : new(value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal string ProcessDisplayName(MapProcess process) =>
+        process.Path is { } path && ProcessNames.TryGetValue(path, out var name) && !string.IsNullOrWhiteSpace(name)
+            ? name : process.Name;
+
     public MapDisplayPreferences Display { get; set; } = new();
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
 }

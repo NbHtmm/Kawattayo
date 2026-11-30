@@ -137,16 +137,17 @@ internal sealed partial class CommunicationMapWindow
 
     private void DrawNode(MapNode node, MapBox box)
     {
-        var name = SectionTitle(node.Name);
+        string displayName = NodeDisplayName(node);
+        var name = SectionTitle(displayName);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.TextWrapping = TextWrapping.NoWrap;
         // 同じ EXE の複数起動を区別するため、PID は名前と別の行に表示する。
-        string label = node.Name;
+        string label = displayName;
         Control content = name;
         if (node.Process is { } process)
         {
             string pid = $"PID {process.Pid}";
-            label = $"{node.Name} / {pid}";
+            label = $"{displayName} / {pid}";
             var processId = Hint(pid);
             processId.FontSize = 12;
             processId.TextWrapping = TextWrapping.NoWrap;
@@ -263,12 +264,19 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         _details.Children.Add(Hint(NodeScope(node)));
-        _details.Children.Add(SectionTitle(node.Name));
+        _details.Children.Add(SectionTitle(NodeDisplayName(node)));
         _details.Children.Add(Hint($"ポート数: {node.Pins.Length}"));
         if (node.Process is { } process)
         {
             _details.Children.Add(Label($"PID {process.Pid}"));
             _details.Children.Add(new SelectableTextBlock { Text = process.Path ?? "実行パスを取得できません", TextWrapping = TextWrapping.Wrap });
+            if (node.Key == _selected && process.Path is not null)
+            {
+                var rename = new Button { Content = "EXE の表示名を変更", IsEnabled = !_preferencesBlocked };
+                AutomationProperties.SetAutomationId(rename, "MapRenameProcess");
+                rename.Click += async (_, _) => await EditProcessName(process);
+                _details.Children.Add(rename);
+            }
             if (process.Path is { } path && SelectedGroup is { } group)
             {
                 bool member = _preferences.Groups[group].Contains(path, StringComparer.OrdinalIgnoreCase);
@@ -306,14 +314,14 @@ internal sealed partial class CommunicationMapWindow
             MapDataDirection.ToLeft | MapDataDirection.ToRight => " ↔ ",
             _ => " ─ "
         };
-        _details.Children.Add(SectionTitle(left.Name + arrow + right.Name));
+        _details.Children.Add(SectionTitle(NodeDisplayName(left) + arrow + NodeDisplayName(right)));
         _details.Children.Add(new SelectableTextBlock { Text = EdgeEndpoints(graph, edge), TextWrapping = TextWrapping.Wrap });
         if (edge.Server != MapServer.Unknown)
         {
             var server = edge.Server == MapServer.Left ? left : right;
             var client = edge.Server == MapServer.Left ? right : left;
-            _details.Children.Add(Label($"サーバー（推定）: {server.Name}"));
-            _details.Children.Add(Label($"クライアント（推定）: {client.Name}"));
+            _details.Children.Add(Label($"サーバー（推定）: {NodeDisplayName(server)}"));
+            _details.Children.Add(Label($"クライアント（推定）: {NodeDisplayName(client)}"));
         }
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
             "矢印は直近の観測方向です。動く点は新しい送受信を示します。"));
