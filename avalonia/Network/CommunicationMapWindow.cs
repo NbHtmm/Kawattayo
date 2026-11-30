@@ -12,7 +12,7 @@ namespace ShareFileWatch;
 internal sealed partial class CommunicationMapWindow : Window
 {
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private readonly ListBox _processList = new() { MaxHeight = 420 };
+    private readonly ListBox _processList = new();
     private readonly TextBox _search = new() { PlaceholderText = "プロセス名・PID", Width = 170 };
     private readonly TextBlock _status = Label("読み込み中…");
     private readonly Canvas _canvas = new() { Width = 855, Height = 410, Background = Brushes.Transparent };
@@ -31,11 +31,12 @@ internal sealed partial class CommunicationMapWindow : Window
     {
         Title = "かわったよ | 通信マップ";
         AutomationProperties.SetAutomationId(this, "CommunicationMap");
-        Width = 1310;
+        Width = 1350;
         Height = 790;
         MinWidth = 755;
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        InstallMapAppearance();
         LoadOrganization();
         Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commonSettings(this), tools());
         _timer.Tick += async (_, _) => await Refresh();
@@ -64,11 +65,14 @@ internal sealed partial class CommunicationMapWindow : Window
         var external = new CheckBox { Content = "外部", IsChecked = true };
         external.IsCheckedChanged += (_, _) => { _external = external.IsChecked == true; Render(true); };
         AutomationProperties.SetAutomationId(_search, "MapProcessSearch");
-        var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8) };
-        foreach (var control in new Control[] { _search, _groups, _groupName, ActionButton("表示セット作成", NewGroup), pause,
-                     ActionButton("再整列", () => Render(true, reset: true)), ObservationButton(), SaveRecordingButton(), external, udp, _status })
+        var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 4, 3) };
+        var observe = ObservationButton();
+        observe.Classes.Add("map-accent");
+        foreach (var control in new Control[] { observe, SaveRecordingButton(), pause,
+                     ActionButton("再整列", () => Render(true, reset: true)), external, udp,
+                     _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
         {
-            control.Margin = new Thickness(0, 0, 8, 4);
+            control.Margin = new Thickness(0, 0, 6, 4);
             toolbar.Children.Add(control);
         }
         _search.TextChanged += (_, _) => FillProcesses();
@@ -82,30 +86,27 @@ internal sealed partial class CommunicationMapWindow : Window
         AutomationProperties.SetAutomationId(_processList, "MapProcesses");
         AutomationProperties.SetAutomationId(_status, "MapStatus");
 
-        var left = new DockPanel { Margin = new Thickness(8, 0, 8, 8) };
-        var heading = Label("通信中・待ち受け中のプロセス");
-        DockPanel.SetDock(heading, Dock.Top);
-        left.Children.Add(heading);
-        DockPanel.SetDock(_dropTarget, Dock.Bottom);
-        left.Children.Add(_dropTarget);
-        left.Children.Add(_processList);
-        var graph = new ScrollViewer { Content = _canvas, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
-        var split = new Grid { ColumnDefinitions = new("205,*,260") };
-        AddColumn(split, left, 0);
-        AddColumn(split, graph, 1);
-        AddColumn(split, new ScrollViewer { Content = _details }, 2);
-        var routes = new StackPanel { Margin = new Thickness(10, 4), Spacing = 4,
-            Children = { _gateways, Label("青：TCP  ·  橙：UDP  ｜  矢印：観測したデータの向き  ｜  S / C：待ち受けから推定した役割") } };
-        var history = new StackPanel { Margin = new Thickness(10, 4), Spacing = 3,
-            Children = { Label("直近の送受信イベント（本文なし）"), _timeline } };
-        var panel = new DockPanel();
-        DockPanel.SetDock(toolbar, Dock.Top);
-        DockPanel.SetDock(routes, Dock.Bottom);
-        DockPanel.SetDock(history, Dock.Bottom);
-        panel.Children.Add(toolbar);
-        panel.Children.Add(routes);
-        panel.Children.Add(history);
-        panel.Children.Add(split);
+        var split = new Grid { ColumnDefinitions = new("182,8,*,8,236") };
+        AddColumn(split, ProcessPane(), 0);
+        AddColumn(split, GraphPane(), 2);
+        AddColumn(split, DetailPane(), 4);
+
+        _timeline.Background = Brushes.Transparent;
+        _timeline.FontFamily = new FontFamily("Consolas, Yu Gothic UI");
+        var events = SectionTitle("送受信イベント（本文なし）");
+        events.Margin = new Thickness(10, 6, 10, 0);
+        var history = Card(new StackPanel { Spacing = 2, Children = { events, _timeline } });
+        history.Margin = new Thickness(0, 7, 0, 0);
+        _gateways.Classes.Add("map-muted");
+        _gateways.Margin = new Thickness(2, 4, 0, 0);
+        _status.Classes.Add("map-muted");
+        _status.Margin = new Thickness(2, 2, 0, 5);
+        var panel = new Grid { RowDefinitions = new("Auto,Auto,*,Auto,Auto"), Margin = new Thickness(8, 5, 8, 5) };
+        SetRow(panel, Card(toolbar), 0);
+        SetRow(panel, _status, 1);
+        SetRow(panel, split, 2);
+        SetRow(panel, history, 3);
+        SetRow(panel, _gateways, 4);
         return panel;
     }
 
@@ -205,6 +206,8 @@ internal sealed partial class CommunicationMapWindow : Window
         string signature = string.Join("|", graph.Nodes.Select(n => n.Key + ":" + string.Join(',', n.Pins.Select(p => p.Key + p.Status)))) +
             ";" + string.Join("|", graph.Edges.Select(e => e.Key + ":" + e.Server + ":" + e.Data));
         _graph = graph;
+        _mapCount.Text = graph.Nodes.Length == 0 ? "プロセス未選択" :
+            $"プロセス {graph.Nodes.Count(n => n.Process is not null)}   /   通信線 {graph.Edges.Length}";
         RefreshTimeline();
         if (force || signature != _lastRender)
         {

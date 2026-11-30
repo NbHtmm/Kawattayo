@@ -10,10 +10,6 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    private static readonly IBrush TcpBrush = new SolidColorBrush(Color.Parse("#267ED0"));
-    private static readonly IBrush UdpBrush = new SolidColorBrush(Color.Parse("#D28116"));
-    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.Parse("#E09820"));
-
     private void DrawGraph(MapGraph graph, bool reset)
     {
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset));
@@ -25,10 +21,10 @@ internal sealed partial class CommunicationMapWindow
             AddAt(new Point(25, 40), Label("左の一覧からプロセスを選択してください。"));
             return;
         }
-        AddAt(new Point(26, 1), Label("このPC"));
+        AddAt(new Point(26, 2), Hint("この PC"));
         if (graph.Nodes.Any(n => n.Key.StartsWith("remote:", StringComparison.Ordinal)))
         {
-            AddAt(new Point(618, 1), Label("外部"));
+            AddAt(new Point(618, 2), Hint("外部の通信相手"));
         }
         foreach (var edge in graph.Edges)
         {
@@ -43,9 +39,21 @@ internal sealed partial class CommunicationMapWindow
     private void DrawEdge(MapEdge edge, MapPoint[] points)
     {
         Point[] path = points.Select(p => new Point(p.X, p.Y)).ToArray();
-        IBrush color = _selected == edge.Key ? SelectionBrush : edge.Protocol == "UDP" ? UdpBrush : TcpBrush;
-        var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = _selected == edge.Key ? 3 : 2,
+        IBrush color = ProtocolBrush(edge.Protocol);
+        bool selected = _selected == edge.Key;
+        // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
+        if (selected)
+        {
+            _canvas.Children.Add(new Polyline { Points = path, Stroke = MapBrush(SelectionColor),
+                StrokeThickness = 6, Opacity = 0.45, IsHitTestVisible = false });
+        }
+        var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = selected ? 2.8 : 2,
             IsHitTestVisible = false };
+        // UDPは破線も使い、選択色やテーマに関係なくTCPと区別する。
+        if (edge.Protocol == "UDP")
+        {
+            stroke.StrokeDashArray = new Avalonia.Collections.AvaloniaList<double>(4, 2);
+        }
         _canvas.Children.Add(stroke);
         // 目に見える線より広い当たり判定にして、細い線でも選択できるようにする。
         var hit = new Polyline { Points = path, Stroke = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), StrokeThickness = 12 };
@@ -90,21 +98,24 @@ internal sealed partial class CommunicationMapWindow
         var label = Label(text);
         label.IsHitTestVisible = false;
         label.FontSize = 11;
-        AddAt(new Point(near.X > pin.X ? near.X : near.X - 8, pin.Y - 14), label);
+        label.Foreground = MapBrush(TcpColor);
+        AddAt(new Point(near.X > pin.X ? pin.X + 10 : pin.X - 18, pin.Y - 18), label);
     }
 
     private void DrawNode(MapNode node, MapBox box)
     {
-        var name = Label(node.Name);
+        var name = SectionTitle(node.Name);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.TextWrapping = TextWrapping.NoWrap;
         var button = new Button
         {
             Width = box.Width, Height = box.Height, Padding = new Thickness(14, 5),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
-            BorderBrush = _selected == node.Key ? SelectionBrush : TcpBrush, BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(10),
+            Background = MapBrush(_selected == node.Key ? SelectedSurface : node.Process is null ? RemoteSurface : Surface),
+            BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : Divider), BorderThickness = new Thickness(1.5),
             Content = new StackPanel { Spacing = 5,
-                Children = { name, Label(node.Process is { } p ? $"PID {p.Pid} · 通信口 {node.Pins.Length}" : $"通信口 {node.Pins.Length}") } }
+                Children = { Hint(node.Process is null ? "ネットワーク" : "ローカルプロセス"), name, Hint(node.Process is { } p ? $"PID {p.Pid}  /  ポート {node.Pins.Length}" : $"ポート {node.Pins.Length}") } }
         };
         AutomationProperties.SetName(button, node.Name);
         ToolTip.SetTip(button, node.Process?.Path ?? node.Name);
@@ -125,12 +136,12 @@ internal sealed partial class CommunicationMapWindow
         {
             var position = box.Pins[pin.Key];
             string key = PinSelection(node, pin);
-            IBrush color = pin.Protocol == "UDP" ? UdpBrush : TcpBrush;
+            IBrush color = ProtocolBrush(pin.Protocol);
             var dot = new Button
             {
                 Width = 12, Height = 12, Padding = new Thickness(0),
                 CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(2),
-                BorderBrush = color, Background = _selected == key ? SelectionBrush : Brushes.Transparent
+                BorderBrush = color, Background = MapBrush(_selected == key ? SelectionColor : CanvasSurface)
             };
             ToolTip.SetTip(dot, $"{PinText(node, pin)} · {pin.Status}");
             if (node.Pins.Length <= 8 && AliasKey(node, pin) is { } aliasKey &&
@@ -187,10 +198,10 @@ internal sealed partial class CommunicationMapWindow
             _selected?.StartsWith(n.Key + "/", StringComparison.Ordinal) == true);
         if (node is null)
         {
-            _details.Children.Add(Label("箱・ピン・線を選ぶと詳細を表示"));
+            _details.Children.Add(Hint("箱・ピン・線を選ぶと、接続先やポートの詳細が表示されます。"));
             return;
         }
-        _details.Children.Add(Label(node.Name));
+        _details.Children.Add(SectionTitle(node.Name));
         if (node.Process is { } process)
         {
             _details.Children.Add(Label($"PID {process.Pid}"));
@@ -222,7 +233,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void ShowEdge(MapGraph graph, MapEdge edge)
     {
-        _details.Children.Add(Label("選択した通信 · " + edge.Protocol));
+        _details.Children.Add(new TextBlock { Text = edge.Protocol, FontWeight = FontWeight.SemiBold, Foreground = ProtocolBrush(edge.Protocol) });
         var left = graph.Nodes.First(n => n.Key == edge.LeftNode);
         var right = graph.Nodes.First(n => n.Key == edge.RightNode);
         string arrow = edge.Data switch
@@ -232,7 +243,7 @@ internal sealed partial class CommunicationMapWindow
             MapDataDirection.ToLeft | MapDataDirection.ToRight => " ↔ ",
             _ => " ─ "
         };
-        _details.Children.Add(Label(left.Name + arrow + right.Name));
+        _details.Children.Add(SectionTitle(left.Name + arrow + right.Name));
         _details.Children.Add(new SelectableTextBlock { Text = edge.LeftPin + "\n" + edge.RightPin, TextWrapping = TextWrapping.Wrap });
         if (edge.Server != MapServer.Unknown)
         {

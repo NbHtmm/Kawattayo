@@ -1,0 +1,190 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
+
+namespace ShareFileWatch;
+
+internal sealed partial class CommunicationMapWindow
+{
+    private const string Surface = "Map.Surface";
+    private const string CanvasSurface = "Map.Canvas";
+    private const string Divider = "Map.Divider";
+    private const string Muted = "Map.Muted";
+    private const string AccentSurface = "Map.AccentSurface";
+    private const string AccentText = "Map.AccentText";
+    private const string GridDot = "Map.GridDot";
+    private const string TcpColor = "Map.Tcp";
+    private const string UdpColor = "Map.Udp";
+    private const string SelectionColor = "Map.Selection";
+    private const string SelectedSurface = "Map.SelectedSurface";
+    private const string RemoteSurface = "Map.RemoteSurface";
+    private readonly TextBlock _mapCount = Label("プロセス未選択"); //!< 現在の図に表示している件数
+
+    /// @brief 通信マップだけで配色を上書きし、共通設定のテーマに追従する。
+    private void InstallMapAppearance()
+    {
+        Resources.ThemeDictionaries[ThemeVariant.Light] = MapPalette(false);
+        Resources.ThemeDictionaries[ThemeVariant.Dark] = MapPalette(true);
+        Styles.Add(new Style(s => s.Is<Border>().Class("map-card"))
+        {
+            Setters = { new Setter(Border.BackgroundProperty, DesktopAppearance.Resource(Surface)),
+                new Setter(Border.BorderBrushProperty, DesktopAppearance.Resource(Divider)) }
+        });
+        Styles.Add(new Style(s => s.Is<TextBlock>().Class("map-muted"))
+        {
+            Setters = { new Setter(TextBlock.ForegroundProperty, DesktopAppearance.Resource(Muted)) }
+        });
+        Styles.Add(new Style(s => s.Is<Button>().Class("map-accent"))
+        {
+            Setters = { new Setter(Button.BackgroundProperty, DesktopAppearance.Resource(AccentSurface)),
+                new Setter(Button.ForegroundProperty, DesktopAppearance.Resource(AccentText)) }
+        });
+        ActualThemeVariantChanged += (_, _) => Render(true);
+    }
+
+    /// @brief 意味別に色を持たせ、選択色とTCP・UDPの識別を分ける。
+    private static ResourceDictionary MapPalette(bool dark) => new()
+    {
+        [Surface] = Brush.Parse(dark ? "#1D2633" : "#FFFFFF"),
+        [CanvasSurface] = Brush.Parse(dark ? "#141D2A" : "#F3F7FB"),
+        [Divider] = Brush.Parse(dark ? "#374557" : "#D6E0EC"),
+        [Muted] = Brush.Parse(dark ? "#AEC0D5" : "#52657A"),
+        [AccentSurface] = Brush.Parse(dark ? "#244361" : "#DCEEFF"),
+        [AccentText] = Brush.Parse(dark ? "#D2EBFF" : "#164D7C"),
+        [GridDot] = Brush.Parse(dark ? "#314055" : "#CFDCE9"),
+        [TcpColor] = Brush.Parse(dark ? "#65B9FB" : "#196DB6"),
+        [UdpColor] = Brush.Parse(dark ? "#F1B466" : "#A85E13"),
+        [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
+        [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
+        [RemoteSurface] = Brush.Parse(dark ? "#222D40" : "#EAF0F8")
+    };
+
+    /// @brief 描画準備と色見本で同じテーマのブラシを使う。
+    private IBrush MapBrush(string key) => Resources.TryGetResource(key, ActualThemeVariant, out var value)
+        && value is IBrush brush ? brush : Brushes.Transparent;
+
+    /// @brief プロトコル色は選択中も配線上に残す。
+    private IBrush ProtocolBrush(string protocol) => MapBrush(protocol == "UDP" ? UdpColor : TcpColor);
+
+    /// @brief ペイン間の余白と境界を統一する。
+    private static Border Card(Control child) => new()
+    {
+        Classes = { "map-card" }, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+        ClipToBounds = true, Child = child
+    };
+
+    /// @brief カードを分けず、各ペインの冒頭に短い見出しを置く。
+    private static TextBlock SectionTitle(string title) => new()
+    {
+        Text = title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
+    };
+
+    /// @brief 補足文の強さを見出しより落とす。
+    private static TextBlock Hint(string text)
+    {
+        var label = Label(text);
+        label.Classes.Add("map-muted");
+        return label;
+    }
+
+    /// @brief 左側にプロセス名とPIDを分けて表示し、一覧自体は伸縮させる。
+    private Control ProcessPane()
+    {
+        _processList.Background = Brushes.Transparent;
+        _processList.ItemTemplate = new FuncDataTemplate<MapProcessItem>((item, _) => item is null ? null :
+            new StackPanel { Spacing = 2, Children = {
+                new TextBlock { Text = item.Process.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                Hint($"PID {item.Process.Pid}") } });
+        var pane = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new Thickness(10) };
+        SetRow(pane, SectionTitle("プロセス"), 0);
+        _search.Width = double.NaN;
+        _search.Margin = new Thickness(0, 8, 0, 6);
+        SetRow(pane, _search, 1);
+        SetRow(pane, _processList, 2);
+        _dropTarget.Classes.Add("map-muted");
+        _dropTarget.Margin = new Thickness(0, 6, 0, 0);
+        SetRow(pane, _dropTarget, 3);
+        return Card(pane);
+    }
+
+    /// @brief 図の背景を描画と分離し、スクロール範囲に関係なく閲覧領域を覆う。
+    private Control GraphPane()
+    {
+        var view = new ScrollViewer
+        {
+            Content = _canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        var viewport = new Grid { Children = { new MapDotGrid(this), view } };
+        var legend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal };
+        AddLegend(legend, "● TCP", TcpColor);
+        AddLegend(legend, "◆ UDP", UdpColor);
+        AddLegend(legend, "→ 観測した向き", Muted);
+        AddLegend(legend, "S / C 推定した役割", Muted);
+        var panel = new Grid { RowDefinitions = new("Auto,*,Auto") };
+        var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,
+            Children = { SectionTitle("接続トポロジー"), _mapCount } };
+        _mapCount.Classes.Add("map-muted");
+        SetRow(panel, heading, 0);
+        SetRow(panel, viewport, 1);
+        SetRow(panel, legend, 2);
+        return Card(panel);
+    }
+
+    /// @brief 色と記号を併記し、色だけに意味を持たせない。
+    private void AddLegend(WrapPanel panel, string text, string resource)
+    {
+        var label = Label(text);
+        label.Margin = new Thickness(0, 0, 12, 2);
+        label.Foreground = MapBrush(resource);
+        ActualThemeVariantChanged += (_, _) => label.Foreground = MapBrush(resource);
+        panel.Children.Add(label);
+    }
+
+    /// @brief 右の詳細欄は、見出しを残したまま中身だけをスクロールする。
+    private Control DetailPane()
+    {
+        var header = SectionTitle("インスペクター");
+        header.Margin = new Thickness(10, 8, 10, 0);
+        var pane = new Grid { RowDefinitions = new("Auto,*") };
+        SetRow(pane, header, 0);
+        SetRow(pane, new ScrollViewer { Content = _details }, 1);
+        return Card(pane);
+    }
+
+    /// @brief ボタンを追加する際に各行のサイズ指定を重複させない。
+    private static void SetRow(Grid grid, Control control, int row)
+    {
+        Grid.SetRow(control, row);
+        grid.Children.Add(control);
+    }
+
+    /// @brief 枠に収まる点だけ描き、点を個別のUI要素にしない。
+    private sealed class MapDotGrid : Control
+    {
+        private readonly CommunicationMapWindow _owner;
+        internal MapDotGrid(CommunicationMapWindow owner)
+        {
+            _owner = owner;
+            ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+        }
+
+        public override void Render(DrawingContext context)
+        {
+            var area = new Rect(Bounds.Size);
+            context.FillRectangle(_owner.MapBrush(CanvasSurface), area);
+            var dot = _owner.MapBrush(GridDot);
+            for (double y = 12; y < area.Height; y += 18)
+            {
+                for (double x = 12; x < area.Width; x += 18)
+                {
+                    context.DrawEllipse(dot, null, new Point(x, y), 0.8, 0.8);
+                }
+            }
+        }
+    }
+}
