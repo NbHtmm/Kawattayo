@@ -6,7 +6,7 @@ internal static class Program
 {
     private const string Usage = """
         Kawattayo-cli
-          checkpoint create --name NAME --root ABSOLUTE_PATH [--no-recursive] [--exclude GLOB ...]
+          checkpoint create --name NAME --root ABSOLUTE_PATH [--root ABSOLUTE_PATH ...] [--no-recursive] [--exclude GLOB ...]
           checkpoint list
           diff --checkpoint ID_OR_NAME [--json]
           collect --checkpoint ID_OR_NAME --output DIRECTORY [--json]
@@ -32,13 +32,20 @@ internal static class Program
     {
         if (args is ["checkpoint", "list"])
         {
-            foreach (var item in points.List()) outputWriter.WriteLine($"{item.Id}\t{item.Name} ｜ {item.At.ToLocalTime():yyyy/MM/dd HH:mm:ss} ｜ {item.Root}");
+            foreach (var item in points.List()) outputWriter.WriteLine($"{item.Id}\t{item.Name} ｜ {item.At.ToLocalTime():yyyy/MM/dd HH:mm:ss} ｜ {CheckpointTargets.ScopeText(item)}");
             return 0;
         }
         if (args is ["checkpoint", "create", .. var fields])
         {
             var o = new Options(fields, ["--name", "--root", "--exclude"], ["--no-recursive"]);
-            var point = points.Create(o.One("--name"), o.One("--root"), !o.Has("--no-recursive"), string.Join('\n', o.All("--exclude")), stop);
+            var root = o.One("--root");
+            var roots = o.All("--root");
+            var name = o.One("--name");
+            var recursive = !o.Has("--no-recursive");
+            var exclusions = string.Join('\n', o.All("--exclude"));
+            var point = roots.Count > 1 || File.Exists(root)
+                ? points.CreateTargets(name, roots, recursive, exclusions, stop)
+                : points.Create(name, root, recursive, exclusions, stop);
             outputWriter.WriteLine(point.Id);
             return 0;
         }
@@ -85,7 +92,7 @@ internal static class Program
             DifferenceKind.Added => "追加", DifferenceKind.Updated => "更新",
             DifferenceKind.Deleted => "削除", _ => "確認不能"
         };
-        return $"{kind} ｜ {(change.Relative.Length == 0 ? "対象フォルダ" : change.Relative)}" +
+        return $"{kind} ｜ {(change.TargetLabel is { } label ? label + " ｜ " : "")}{(change.Relative.Length == 0 ? "対象フォルダ" : change.Relative)}" +
             (change.Error is null ? "" : " ｜ " + change.Error);
     }
 
@@ -97,6 +104,7 @@ internal static class Program
             writer.WriteStartObject();
             writer.WriteString("path", change.Relative);
             writer.WriteString("kind", change.Kind.ToString().ToLowerInvariant());
+            if (change.TargetLabel is { } label) writer.WriteString("target", label);
             if (change.Error is not null) writer.WriteString("error", change.Error);
             writer.WriteEndObject();
         }
@@ -146,7 +154,7 @@ internal static class Program
                     value = args[++i];
                 else throw new ArgumentException("引数を確認してください：" + key);
                 if (!values.TryGetValue(key, out var list)) values[key] = list = [];
-                else if (key != "--exclude") throw new ArgumentException(key + " が複数回指定されています。");
+                else if (key is not ("--exclude" or "--root")) throw new ArgumentException(key + " が複数回指定されています。");
                 list.Add(value);
             }
         }

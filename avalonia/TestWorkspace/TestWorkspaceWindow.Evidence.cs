@@ -137,10 +137,7 @@ internal sealed partial class TestWorkspaceWindow
             if (Active is null)
             {
                 options.Add(new() { Content = "試験開始時の状態（自動）" });
-                var rules = FileExclusions.Parse(_preferences.EvidenceExclusions);
-                options.AddRange(available.Where(p => _preferences.EvidenceRoots.Length == 1 &&
-                    string.Equals(p.Root, _preferences.EvidenceRoots[0], StringComparison.OrdinalIgnoreCase) &&
-                    p.Recursive == _preferences.EvidenceRecursive && FileExclusions.Same(p.Exclusions, rules)).Select(BaselineOption));
+                options.AddRange(available.Select(BaselineOption));
             }
             else
             {
@@ -158,8 +155,8 @@ internal sealed partial class TestWorkspaceWindow
 
     private static ListBoxItem BaselineOption(CheckpointInfo p)
     {
-        var row = new ListBoxItem { Content = $"{p.Name} / {p.At.ToLocalTime():MM/dd HH:mm}", Tag = p };
-        ToolTip.SetTip(row, $"{p.Root}\n再帰：{p.Recursive}　除外：{string.Join(", ", p.Exclusions)}");
+        var row = new ListBoxItem { Content = $"{p.Name} / {p.TargetCount}対象 / {p.At.ToLocalTime():MM/dd HH:mm}", Tag = p };
+        ToolTip.SetTip(row, $"{CheckpointTargets.ScopeText(p)}\n再帰：{p.Recursive}　除外：{string.Join(", ", p.Exclusions)}");
         return row;
     }
 

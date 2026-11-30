@@ -21,9 +21,9 @@ internal sealed partial class TestWorkspaceWindow
             else if (_preferences.EvidenceRoots.Length > 0)
             {
                 _status.Text = "収集基準を作成中…";
-                run.Baselines = await Task.Run(() => _preferences.EvidenceRoots.Select(root =>
-                    _checkpoints.Create($"試験 {item.Id} / {run.Number} / {Path.GetFileName(root)}", root,
-                        _preferences.EvidenceRecursive, _preferences.EvidenceExclusions, stop).Id).ToArray(), stop);
+                var baseline = await Task.Run(() => _checkpoints.CreateTargets($"試験 {item.Id} / {run.Number}",
+                    _preferences.EvidenceRoots, _preferences.EvidenceRecursive, _preferences.EvidenceExclusions, stop), stop);
+                run.Baselines = [baseline.Id];
             }
             if (_preferences.GitDirectory.Length > 0)
             {
@@ -58,11 +58,17 @@ internal sealed partial class TestWorkspaceWindow
         var exclusions = new TextBox { Text = _preferences.EvidenceExclusions, AcceptsReturn = true, MinHeight = 55 };
         var git = new TextBox { Text = _preferences.GitDirectory };
         var recursive = new CheckBox { Content = "サブフォルダを含める", IsChecked = _preferences.EvidenceRecursive };
-        var hint = Label("変更は次に開始する試行から適用します。収集元は1行に1フォルダです。");
+        var hint = Label("変更は次に開始する試行から適用します。収集元は1行に1フォルダまたは1ファイルです。");
         var dialog = Dialog("試験の収集元とGit設定", 670, 530);
         var pick = Button("収集元を追加…", async () =>
         {
             var selected = await dialog.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = true });
+            var paths = selected.Select(f => f.TryGetLocalPath()).OfType<string>();
+            roots.Text = string.Join(Environment.NewLine, Lines(roots.Text).Concat(paths).Distinct(StringComparer.OrdinalIgnoreCase));
+        });
+        var pickFile = Button("ファイルを追加…", async () =>
+        {
+            var selected = await dialog.StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true });
             var paths = selected.Select(f => f.TryGetLocalPath()).OfType<string>();
             roots.Text = string.Join(Environment.NewLine, Lines(roots.Text).Concat(paths).Distinct(StringComparer.OrdinalIgnoreCase));
         });
@@ -85,7 +91,7 @@ internal sealed partial class TestWorkspaceWindow
             return Task.CompletedTask;
         });
         dialog.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 6, Children =
-            { hint, Label("収集元"), roots, pick, recursive, Label("除外パターン"), exclusions, Label("Gitリポジトリ（任意）"), git, Bar(gitPick, save) } } };
+            { hint, Label("収集元"), roots, Bar(pick, pickFile), recursive, Label("除外パターン"), exclusions, Label("Gitリポジトリ（任意）"), git, Bar(gitPick, save) } } };
         if (!await dialog.ShowDialog<bool>(this)) return;
         _preferences.EvidenceRoots = Lines(roots.Text).Select(x => Path.TrimEndingDirectorySeparator(Path.GetFullPath(x)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

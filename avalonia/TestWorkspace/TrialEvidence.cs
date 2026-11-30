@@ -93,17 +93,19 @@ internal static class TrialEvidence
     private static void AddCaptureRows(Checkpoints service, string baseline, string location, string output, List<TrialArtifact> rows, CancellationToken stop)
     {
         var (info, changes) = service.Compare(baseline, stop);
-        var copies = service.Collect(info, changes, location, stop)
-            .ToDictionary(x => x.Source, StringComparer.OrdinalIgnoreCase);
+        var copies = service.Collect(info, changes, location, stop);
+        int copyIndex = 0;
         foreach (var change in changes)
         {
-            string name = location == output ? change.Relative : Path.Combine(Path.GetFileName(info.Root) + " [" + baseline[..8] + "]", change.Relative);
+            var relative = info.ExportRelative(change);
+            string name = location == output ? relative : Path.Combine(info.TargetAt(0).Leaf + " [" + baseline[..8] + "]", relative);
             if (!change.CanDownload)
             {
                 rows.Add(new(name, "", change.Kind == DifferenceKind.Deleted ? "削除・記録のみ" : "確認不可", change.Error, change.Kind.ToString()));
                 continue;
             }
-            copies.TryGetValue(Path.GetFullPath(Path.Combine(info.Root, change.Relative)), out var copy);
+            // LocalDownloads returns results in request order, even for overlapping targets or canceled copies.
+            var copy = copies[copyIndex++];
             rows.Add(copy?.Saved is { } saved
                 ? new(name, Path.GetRelativePath(output, saved), "収集済み", null, change.Kind.ToString())
                 : new(name, "", "収集失敗", copy?.Error, change.Kind.ToString()));

@@ -27,8 +27,10 @@ public class TrialEvidenceTests
         }
     }
 
-    [Fact]
-    public void Collect_FromTwoRootsPreservesDistinctCopiesAndEarlierCaptures()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Collect_FromTwoRootsPreservesDistinctCopiesAndEarlierCaptures(bool grouped)
     {
         var stop = TestContext.Current.CancellationToken;
         var folder = Path.Combine(Path.GetTempPath(), "KawattayoCaptureTest-" + Guid.NewGuid().ToString("N"));
@@ -42,7 +44,8 @@ public class TrialEvidenceTests
                 new WindowsCheckpointScanner(_ => false), new LocalDownloads(), TimeProvider.System);
             var removed = Path.Combine(first, "removed.txt");
             File.WriteAllText(removed, "gone");
-            var ids = new[] { service.Create("one", first, true, "", stop).Id, service.Create("two", second, true, "", stop).Id };
+            var ids = grouped ? new[] { service.CreateTargets("both", [first, second], true, "", stop).Id }
+                : [service.Create("one", first, true, "", stop).Id, service.Create("two", second, true, "", stop).Id];
             File.Delete(removed);
             File.WriteAllText(Path.Combine(first, "same.log"), "one");
             File.WriteAllText(Path.Combine(second, "same.log"), "two");

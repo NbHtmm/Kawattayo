@@ -100,11 +100,11 @@ function Invoke-SctCollectorCreation([string]$Package,[string]$Work) {
             if (!$restart) {
                 Set-SctCollectorText $view 'チェックポイント名' $checkpointName
                 Set-SctCollectorText $view '除外パターン' '*.tmp'
-                Invoke-SctUiButton $view '参照…'
+                Invoke-SctUiButton $view 'フォルダを追加…'
                 $picker = Wait-SctUi 'collector source picker' { Get-SctOwnedWindow $p.Id '比較するフォルダ' }
                 Submit-SctNativePicker $picker $p.Id $source
                 [void](Wait-SctUi 'exact chosen source' {
-                    $field = Get-SctUiLabel $view '比較対象フォルダ'
+                    $field = Get-SctUiLabel $view '比較対象パス'
                     if ($field -and $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $source) { $true }
                 })
                 Invoke-SctUiButton $view 'チェックポイントを作成'

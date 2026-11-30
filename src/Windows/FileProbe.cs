@@ -136,6 +136,7 @@ internal static class FileProbe
 
     /// @brief 列挙した名前とファイル属性の組。
     internal sealed record DirectoryEntry(string Name, bool IsFolder, Fingerprint Fingerprint);
+    internal sealed class DirectoryEntryLimitException() : IOException("一度に列挙できる項目数の安全上限を超えました。");
 
     // 一覧照会のハンドルは一つのフォルダを読み終えた時点で閉じる。
     /// @brief 直下の項目を列挙し、検索ハンドルを解放する。
@@ -169,7 +170,7 @@ internal static class FileProbe
                 // 列挙上限を超えたら途中までの一覧で差分を判定しない。
                 if (items.Count >= maxEntries)
                 {
-                    throw new IOException("一度に列挙できる項目数の安全上限を超えました。");
+                    throw new DirectoryEntryLimitException();
                 }
 
                 items.Add(new(data.Name, (data.Attributes & DirectoryAttribute) != 0, new(

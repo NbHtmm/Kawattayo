@@ -14,7 +14,12 @@ internal sealed class SqliteCheckpointRepository(string database, Func<string, b
         using var db = new InventoryDb(database, create: true);
         var (info, files) = db.ReadCheckpoint(id, stop);
         // 旧版で記録された内部ファイルも、今回から「削除」と誤判定しない。
-        foreach (var name in files.Keys.Where(path => isInternalFile(Path.Combine(info.Root, path))).ToArray())
+        foreach (var name in files.Keys.Where(key =>
+        {
+            stop.ThrowIfCancellationRequested();
+            var (index, relative) = CheckpointTargets.Split(info, key);
+            return isInternalFile(CheckpointTargets.SourcePath(info.TargetAt(index), relative));
+        }).ToArray())
             files.Remove(name);
         return (info, files);
     }

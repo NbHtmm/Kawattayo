@@ -11,7 +11,9 @@ internal sealed class CollectorWindow : Window
     private readonly Checkpoints checkpoints;
     private readonly ComboBox saved = new() { MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBox name = new() { PlaceholderText = "例：試験前" };
-    private readonly TextBox root = new() { PlaceholderText = @"ローカルフォルダまたは \\server\share" };
+    private readonly TextBox root = new() { PlaceholderText = "1行に1パス。フォルダ・ファイルを混在できます", AcceptsReturn = true, Height = 88 };
+    private readonly ComboBox targetFilter = new() { IsVisible = false, MinWidth = 160 };
+    private CheckpointDifference[] previewChanges = [];
     private readonly TextBox exclusions = new() { PlaceholderText = "1行に1パターン（例：~$*）", AcceptsReturn = true, Height = 52 };
     private readonly CheckBox recursive = new() { IsChecked = true, Content = "配下のフォルダも比較する" };
     private readonly ListBox results = new() { SelectionMode = SelectionMode.Multiple };
@@ -30,14 +32,14 @@ internal sealed class CollectorWindow : Window
         this.checkpoints = checkpoints;
         // Placeholders disappear after input; keep the fields named for assistive technology.
         Avalonia.Automation.AutomationProperties.SetName(name, "チェックポイント名");
-        Avalonia.Automation.AutomationProperties.SetName(root, "比較対象フォルダ");
+        Avalonia.Automation.AutomationProperties.SetName(root, "比較対象パス");
         Avalonia.Automation.AutomationProperties.SetName(exclusions, "除外パターン");
         saved.ItemTemplate = new FuncDataTemplate<CheckpointInfo>((item, _) => item is null ? null : new TextBlock { Text = CheckpointLabels.Describe(item) });
         results.ItemTemplate = new FuncDataTemplate<CheckpointDifference>((item, _) => item is null ? null : new TextBlock { Text = CheckpointLabels.Describe(item) });
         Title = "かわったよ · 差分収集";
         using (var icon = GetType().Assembly.GetManifestResourceStream("collector.ico"))
             if (icon is not null) Icon = new WindowIcon(icon);
-        Width = 820; Height = 630; MinWidth = 480; MinHeight = 460;
+        Width = 900; Height = 680; MinWidth = 540; MinHeight = 510;
         create = Command("チェックポイントを作成", Create);
         compare = Command("比較", () => Run(stop => Compare(
             saved.SelectedItem as CheckpointInfo, ClearPreview,
@@ -46,25 +48,27 @@ internal sealed class CollectorWindow : Window
             (info, changes, message) =>
             {
                 preview = info;
-                results.ItemsSource = changes;
+                previewChanges = changes;
+                targetFilter.ItemsSource = new[] { "すべての対象" }.Concat(Enumerable.Range(0, info.TargetCount).Select(info.BucketAt)).ToArray();
+                targetFilter.SelectedIndex = 0;
+                targetFilter.IsVisible = info.TargetCount > 1;
+                ApplyTargetFilter();
                 status.Text = message;
             }, stop)));
         collect = Command("選択分をダウンロード…", Collect);
         reload = Command("一覧を再読込", async () => await Run(stop => Reload(stop)));
         cancel = Command("中止", () => { work?.Cancel(); return Task.CompletedTask; });
-        var browse = Command("参照…", async () =>
-        {
-            string? folder = await PickFolder("比較するフォルダ");
-            if (folder is not null) root.Text = folder;
-        });
+        var browse = Command("フォルダを追加…", () => AddTargets(false));
+        var browseFiles = Command("ファイルを追加…", () => AddTargets(true));
         var fields = new StackPanel { Spacing = 5, Children =
         {
             new TextBlock { Text = "1. チェックポイントを作る", FontWeight = Avalonia.Media.FontWeight.SemiBold },
-            name, new DockPanel { LastChildFill = true, Children = { Right(browse), root } },
+            name, new WrapPanel { Children = { browse, browseFiles } }, root,
             recursive, exclusions, create,
             new TextBlock { Text = "2. チェックポイントと比較する", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold },
             new DockPanel { LastChildFill = true, Children = { Right(compare), Right(reload), saved } },
-            new TextBlock { Text = "3. 一覧からダウンロードする項目を選ぶ", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold }
+            new TextBlock { Text = "3. 一覧からダウンロードする項目を選ぶ", Margin = new Thickness(0, 7, 0, 0), FontWeight = Avalonia.Media.FontWeight.SemiBold },
+            targetFilter
         }};
         var bottom = new StackPanel { Spacing = 6, Children =
         {
@@ -82,6 +86,8 @@ internal sealed class CollectorWindow : Window
         Opened += async (_, _) => await Run(stop => Reload(stop));
         Closing += (_, e) => { if (RestoreBusy?.Invoke() == true) e.Cancel = true; else work?.Cancel(); };
         saved.SelectionChanged += (_, _) => { ClearPreview(); UpdateButtons(); };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(targetFilter, "CollectorTargetFilter");
+        targetFilter.SelectionChanged += (_, _) => ApplyTargetFilter();
         results.SelectionChanged += (_, _) => UpdateButtons();
         UpdateButtons();
     }
@@ -135,9 +141,10 @@ internal sealed class CollectorWindow : Window
 
     private Task Create() => Run(async stop =>
     {
-        string label = name.Text ?? "", path = root.Text ?? "", filters = exclusions.Text ?? "";
+        string label = name.Text ?? "", filters = exclusions.Text ?? "";
         bool nested = recursive.IsChecked == true;
-        var value = await Task.Run(() => checkpoints.Create(label, path, nested, filters, stop), stop);
+        var paths = TargetLines();
+        var value = await Task.Run(() => checkpoints.CreateTargets(label, paths, nested, filters, stop), stop);
         await Reload(stop, value.Id);
     });
 
@@ -183,8 +190,32 @@ internal sealed class CollectorWindow : Window
     private void ClearPreview()
     {
         preview = null;
+        previewChanges = [];
+        targetFilter.IsVisible = false;
         results.ItemsSource = null;
     }
+
+    private void ApplyTargetFilter()
+    {
+        if (preview is null) return;
+        int index = targetFilter.SelectedIndex - 1;
+        results.ItemsSource = index < 0 ? previewChanges : previewChanges.Where(x => x.TargetIndex == index).ToArray();
+    }
+
+    private string[] TargetLines() => (root.Text ?? "").Split(['\r', '\n'],
+        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    private Task AddTargets(bool files) => Run(async stop =>
+    {
+        IReadOnlyList<IStorageItem> selected = files
+            ? await StorageProvider.OpenFilePickerAsync(new() { Title = "比較するファイル", AllowMultiple = true })
+            : await StorageProvider.OpenFolderPickerAsync(new() { Title = "比較するフォルダ", AllowMultiple = true });
+        stop.ThrowIfCancellationRequested();
+        var added = selected.Select(x => x.TryGetLocalPath()).OfType<string>().ToArray();
+        if (added.Length != 0)
+            root.Text = string.Join(Environment.NewLine, TargetLines().Concat(added).Distinct(StringComparer.OrdinalIgnoreCase));
+        status.Text = $"作成前の対象：{TargetLines().Length:N0}件";
+    });
 
     private async Task Run(Func<CancellationToken, Task> action)
     {

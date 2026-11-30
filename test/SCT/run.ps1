@@ -18,6 +18,7 @@
 . (Join-Path $PSScriptRoot 'PickerRegistration.ps1')
 . (Join-Path $PSScriptRoot 'HookScenario.ps1')
 . (Join-Path $PSScriptRoot 'CollectorScenario.ps1')
+. (Join-Path $PSScriptRoot 'CollectorMultiTarget.ps1')
 . (Join-Path $PSScriptRoot 'TrialRestoreScenario.ps1')
 
 $ErrorActionPreference = 'Stop'
@@ -114,7 +115,7 @@ try {
         $desktopReady = $true
     } catch {
         $message = $_.Exception.Message
-        foreach ($id in 'SCT-GUI-001','SCT-GUI-002','SCT-GUI-004','SCT-GUI-005','SCT-GUI-006','SCT-GUI-008','SCT-GUI-009','SCT-GUI-010','SCT-GUI-011','SCT-GUI-012','SCT-GUI-013','SCT-GUI-014','SCT-GUI-016','SCT-GUI-017','SCT-GUI-018','SCT-GUI-019','SCT-GUI-020','SCT-GUI-021','SCT-GUI-022','SCT-GUI-023','SCT-GUI-024','SCT-TW-05','SCT-TW-06','SCT-TW-07','SCT-PERSIST-001','SCT-PERSIST-002','SCT-PERSIST-003','SCT-PERSIST-004','SCT-HOOK-001','SCT-HOOK-002','SCT-HOOK-003') {
+        foreach ($id in 'SCT-GUI-001','SCT-GUI-002','SCT-GUI-004','SCT-GUI-005','SCT-GUI-006','SCT-GUI-008','SCT-GUI-009','SCT-GUI-010','SCT-GUI-011','SCT-GUI-012','SCT-GUI-013','SCT-GUI-014','SCT-GUI-016','SCT-GUI-017','SCT-GUI-018','SCT-GUI-019','SCT-GUI-020','SCT-GUI-021','SCT-GUI-022','SCT-GUI-023','SCT-GUI-024','SCT-TW-05','SCT-TW-06','SCT-TW-07','SCT-TW-08','SCT-PERSIST-001','SCT-PERSIST-002','SCT-PERSIST-003','SCT-PERSIST-004','SCT-HOOK-001','SCT-HOOK-002','SCT-HOOK-003') {
             $results.Add(@{ id = $id; outcome = 'BLOCKED'; error = $message })
             Write-Host "BLOCKED ${id}: $message"
         }
@@ -171,6 +172,7 @@ try {
         Invoke-Case 'SCT-GUI-023' { Invoke-SctCollectorCreation $package (Join-Path $out 'SCT-GUI-023') }
         Invoke-Case 'SCT-GUI-024' { Invoke-SctHelpLicenses $package (Join-Path $out 'SCT-GUI-024') }
         Invoke-Case 'SCT-TW-05' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-05') }
+        Invoke-Case 'SCT-TW-08' { Invoke-SctCollectorMultiTarget $package (Join-Path $out 'SCT-TW-08') }
         Invoke-Case 'SCT-TW-07' { Invoke-SctTrialResult $package (Join-Path $out 'SCT-TW-07') }
         Invoke-Case 'SCT-TW-06' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-06') -Stale }
         Invoke-Case 'SCT-GUI-022' { Invoke-SctClearDeleted $package (Join-Path $out 'SCT-GUI-022') }
@@ -275,6 +277,11 @@ try {
             if ($result.id -eq 'SCT-GUI-024') {
                 $result.testCode = 'test/SCT/HelpLicenses.ps1'
                 $log = 'SCT-GUI-024/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-TW-08') {
+                $result.testCode = 'test/SCT/CollectorMultiTarget.ps1'
+                $log = 'SCT-TW-08/observations.txt'
                 if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
             }
             if ($result.id -eq 'SCT-TW-07') {
