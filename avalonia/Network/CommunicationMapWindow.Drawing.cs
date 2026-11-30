@@ -72,7 +72,7 @@ internal sealed partial class CommunicationMapWindow
             _canvas.Children.Add(new Polyline { Points = path, Stroke = MapBrush(SelectionColor),
                 StrokeThickness = 6, Opacity = 0.45, IsHitTestVisible = false });
         }
-        var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = selected ? 2.8 : 2,
+        var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = selected ? 3 : 2.35,
             IsHitTestVisible = false };
         // UDPは破線も使い、選択色やテーマに関係なくTCPと区別する。
         if (edge.Protocol == "UDP")
@@ -138,7 +138,8 @@ internal sealed partial class CommunicationMapWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(10),
             Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : Surface),
-            BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : Divider), BorderThickness = new Thickness(1.5),
+            BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : IsExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
+            BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
             Content = new StackPanel { Spacing = 5,
                 Children = { ScopeLabel(NodeScope(node), IsExternal(node)), name, NodePortSummary(node) } }
         };

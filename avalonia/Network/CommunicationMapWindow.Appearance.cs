@@ -21,6 +21,8 @@ internal sealed partial class CommunicationMapWindow
     private const string UdpColor = "Map.Udp";
     private const string SelectionColor = "Map.Selection";
     private const string SelectedSurface = "Map.SelectedSurface";
+    private const string LocalNodeBorder = "Map.LocalNodeBorder";
+    private const string RemoteNodeBorder = "Map.RemoteNodeBorder";
     private const string LocalScopeColor = "Map.LocalScope";
     private const string RemoteScopeColor = "Map.RemoteScope";
     private const string ObserveActiveColor = "Map.ObserveActive";
@@ -73,12 +75,14 @@ internal sealed partial class CommunicationMapWindow
         [UdpColor] = Brush.Parse(dark ? "#FFBC62" : "#9D420D"),
         [SelectionColor] = Brush.Parse(dark ? "#54DFC4" : "#0A766D"),
         [SelectedSurface] = Brush.Parse(dark ? "#1F3B3D" : "#DBF2EE"),
+        [LocalNodeBorder] = Brush.Parse(dark ? "#6F99BA" : "#527DA3"),
+        [RemoteNodeBorder] = Brush.Parse(dark ? "#AC91D1" : "#8663AB"),
         [LocalScopeColor] = Brush.Parse(dark ? "#8BCBF9" : "#275B89"),
         [RemoteScopeColor] = Brush.Parse(dark ? "#D3B8FF" : "#654389"),
         [ObserveActiveColor] = Brush.Parse(dark ? "#70E0A4" : "#176A42"),
         [ObserveWarningColor] = Brush.Parse(dark ? "#FFC978" : "#8C4409"),
-        [RemoteZone] = Brush.Parse(dark ? "#2F2441" : "#EDE2F8"),
-        [RemoteSurface] = Brush.Parse(dark ? "#403152" : "#F7F0FE")
+        [RemoteZone] = Brush.Parse(dark ? "#291F38" : "#EEE5F9"),
+        [RemoteSurface] = Brush.Parse(dark ? "#433356" : "#FFFAFF")
     };
 
     /// @brief 描画準備と色見本で同じテーマのブラシを使う。
