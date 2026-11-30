@@ -76,7 +76,9 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
         }
 
         $observed = Wait-SctUi 'recorded hook invocation' {
-            if ([IO.File]::Exists($log)) { [IO.File]::ReadAllText($log) }
+            if ([IO.File]::Exists($log)) {
+                try { [IO.File]::ReadAllText($log) } catch [IO.IOException] { return }
+            }
         }
         $lines = @($observed.TrimEnd() -split "\r?\n")
         $values = @($lines[0].Split('|') | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })

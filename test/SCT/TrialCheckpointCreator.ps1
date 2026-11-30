@@ -182,7 +182,7 @@ function Assert-SctEvidenceDiff($Process,$Trial,[string]$Work,[string]$First) {
     $log = Join-Path $Work 'comparison fixture/args.txt'
     [void](Wait-SctUi 'right click diff launched with both historical captures' {
         if (!(Test-Path -LiteralPath $log)) { return }
-        $argsRead = [IO.File]::ReadAllLines($log)
+        try { $argsRead = [IO.File]::ReadAllLines($log) } catch [IO.IOException] { return }
         if ($argsRead.Length -ne 5 -or ($argsRead[0..2] -join ' ') -cne '/wl /wr /u') { return }
         if ($argsRead[3] -ieq $argsRead[4] -or
             [IO.Path]::GetFileName($argsRead[3]) -ne 'startup.log' -or [IO.Path]::GetFileName($argsRead[4]) -ne 'startup.log') { return }
