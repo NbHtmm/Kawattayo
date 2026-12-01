@@ -21,13 +21,23 @@ public sealed class CommunicationMapPreferencesTests
         using var temporary = new SettingsFixture();
         var preferences = new CommunicationMapPreferences
         {
-            Display = new(6, false, true, false, false, AlwaysObserve: true, PreferStraightLinks: false),
+            Display = new(6, false, true, false, false, AlwaysObserve: true, TraceVisibleHosts: true, PreferStraightLinks: false),
             Groups = new() { ["試験"] = ["sample.exe"] }
         };
         CommunicationMapSettings.Save(preferences, temporary.Path);
         var reloaded = CommunicationMapSettings.Load(temporary.Path);
         Assert.Equal(preferences.Display, reloaded.Display);
         Assert.Equal("sample.exe", Assert.Single(reloaded.Groups["試験"]));
+    }
+
+    [Fact]
+    public void Load_DoesNotWidenAnOptInThatOnlyCoveredRegisteredAddresses()
+    {
+        using var temporary = new SettingsFixture();
+        File.WriteAllText(temporary.Path, """{"Aliases":{},"Groups":{},"Display":{"AutoTrace":true,"TraceTargets":"192.0.2.1","AlwaysObserve":true}}""");
+        var display = CommunicationMapSettings.Load(temporary.Path).Display;
+        Assert.False(display.TraceVisibleHosts);
+        Assert.True(display.AlwaysObserve);
     }
 
     [Fact]

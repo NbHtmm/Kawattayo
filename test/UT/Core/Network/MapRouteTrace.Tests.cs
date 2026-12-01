@@ -6,17 +6,20 @@ namespace ShareFileWatch.Tests;
 public sealed class MapRouteTraceTests
 {
     [Theory]
-    [InlineData("192.0.2.8; 2001:db8::8", true, 2)]
-    [InlineData("::ffff:192.0.2.8, 192.0.2.8", true, 1)]
-    [InlineData("127.0.0.1", false, 0)]
-    [InlineData("224.0.0.1", false, 0)]
-    [InlineData("192.0.2.0/24", false, 0)]
-    [InlineData("example.invalid", false, 0)]
-    public void TryParseTargets_AcceptsOnlyExplicitUnicastAddresses(string text, bool expected, int count)
-    {
-        Assert.Equal(expected, MapRouteTrace.TryParseTargets(text, out var targets));
-        Assert.Equal(count, targets.Count);
-    }
+    [InlineData("192.168.1.50", true)]
+    [InlineData("203.0.113.18", true)]
+    [InlineData("2001:db8::8", true)]
+    [InlineData("fe80::1%3", true)]
+    [InlineData("fe80::1", false)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("::ffff:127.0.0.1", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("::", false)]
+    [InlineData("224.0.0.1", false)]
+    [InlineData("255.255.255.255", false)]
+    [InlineData("ff02::1", false)]
+    public void CanProbe_AllowsObservedUnicastWithoutAnAllowList(string address, bool expected) =>
+        Assert.Equal(expected, MapRouteTrace.CanProbe(IPAddress.Parse(address)));
 
     [Fact]
     public void Parse_IdentifiesIntermediateRouterTimeoutAndDestination()

@@ -10,27 +10,6 @@ internal sealed record MapTraceHop(int Number, IPAddress? Address);
 internal static class MapRouteTrace
 {
     internal const int MaxHops = 16;
-    internal const int MaxTargets = 16;
-
-    /// @brief 明示登録した単独IPのみを許可する。CIDR・ホスト名・ブロードキャストは対象外。
-    internal static bool TryParseTargets(string? value, out HashSet<IPAddress> targets)
-    {
-        var entries = (value ?? "").Split([' ', '\r', '\n', '\t', ',', ';'], StringSplitOptions.RemoveEmptyEntries);
-        targets = [];
-        foreach (string token in entries)
-        {
-            if (!TryLiteral(token, out var ip) || !CanProbe(ip))
-            {
-                return false;
-            }
-            targets.Add(ip);
-            if (targets.Count > MaxTargets)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
 
     private static bool TryLiteral(string token, out IPAddress ip)
     {
@@ -43,14 +22,18 @@ internal static class MapRouteTrace
         return false;
     }
 
-    private static bool CanProbe(IPAddress address)
+
+    /// @brief 宛先にならない特殊アドレスだけ除外する。LANや公開IPを個別に登録する必要はない。
+    internal static bool CanProbe(IPAddress address)
     {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) ||
-            address.Equals(IPAddress.Broadcast) || address.IsIPv6Multicast || address.IsIPv6LinkLocal)
+            address.Equals(IPAddress.Broadcast) || address.IsIPv6Multicast || address.IsIPv6LinkLocal && address.ScopeId == 0)
         {
             return false;
         }
-        return address.GetAddressBytes().Length != 4 || address.GetAddressBytes()[0] < 224;
+        return address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
+            address.GetAddressBytes()[0] < 224;
     }
 
     /// @brief 数字・IP・アスタリスクだけを解釈し、Windowsの表示言語には依存しない。

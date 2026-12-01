@@ -23,10 +23,10 @@ internal sealed class CommunicationMapPreferences
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
 }
 
-/// @brief 取得周期と表示だけを設定する。送受信観測を自動で開始する設定は持たない。
+/// @brief 表示と、明示的に有効にする自動観測・自動経路調査の設定。
 internal sealed record MapDisplayPreferences(
     int RefreshSeconds = 3, bool ShowExternal = true, bool ShowUdp = true,
-    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool AutoTrace = false, string TraceTargets = "", bool PreferStraightLinks = true)
+    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool TraceVisibleHosts = false, bool PreferStraightLinks = true)
 {
     internal const int MinRefreshSeconds = 1;
     internal const int MaxRefreshSeconds = 15;

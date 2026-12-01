@@ -21,17 +21,16 @@ internal sealed partial class CommunicationMapWindow
     private IPAddress? _traceActive;
     private long _nextTraceTick;
 
-    /// @brief 表示中の外部接続と許可済みIPの積集合だけを、1件ずつ調べる。
+    /// @brief 表示中の別ホストだけを、利用者が有効にした場合に1件ずつ調べる。
     private async Task QueueTrace()
     {
-        if (_closed || _paused || !_preferences.Display.AutoTrace || _graph is not { } graph || _traceWork is not null ||
-            Environment.TickCount64 < _nextTraceTick ||
-            !MapRouteTrace.TryParseTargets(_preferences.Display.TraceTargets, out var allowed))
+        if (_closed || _paused || !_preferences.Display.TraceVisibleHosts || _graph is not { } graph || _traceWork is not null ||
+            _externalToggle.IsChecked != true || Environment.TickCount64 < _nextTraceTick)
         {
             return;
         }
-        var target = graph.Nodes.Where(IsExternal).Select(n => ExternalAddress(n.Key))
-            .OfType<IPAddress>().FirstOrDefault(ip => allowed.Contains(ip) && !_traceResults.ContainsKey(ip));
+        var target = graph.Edges.Select(edge => ExternalAddress(edge.RightNode))
+            .OfType<IPAddress>().FirstOrDefault(ip => MapRouteTrace.CanProbe(ip) && !_traceResults.ContainsKey(ip));
         // 対象が一つもなければプローブを送信しない。
         if (target is null)
         {
@@ -129,7 +128,7 @@ internal sealed partial class CommunicationMapWindow
         _traceStrip.Children.Clear();
         _traceStrip.IsVisible = false;
         var (edge, target) = TraceSelection();
-        if (!_preferences.Display.AutoTrace || target is null)
+        if (!_preferences.Display.TraceVisibleHosts || target is null)
         {
             return;
         }
