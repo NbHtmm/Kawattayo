@@ -102,8 +102,11 @@ internal sealed partial class CommunicationMapWindow
         var beforeResize = afterBoundary.Boxes[controller.Key];
         var initial = beforeBoundary.Boxes[controller.Key];
         string external = beforeBoundary.Boxes.Keys.Single(k => k.StartsWith("remote:", StringComparison.Ordinal));
-        if (afterBoundary.ExternalZoneStart != 580 || beforeResize.X == initial.X || beforeResize.Y != initial.Y ||
-            afterBoundary.Boxes[external].X - beforeBoundary.Boxes[external].X != 580 - boundary)
+        int shift = (int)Math.Round((580 - boundary) / 2.0);
+        if (afterBoundary.ExternalZoneStart != 580 || beforeResize.X - initial.X != shift || beforeResize.Y != initial.Y ||
+            afterBoundary.Boxes[external].X - beforeBoundary.Boxes[external].X != 580 - boundary ||
+            beforeBoundary.Boxes.Where(pair => pair.Key != external).Any(pair =>
+                afterBoundary.Boxes[pair.Key].X - pair.Value.X != shift || afterBoundary.Boxes[pair.Key].Y != pair.Value.Y))
             throw new InvalidOperationException("境界線の中央のドラッグに内外の箱が追従しません。");
         var resizeGrip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "箱のサイズ変更: Controller.exe");
         var corner = new Point(beforeResize.X + beforeResize.Width - 10, beforeResize.Y + beforeResize.Height - 10);

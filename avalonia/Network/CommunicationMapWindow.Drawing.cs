@@ -13,6 +13,7 @@ internal sealed partial class CommunicationMapWindow
     private void DrawGraph(MapGraph graph, bool reset)
     {
         var arrangement = CurrentSetLayout;
+        if (reset) _boundaryPositions.Clear();
         var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
         var sizes = new Dictionary<string, MapBoxSize>(StringComparer.Ordinal);
         if (arrangement is not null)
@@ -23,6 +24,8 @@ internal sealed partial class CommunicationMapWindow
             foreach (var (key, size) in arrangement.Sizes)
                 if (nodeByPlacement.TryGetValue(key, out var node)) sizes[node] = size;
         }
+        foreach (var node in graph.Nodes)
+            if (_boundaryPositions.TryGetValue(node.Key, out var shifted)) positions.TryAdd(node.Key, shifted);
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks,
             arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);

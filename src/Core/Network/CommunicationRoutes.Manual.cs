@@ -12,6 +12,10 @@ internal static partial class CommunicationRoutes
         int internalWidth = graph.Nodes.Where(n => !IsRemote(n.Key)).Select(n => automatic[n.Key].Width).DefaultIfEmpty(BoxWidth).Max();
         int boundary = Math.Clamp(requestedBoundary ?? grid.ExternalZoneStart,
             Math.Max(250, internalWidth + Margin + ManualGap), MapSetLayout.MaxCoordinate);
+        var autoBoxes = graph.Nodes.Where(n => !IsRemote(n.Key) && !positions.ContainsKey(n.Key))
+            .Select(n => automatic[n.Key]).ToArray();
+        var autoShift = AdjustInternalBoundary(autoBoxes, grid.ExternalZoneStart, boundary);
+        if (positions.Count == 0) boundary = autoShift.Boundary;
         var result = new Dictionary<string, MapBox>(StringComparer.Ordinal);
         var priorities = positions.Keys.Select((key, index) => (key, index)).ToDictionary(x => x.key, x => x.index);
         foreach (var node in graph.Nodes.OrderBy(n => priorities.GetValueOrDefault(n.Key, int.MaxValue)))
@@ -22,7 +26,7 @@ internal static partial class CommunicationRoutes
             int x = remote ? Math.Max(boundary + ManualGap, position.X + boundary - grid.ExternalZoneStart)
                 : positions.ContainsKey(node.Key)
                     ? Math.Clamp(position.X, Margin, boundary - box.Width - ManualGap)
-                    : MoveInternalBoxWithBoundary(position.X, box.Width, grid.ExternalZoneStart, boundary);
+                    : Math.Clamp(position.X + autoShift.Offset, Margin, boundary - box.Width - ManualGap);
             int y = Math.Max(Margin, position.Y);
             // 固定した箱を優先。後から出現した箱や、境界縮小でぶつかる箱だけ空き行へ送る。
             foreach (var other in result.Values.OrderBy(b => b.Y))
@@ -40,13 +44,16 @@ internal static partial class CommunicationRoutes
             Math.Max(275, result.Values.Select(b => b.Y + b.Height + 36).DefaultIfEmpty().Max()));
     }
 
-    /// @brief 箱が移動できる横幅の中で相対位置を維持する。箱の幅や縦位置は変えない。
-    internal static int MoveInternalBoxWithBoundary(int x, int width, int previous, int next)
+    /// @brief 箱をひとかたまりのまま移動し、入りきらない幅までは境界を狭めない。
+    internal static (int Boundary, int Offset) AdjustInternalBoundary(MapBox[] boxes, int previous, int requested)
     {
-        int oldSpan = Math.Max(0, previous - width - ManualGap - Margin);
-        int newSpan = Math.Max(0, next - width - ManualGap - Margin);
-        int offset = Math.Clamp(x - Margin, 0, oldSpan);
-        return Margin + (oldSpan == 0 ? 0 : (int)Math.Round((double)offset * newSpan / oldSpan));
+        if (boxes.Length == 0) return (Math.Clamp(requested, 250, MapSetLayout.MaxCoordinate), 0);
+        int left = boxes.Min(box => box.X), right = boxes.Max(box => box.X + box.Width);
+        int minimum = Math.Max(250, right - left + Margin + ManualGap);
+        int boundary = Math.Clamp(requested, Math.Min(minimum, MapSetLayout.MaxCoordinate), MapSetLayout.MaxCoordinate);
+        int lower = Margin - left, upper = boundary - right - ManualGap;
+        int offset = Math.Clamp((int)Math.Round((boundary - previous) / 2.0), Math.Min(lower, upper), upper);
+        return (boundary, offset);
     }
 
     private static (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) ArrangeManualPins(

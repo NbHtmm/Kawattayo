@@ -16,6 +16,7 @@ internal sealed partial class CommunicationMapWindow
     private double _zoom = 1;
     private ScrollViewer? _mapViewport;
     private Border? _boundaryGrip;
+    private Dictionary<string, MapPoint> _boundaryPositions = new(StringComparer.Ordinal);
     private MapDrag? _mapDrag;
     private MapDrawing? _lastDrawing;
     private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview,
@@ -136,12 +137,25 @@ internal sealed partial class CommunicationMapWindow
     private void SaveMapDrag(MapDrag drag, Point current)
     {
         var point = DragPosition(drag, current);
+        Dictionary<string, MapPoint>? shifted = null;
+        if (drag.Node is null && _lastDrawing is { } drawingBefore)
+        {
+            var internalBoxes = drawingBefore.Boxes
+                .Where(pair => !pair.Key.StartsWith("remote:", StringComparison.Ordinal)).ToArray();
+            var adjustment = CommunicationRoutes.AdjustInternalBoundary(
+                internalBoxes.Select(pair => pair.Value).ToArray(), drawingBefore.ExternalZoneStart, point.X);
+            point = point with { X = adjustment.Boundary };
+            // 登録していない内部の箱も、表示中は同じ距離だけ動かす。
+            shifted = internalBoxes.ToDictionary(pair => pair.Key,
+                pair => new MapPoint(pair.Value.X + adjustment.Offset, pair.Value.Y), StringComparer.Ordinal);
+        }
         if (drag.Group is not { } group)
         {
             if (drag.Node is not null) return;
             int? previous = _preferences.MapBoundary;
             _preferences.MapBoundary = point.X;
             if (!PersistOrganization()) _preferences.MapBoundary = previous;
+            else if (shifted is not null) _boundaryPositions = shifted;
             return;
         }
 
@@ -173,18 +187,11 @@ internal sealed partial class CommunicationMapWindow
             foreach (var (otherKey, otherPoint) in next.Positions) ordered.TryAdd(otherKey, otherPoint);
             next = next with { Positions = ordered };
         }
-        else if (drag.Node is null && _lastDrawing is { } currentDrawing)
+        else if (shifted is not null)
         {
-            int minBoundary = currentDrawing.Boxes.Where(pair => !pair.Key.StartsWith("remote:", StringComparison.Ordinal))
-                .Select(pair => pair.Value.Width + CommunicationRoutes.ManualGap + 24).DefaultIfEmpty(250).Max();
-            int boundary = Math.Clamp(point.X, Math.Max(250, minBoundary), MapSetLayout.MaxCoordinate);
             foreach (var (nodeKey, placementKey) in _placementKeys)
-            {
-                if (!currentDrawing.Boxes.TryGetValue(nodeKey, out var box)) continue;
-                next.Positions[placementKey] = new(CommunicationRoutes.MoveInternalBoxWithBoundary(
-                    box.X, box.Width, currentDrawing.ExternalZoneStart, boundary), box.Y);
-            }
-            next.Boundary = boundary;
+                if (shifted.TryGetValue(nodeKey, out var position)) next.Positions[placementKey] = position;
+            next.Boundary = point.X;
         }
         else
             return;
@@ -193,6 +200,10 @@ internal sealed partial class CommunicationMapWindow
         {
             if (previousLayout is null) _preferences.SetLayouts.Remove(group);
             else _preferences.SetLayouts[group] = previousLayout;
+        }
+        else if (shifted is not null)
+        {
+            _boundaryPositions = shifted;
         }
     }
 

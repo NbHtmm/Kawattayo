@@ -44,6 +44,16 @@ public sealed class CommunicationRoutesTests
         Assert.Equal(straight.Boxes["b"].Pins["p"].Point, straight.Routes["local"][1]);
     }
 
+    [Fact]
+    public void AdjustInternalBoundary_PreservesTheWholeClusterAndSplitsAddedSpace()
+    {
+        MapBox[] boxes = [new(44, 30, 138, 60, new Dictionary<string, MapPinPlacement>()),
+            new(320, 210, 170, 60, new Dictionary<string, MapPinPlacement>())];
+        Assert.Equal((650, 50), CommunicationRoutes.AdjustInternalBoundary(boxes, 550, 650));
+        // 最小幅では両端の余白を残し、箱の並びは崩さない。
+        Assert.Equal((498, -20), CommunicationRoutes.AdjustInternalBoundary(boxes, 550, 200));
+    }
+
     [Theory]
     [InlineData(600, 350)]
     [InlineData(350, 600)]
