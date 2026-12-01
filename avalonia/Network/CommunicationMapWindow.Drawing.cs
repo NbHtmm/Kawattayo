@@ -67,9 +67,6 @@ internal sealed partial class CommunicationMapWindow
                 AddEdgeHit(graph, edge, curve);
             }
         }
-        var badges = new List<Rect>();
-        foreach (var edge in orderedEdges.Where(e => e.IsIdle))
-            DrawIdleProtocol(edge, routes[edge.Key].Points, drawing, badges);
         foreach (var node in graph.Nodes)
         {
             DrawNode(node, drawing.Boxes[node.Key]);
@@ -144,40 +141,6 @@ internal sealed partial class CommunicationMapWindow
             AddRole(path[^1], path[^2], edge.Server == MapServer.Right ? "S" : "C");
         }
     }
-
-    /// @brief 休止中は色ではなく文字でプロトコルを識別する。箱や先に置いたラベルは避ける。
-    private void DrawIdleProtocol(MapEdge edge, MapPoint[] path, MapDrawing drawing, List<Rect> badges)
-    {
-        const int width = 34, height = 17;
-        double[] positions = [.5, .35, .65, .23, .77];
-        foreach (double fraction in positions)
-        {
-            var point = MapFlowMotion.Sample(path, fraction, reverse: false);
-            var nearby = MapFlowMotion.Sample(path, fraction + .025, reverse: false);
-            bool vertical = Math.Abs(nearby.Y - point.Y) > Math.Abs(nearby.X - point.X);
-            var rect = vertical ? new Rect(point.X + 6, point.Y - height / 2, width, height) :
-                new Rect(point.X - width / 2, point.Y - height - 3, width, height);
-            if (rect.X < 2 || rect.Y < 2 || rect.Right > drawing.Width ||
-                rect.X <= drawing.ExternalZoneStart && rect.Right >= drawing.ExternalZoneStart ||
-                badges.Any(other => other.Intersects(rect)) ||
-                _displayRoutes.Any(other => other.Key != edge.Key &&
-                    other.Value.Zip(other.Value.Skip(1)).Any(seg => SegmentBounds(seg.First, seg.Second).Intersects(rect))) ||
-                drawing.Boxes.Values.Any(box => new Rect(box.X - 5, box.Y - 4, box.Width + 10, box.Height + 8).Intersects(rect)))
-                continue;
-            var label = new TextBlock { Text = edge.Protocol, FontSize = 10, FontWeight = FontWeight.SemiBold,
-                Foreground = MapBrush(Muted), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var badge = new Border { Width = width, Height = height, Background = MapBrush(CanvasSurface),
-                BorderBrush = MapBrush(Muted), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3),
-                Child = label, IsHitTestVisible = false };
-            AddAt(rect.Position, badge);
-            badges.Add(rect.Inflate(2));
-            return;
-        }
-        // 余白がない場合でも、ツールチップとインスペクターで常に TCP / UDP が分かる。
-    }
-
-    private static Rect SegmentBounds(MapPoint a, MapPoint b) =>
-        new(Math.Min(a.X, b.X) - 2, Math.Min(a.Y, b.Y) - 2, Math.Abs(a.X - b.X) + 4, Math.Abs(a.Y - b.Y) + 4);
 
     private void DrawArrow(Point tip, Point from, IBrush brush)
     {

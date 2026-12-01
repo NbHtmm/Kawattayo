@@ -166,8 +166,12 @@ internal sealed partial class CommunicationMapWindow
             [edges[1].Key] = [new(306, 78), new(306, 247)]
         }, 875, 350, 620);
         DrawMapDrawing(_graph, drawing);
-        if (!_canvas.Children.OfType<Border>().Any(b => b.Child is TextBlock { Text: "UDP" }))
-            throw new InvalidOperationException("休止中の線でUDPのラベルが表示されません。");
+        var idlePath = ToCanvasPoints(drawing.Routes[edges[1].Key]);
+        if (!_canvas.Children.OfType<Polyline>().Any(line => !line.IsHitTestVisible &&
+                line.Points.SequenceEqual(idlePath) && line.Stroke is Avalonia.Media.ISolidColorBrush gray &&
+                MapBrush(Muted) is Avalonia.Media.ISolidColorBrush expected && gray.Color == expected.Color) ||
+            _canvas.Children.OfType<Border>().Any(b => b.Child is TextBlock { Text: "TCP" or "UDP" }))
+            throw new InvalidOperationException("休止中の線がラベルなしの灰色で表示されません。");
         var apex = new MapPoint(origin.X, origin.Y - 7);
         if (!_displayRoutes[edges[0].Key].Contains(apex) || _displayRoutes[edges[1].Key].Length != 2 ||
             !_canvas.Children.OfType<Polyline>().Any(line => line.StrokeThickness == 8 &&
