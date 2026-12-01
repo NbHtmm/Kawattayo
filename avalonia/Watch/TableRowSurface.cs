@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
@@ -33,6 +35,13 @@ internal sealed class TableRowSurface : Border
         ActualThemeVariantChanged += (_, _) => Paint();
         Paint();
     }
+
+    internal static void ApplyListStyle(Control parent) =>
+        parent.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(4, 1)) }
+        });
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {

@@ -1,13 +1,16 @@
-. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
 . (Join-Path $PSScriptRoot 'MonitorLifecycle.ps1')
 . (Join-Path $PSScriptRoot 'SettingsScenario.ps1')
 . (Join-Path $PSScriptRoot 'BulkDownload.ps1')
+. (Join-Path $PSScriptRoot 'HelpLicenses.ps1')
+. (Join-Path $PSScriptRoot 'TrialResultScenario.ps1')
 . (Join-Path $PSScriptRoot 'HistoryScenario.ps1')
 . (Join-Path $PSScriptRoot 'RecursionScenario.ps1')
 . (Join-Path $PSScriptRoot 'PreferencePersistence.ps1')
+. (Join-Path $PSScriptRoot 'CommonAppearance.ps1')
 . (Join-Path $PSScriptRoot 'RemoveRegistration.ps1')
 . (Join-Path $PSScriptRoot 'TargetCounts.ps1')
 . (Join-Path $PSScriptRoot 'RecursionOverride.ps1')
@@ -16,6 +19,10 @@
 . (Join-Path $PSScriptRoot 'PickerRegistration.ps1')
 . (Join-Path $PSScriptRoot 'HookScenario.ps1')
 . (Join-Path $PSScriptRoot 'CollectorScenario.ps1')
+. (Join-Path $PSScriptRoot 'TrialCheckpointCreator.ps1')
+. (Join-Path $PSScriptRoot 'TrialDiagnostics.ps1')
+. (Join-Path $PSScriptRoot 'CollectorMultiTarget.ps1')
+. (Join-Path $PSScriptRoot 'TrialRestoreScenario.ps1')
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -111,7 +118,8 @@ try {
         $desktopReady = $true
     } catch {
         $message = $_.Exception.Message
-        foreach ($id in 'SCT-GUI-001','SCT-GUI-002','SCT-GUI-004','SCT-GUI-005','SCT-GUI-006','SCT-GUI-008','SCT-GUI-009','SCT-GUI-010','SCT-GUI-011','SCT-GUI-012','SCT-GUI-013','SCT-GUI-014','SCT-GUI-016','SCT-GUI-017','SCT-GUI-018','SCT-GUI-019','SCT-GUI-020','SCT-GUI-021','SCT-GUI-022','SCT-GUI-023','SCT-PERSIST-001','SCT-PERSIST-002','SCT-PERSIST-003','SCT-PERSIST-004','SCT-HOOK-001','SCT-HOOK-002','SCT-HOOK-003') {
+        # CLIはデスクトップを必要としない。GUI系のBLOCKEDは台帳から求めて試験追加漏れを防ぐ。
+        foreach ($id in (Get-SctAutomaticDesktopCases $ledger)) {
             $results.Add(@{ id = $id; outcome = 'BLOCKED'; error = $message })
             Write-Host "BLOCKED ${id}: $message"
         }
@@ -166,6 +174,14 @@ try {
         Invoke-Case 'SCT-GUI-020' { Invoke-SctRecursionOverride $package (Join-Path $out 'SCT-GUI-020') }
         Invoke-Case 'SCT-GUI-021' { Invoke-SctNestedInbox $package (Join-Path $out 'SCT-GUI-021') }
         Invoke-Case 'SCT-GUI-023' { Invoke-SctCollectorCreation $package (Join-Path $out 'SCT-GUI-023') }
+        Invoke-Case 'SCT-GUI-025' { Invoke-SctCommonAppearance $package (Join-Path $out 'SCT-GUI-025') }
+        Invoke-Case 'SCT-GUI-024' { Invoke-SctHelpLicenses $package (Join-Path $out 'SCT-GUI-024') }
+        Invoke-Case 'SCT-TW-05' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-05') }
+        Invoke-Case 'SCT-TW-09' { Invoke-SctTrialCheckpointCreator $package (Join-Path $out 'SCT-TW-09') }
+        Invoke-Case 'SCT-TW-10' { Invoke-SctTrialDiagnostics $package (Join-Path $out 'SCT-TW-10') }
+        Invoke-Case 'SCT-TW-08' { Invoke-SctCollectorMultiTarget $package (Join-Path $out 'SCT-TW-08') }
+        Invoke-Case 'SCT-TW-07' { Invoke-SctTrialResult $package (Join-Path $out 'SCT-TW-07') }
+        Invoke-Case 'SCT-TW-06' { Invoke-SctTrialRestore $package (Join-Path $out 'SCT-TW-06') -Stale }
         Invoke-Case 'SCT-GUI-022' { Invoke-SctClearDeleted $package (Join-Path $out 'SCT-GUI-022') }
         Invoke-Case 'SCT-HOOK-001' { Invoke-SctUpdateHook $package (Join-Path $out 'SCT-HOOK-001') }
         Invoke-Case 'SCT-HOOK-002' { Invoke-SctUpdateHook $package (Join-Path $out 'SCT-HOOK-002') -Negative }
@@ -263,6 +279,42 @@ try {
             if ($result.id -eq 'SCT-GUI-023') {
                 $result.testCode = 'test/SCT/CollectorScenario.ps1'
                 $log = 'SCT-GUI-023/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-GUI-025') {
+                $result.testCode = 'test/SCT/CommonAppearance.ps1'
+                $log = 'SCT-GUI-025/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-GUI-024') {
+                $result.testCode = 'test/SCT/HelpLicenses.ps1'
+                $log = 'SCT-GUI-024/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-TW-10') {
+                $result.testCode = 'test/SCT/TrialDiagnostics.ps1'
+                $log = 'SCT-TW-10/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-TW-09') {
+                $result.testCode = 'test/SCT/TrialCheckpointCreator.ps1'
+                $result.evidence = @('SCT-TW-09/observations.txt','SCT-TW-09/Kawattayo-Checkpoint-Create.png',
+                    'SCT-TW-09/Kawattayo-Trial-Checkpoint.png',
+                    'SCT-TW-09/Kawattayo-Evidence-Before.png','SCT-TW-09/Kawattayo-Evidence-Results.png' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
+            }
+            if ($result.id -eq 'SCT-TW-08') {
+                $result.testCode = 'test/SCT/CollectorMultiTarget.ps1'
+                $log = 'SCT-TW-08/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -eq 'SCT-TW-07') {
+                $result.testCode = 'test/SCT/TrialResultScenario.ps1'
+                $log = 'SCT-TW-07/observations.txt'
+                if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
+            }
+            if ($result.id -in 'SCT-TW-05','SCT-TW-06') {
+                $result.testCode = 'test/SCT/TrialRestoreScenario.ps1'
+                $log = "$($result.id)/observations.txt"
                 if (Test-Path -LiteralPath (Join-Path $out $log)) { $result.evidence = @($log) }
             }
             if ($result.id -eq 'SCT-GUI-022') {

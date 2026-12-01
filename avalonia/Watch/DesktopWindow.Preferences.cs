@@ -10,13 +10,15 @@ namespace ShareFileWatch;
 internal sealed partial class DesktopWindow
 {
     private Button? __pauseOption;
+    private Window? __commonSettingsWindow;
+    private TabControl? _commonSettingsTabs;
 
     private Control BuildPreferences()
     {
         var body = new StackPanel { Spacing = 8, Margin = new Thickness(10, 6) };
         body.Children.Add(BuildMonitoringOptions());
         body.Children.Add(BuildNotificationOptions());
-        body.Children.Add(BuildDisplayOptions());
+
         body.Children.Add(BuildExclusionOptions());
         return new ScrollViewer { Content = body };
     }
@@ -29,9 +31,13 @@ internal sealed partial class DesktopWindow
             Value = __state.PollSeconds, Width = 125
         };
         seconds.ValueChanged += (_, _) => { if (seconds.Value is { } value) __monitor.ApplyPollInterval((int)value); };
+        // 最大7桁を拡大文字で表示しても、右側のスピンボタンに数字が隠れない幅にする。
+        var limit = new NumericUpDown { Minimum = 1, Maximum = AppDefaults.MaximumEntryLimit, Increment = 10000, Value = __state.MonitorEntryLimit, Width = 240 };
+        var apply = Button("上限を適用", () => { if (limit.Value is { } n) { __state.MonitorEntryLimit = (int)n; __monitor.UpdateSettings(rescan: true); } });
         __pauseOption = Button("一時停止", __monitor.PauseOrResume);
         return OptionGroup("監視",
             Bar(SettingLabel("監視間隔（秒）"), seconds, __pauseOption),
+            Bar(SettingLabel("登録フォルダごとの監視上限（除外後のファイル数）"), limit, apply),
             Option("デフォルトでサブフォルダも再帰的に監視", __state.RecursiveFolders != false, v =>
             {
                 __state.RecursiveFolders = v;
@@ -64,6 +70,41 @@ internal sealed partial class DesktopWindow
         Bar(SettingLabel("安定待ち（秒）"), seconds),
         new TextBlock { Text = "サイズと更新日時を巡回ごとに比較します。未読一覧にはすぐ表示されます。",
             TextWrapping = TextWrapping.Wrap });
+    }
+
+    private Button CommonSettingsButton(Window owner) =>
+        Button("共通設定…", () => ShowCommonSettings(owner));
+
+    private void ShowCommonSettings(Window owner, bool integrations = false)
+    {
+        if (__commonSettingsWindow is { } existing)
+        {
+            if (integrations && _commonSettingsTabs is { } tabs)
+            {
+                tabs.SelectedIndex = 1;
+            }
+            FocusTool(existing);
+            return;
+        }
+        var window = new Window
+        {
+            Title = $"{AppDefaults.AppName} | 共通設定", Icon = Icon, Width = 635, Height = 430,
+            MinWidth = 380, MinHeight = 210, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var appearance = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(12), Spacing = 8, Children =
+        {
+            new TextBlock { Text = "ここで変えた外観は、開いている画面にも反映されます。", TextWrapping = TextWrapping.Wrap },
+            BuildDisplayOptions()
+        }}};
+        _commonSettingsTabs = new TabControl { Items =
+        {
+            new TabItem { Header = "表示", Content = appearance },
+            new TabItem { Header = "外部プログラム連携", Content = BuildIntegrationOptions(window) }
+        }, SelectedIndex = integrations ? 1 : 0 };
+        window.Content = WindowCommandBar.Wrap(window, _commonSettingsTabs, "folder-bell-caption.png");
+        __commonSettingsWindow = window;
+        window.Closed += (_, _) => { __commonSettingsWindow = null; _commonSettingsTabs = null; };
+        window.Show(owner);
     }
 
     private Control BuildDisplayOptions()
@@ -124,26 +165,9 @@ internal sealed partial class DesktopWindow
         return box;
     }
 
-    private static void ApplyWindowBackground(Window window, IBrush background)
-    {
-        window.Background = background;
-        if (window.Content is Panel panel) panel.Background = background;
-        else if (window.Content is TabControl tabs) tabs.Background = background;
-    }
-
     private void ApplyAppearance()
     {
-        RequestedThemeVariant = __state.DarkMode ? ThemeVariant.Dark : ThemeVariant.Light;
-        FontSize = Math.Clamp(__state.TextSizePoints, 9, 22) * 4.0 / 3;
+        if (Application.Current is { } app) DesktopAppearance.Apply(app, __state);
         Topmost = __state.Pinned;
-        var background = new SolidColorBrush(Color.Parse(__state.DarkMode ? "#20242B" : "#F5F6F8"));
-        ApplyWindowBackground(this, background);
-        foreach (var child in new[] { __settingsWindow, __historyWindow })
-        {
-            if (child is null) continue;
-            child.RequestedThemeVariant = RequestedThemeVariant;
-            child.FontSize = FontSize;
-            ApplyWindowBackground(child, background);
-        }
     }
 }

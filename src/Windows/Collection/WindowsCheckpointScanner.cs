@@ -4,10 +4,31 @@ namespace ShareFileWatch;
 
 internal sealed class WindowsCheckpointScanner(Func<string, bool> isInternalFile) : ICheckpointScanner
 {
-    private const int EntryLimit = 50_000;
-
     public CheckpointScan Scan(CheckpointInfo scope, CancellationToken stop) =>
-        Scan(scope, stop, File.GetAttributes, FileProbe.ListDirectory, EntryLimit);
+        scope.ScanFile ? ScanFile(scope, stop) : Scan(scope, stop, File.GetAttributes, FileProbe.ListDirectory, scope.ScanLimit);
+
+    private CheckpointScan ScanFile(CheckpointInfo scope, CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        var files = new Dictionary<string, Fingerprint>(StringComparer.OrdinalIgnoreCase);
+        var errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (isInternalFile(scope.Root)) throw new IOException("アプリの管理ファイルは指定できません。");
+            var volume = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(scope.Root)!);
+            LocalDownloads.EnsureSourceDirectories(scope.Root, volume, File.GetAttributes);
+            var result = FileProbe.Read(scope.Root);
+            if (result is { State: ProbeState.Found, Fingerprint: { } fingerprint })
+                files.Add(Path.GetFileName(scope.Root), fingerprint);
+            else if (result.State != ProbeState.Missing)
+                errors.Add("", result.Error ?? "ファイルを確認できません。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            errors[""] = e.Message;
+        }
+        return new(files, errors) { EntriesVisited = 1 };
+    }
 
     // Inject only the filesystem boundary so traversal and limits run unchanged in UT.
     internal CheckpointScan Scan(CheckpointInfo scope, CancellationToken stop,
@@ -43,8 +64,9 @@ internal sealed class WindowsCheckpointScanner(Func<string, bool> isInternalFile
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
             {
                 errors[relative] = error.Message;
+                if (error is FileProbe.DirectoryEntryLimitException) remaining = 0;
             }
         }
-        return new(files, errors);
+        return new(files, errors) { EntriesVisited = entryLimit - remaining };
     }
 }

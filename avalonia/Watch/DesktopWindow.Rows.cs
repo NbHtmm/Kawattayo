@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Selection;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -10,7 +11,7 @@ namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
-    private static Row[] Selected(ListBox list) => list.SelectedItems?.OfType<Row>().ToArray() ?? [];
+    private static Row[] Selected(ListBox list) => list.Selection.SelectedItems.OfType<Row>().ToArray();
     internal static string Label(WatchItem item) => string.IsNullOrWhiteSpace(item.DisplayName)
         ? Leaf(item.Path) : item.DisplayName;
     internal static string Leaf(string path) => Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
@@ -44,42 +45,45 @@ internal sealed partial class DesktopWindow
     private ContextMenu BuildRowMenu(Row row, ListBox list)
     {
         var menu = new ContextMenu();
-        void Add(string label, Action act)
+        var groups = new Dictionary<string, MenuItem>();
+        void Add(string label, Action act, string? group = null)
         {
             var item = new MenuItem { Header = label };
             item.Click += (_, _) => act();
-            menu.Items.Add(item);
+            if (group is null) { menu.Items.Add(item); return; }
+            if (!groups.TryGetValue(group, out var parent)) { parent = new MenuItem { Header = group }; groups.Add(group, parent); menu.Items.Add(parent); }
+            parent.Items.Add(item);
         }
         Row[] SelectionOrRow() => Selected(list) is { Length: > 0 } selected && selected.Any(x => x.Key == row.Key) ? selected : [row];
         Add("開く", () => _ = OpenRow(row, false));
         if (!row.Folder) Add("親フォルダを開く", () => _ = OpenRow(row, true));
-        Add("パスをコピー", () => _ = Copy(SelectionOrRow(), true));
-        Add("コピー", () => _ = Copy(SelectionOrRow(), false));
+        Add("パスをコピー", () => _ = Copy(SelectionOrRow(), true), "コピー・保存");
+        Add("コピー", () => _ = Copy(SelectionOrRow(), false), "コピー・保存");
         if (list == __inbox && SelectionOrRow().Any(CanDownload))
-            Add("ダウンロード…", () => _ = DownloadRows(SelectionOrRow(), false));
+            Add("ダウンロード…", () => _ = DownloadRows(SelectionOrRow(), false), "コピー・保存");
         if (list == __inbox && CanDownload(row) && LocalDownloads.CanOpen(row.Path!))
-            Add("ダウンロードして開く…", () => _ = DownloadRows([row], true));
+            Add("ダウンロードして開く…", () => _ = DownloadRows([row], true), "コピー・保存");
         if (row.Target is { } target)
         {
             Add("確認済みにする", () => Acknowledge(SelectionOrRow()));
             if (row.Root)
             {
-                Add("表示名を変更", () => _ = Rename(target));
+                Add("表示名を変更", () => _ = Rename(target), "登録の管理");
                 if (list == __targets)
                 {
                     bool wait = target.WaitForStableOverride ?? __state.WaitForStable;
-                    Add($"安定待ち：{(wait ? "オン" : "オフ")} → 切り替え", () => __monitor.SetTargetNotificationWait(target, !wait));
+                    Add($"安定待ち：{(wait ? "オン" : "オフ")} → 切り替え", () => __monitor.SetTargetNotificationWait(target, !wait), "監視オプション");
                     if (target.WaitForStableOverride is not null)
-                        Add("安定待ち：既定に戻す", () => __monitor.SetTargetNotificationWait(target, null));
+                        Add("安定待ち：既定に戻す", () => __monitor.SetTargetNotificationWait(target, null), "監視オプション");
                 }
-                Add("更新フック…", () => _ = ConfigureHook(target));
+                Add("更新フック…", () => _ = ConfigureHook(target), "監視オプション");
                 if (target.IsFolder)
                 {
-                    Add("再帰監視：オン", () => __monitor.SetTargetRecursion(target, true));
-                    Add("再帰監視：オフ", () => __monitor.SetTargetRecursion(target, false));
-                    Add("再帰監視：既定に戻す", () => __monitor.SetTargetRecursion(target, null));
+                    Add("再帰監視：オン", () => __monitor.SetTargetRecursion(target, true), "監視オプション");
+                    Add("再帰監視：オフ", () => __monitor.SetTargetRecursion(target, false), "監視オプション");
+                    Add("再帰監視：既定に戻す", () => __monitor.SetTargetRecursion(target, null), "監視オプション");
                 }
-                Add("登録解除", () => Remove(SelectionOrRow().Where(r => r.Root).Select(r => r.Target).OfType<WatchItem>()));
+                Add("登録解除", () => Remove(SelectionOrRow().Where(r => r.Root).Select(r => r.Target).OfType<WatchItem>()), "登録の管理");
             }
         }
         return menu;
@@ -125,8 +129,7 @@ internal sealed partial class DesktopWindow
     {
         __inboxDirty = false;
         var roots = __state.Items.Where(x => x.Unread > 0)
-            .Select(x => new Row(x.Id.ToString(), x, Label(x), $"{x.Unread:N0} 件  ｜  {Age(x.LastChanged)}",
-                x.LastChanged, x.Unread, x.Path, Folder: x.IsFolder, Root: true));
+            .Select(BuildInboxRoot);
         var rows = new List<Row>();
         foreach (var root in Order(roots, __inboxSort, __inboxReverse))
         {
@@ -139,8 +142,40 @@ internal sealed partial class DesktopWindow
             AppendExpandedRows(rows, target, root.Key, children, __expanded, __inboxSort, __inboxReverse);
         }
         Assign(__inbox, rows);
+        __summary.Text = $"未読 {CountUnreadPaths(__state.Items):N0} 件";
         __emptyInbox.IsVisible = rows.Count == 0;
         RefreshDetails();
+        RefreshDownloadButton();
+    }
+
+    internal static Row BuildInboxRoot(WatchItem target)
+    {
+        // 監視登録単位の一覧では、未読の相対パス1つを1件とする。
+        // パス明細がない未読（単一ファイルや旧キャッシュ）は登録先自体を1件とする。
+        int count = Math.Max(1, target.PendingFiles.Count);
+        return new Row(target.Id.ToString(), target, Label(target), $"{count:N0} 件  ｜  {Age(target.LastChanged)}",
+            target.LastChanged, count, target.Path, Folder: target.IsFolder, Root: true);
+    }
+
+    internal static int CountUnreadPaths(IEnumerable<WatchItem> items)
+    {
+        // 全体では、親フォルダと個別ファイルの両方で検知した同じパスも1件にする。
+        // 未読一覧の更新時にメモリ上で集計し、共有先へはアクセスしない。
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in items)
+        {
+            if (target.Unread <= 0) continue;
+            var root = Path.TrimEndingDirectorySeparator(target.Path);
+            if (!target.IsFolder || target.PendingFiles.Count == 0)
+            {
+                paths.Add(root);
+                continue;
+            }
+
+            foreach (var relative in target.PendingFiles.Keys)
+                paths.Add(relative == "." ? root : Path.Combine(root, relative));
+        }
+        return paths.Count;
     }
 
     // 展開中の枝だけを深さ優先で投影する。長い階層でも呼び出しスタックを使わない。
@@ -178,7 +213,7 @@ internal sealed partial class DesktopWindow
             {
                 string path = Path.Combine(target.Path, change.Relative);
                 var row = new Row(root + "|" + change.Relative, target, rest.ToString(), $"{change.Kind}  ｜  {Age(change.DetectedAt)}",
-                    change.DetectedAt, change.Count, path, change, Depth: depth);
+                    change.DetectedAt, 1, path, change, Depth: depth);
                 siblings.Add(new(row));
                 continue;
             }
@@ -236,7 +271,11 @@ internal sealed partial class DesktopWindow
         if (list.ItemsSource is Row[] old && old.SequenceEqual(next)) return;
         var selected = Selected(list).Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         list.ItemsSource = next;
-        foreach (var row in next.Where(x => selected.Contains(x.Key))) list.SelectedItems?.Add(row);
+        using var update = list.Selection.BatchUpdate();
+        // Avalonia may retain unchanged rows automatically. Selecting by index is idempotent.
+        for (int index = 0; index < next.Length; index++)
+            if (selected.Contains(next[index].Key))
+                list.Selection.Select(index);
     }
 
     private void Toggle(string branch)

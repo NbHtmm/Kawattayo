@@ -32,6 +32,7 @@ internal sealed class SettingsFile(string file, SettingsFile.IStorage? backend =
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
+            AppLog.Warning("settings.primary_read_failed", ex);
             return RecoverSettings(ex);
         }
     }
@@ -42,11 +43,13 @@ internal sealed class SettingsFile(string file, SettingsFile.IStorage? backend =
         try { state = ReadSettings(__backup); }
         catch (Exception backupError) when (backupError is IOException or JsonException or UnauthorizedAccessException)
         {
+            AppLog.Error("settings.backup_read_failed", backupError);
             throw new IOException("設定とバックアップを読み込めません。元のファイルは上書きしていません。",
                 new AggregateException(primaryError, backupError));
         }
         if (storage.Exists(file)) storage.Move(file, file + ".broken-" + Guid.NewGuid().ToString("N"));
         WriteSettings(SerializeSettings(state));
+        AppLog.Info("settings.backup_restored");
         return (state, "メインの設定を読み込めなかったため、バックアップから復元しました。");
     }
 
@@ -81,6 +84,7 @@ internal sealed class SettingsFile(string file, SettingsFile.IStorage? backend =
         }
         data.RecursiveFolders ??= true;
         data.ExcludedFilePatterns = FileExclusions.Normalize(data.ExcludedFilePatterns);
+        data.MonitorEntryLimit = Math.Clamp(data.MonitorEntryLimit, 1, AppDefaults.MaximumEntryLimit);
         data.PollSeconds = Math.Clamp(data.PollSeconds, AppDefaults.MinimumPollSeconds, AppDefaults.MaximumPollSeconds);
         data.StableSeconds = Math.Clamp(data.StableSeconds, 1, 300);
         return data;

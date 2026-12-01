@@ -1,4 +1,4 @@
-﻿# A unique unpacked executable profile gets its own hook configuration and recorder.
+# A unique unpacked executable profile gets its own hook configuration and recorder.
 function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[switch]$RemovedWhileWaiting) {
     if ($Negative -and $RemovedWhileWaiting) { throw 'Select one hook scenario.' }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -29,7 +29,7 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
             $w = Get-SctMonitorWindow $p
             if ($w -and (Get-SctUiLabel $w '最終巡回 ' -Prefix)) { $w }
         }
-        $settings = Open-SctPreferenceWindow $main $p
+        $settings = Open-SctTargetsWindow $main $p
         $dialog = Open-SctHookDialog $settings $p
         $toggle = (Get-SctUiLabel $dialog '追加・更新時に実行する').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'A fresh profile should start without a hook.' }
@@ -54,7 +54,7 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
             [IO.File]::WriteAllText($target,'test document updated before registration removal')
             Invoke-SctHookScan $main 'queued hook before removal' { Get-SctUiLabel $main '未読 1 件' }
             if ([IO.File]::Exists($log)) { throw 'The delayed hook ran before the test could remove the registration.' }
-            $settings = Open-SctPreferenceWindow $main $p
+            $settings = Open-SctTargetsWindow $main $p
             Invoke-SctRegistrationConfirmation $settings $p '6' 'SCT Hook Target'
             [void](Wait-SctUi 'registration removed before due time' {
                 (Get-SctUiLabel $main '未読 0 件') -and !(Get-SctUiLabel $settings 'SCT Hook Target')
@@ -76,7 +76,9 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
         }
 
         $observed = Wait-SctUi 'recorded hook invocation' {
-            if ([IO.File]::Exists($log)) { [IO.File]::ReadAllText($log) }
+            if ([IO.File]::Exists($log)) {
+                try { [IO.File]::ReadAllText($log) } catch [IO.IOException] { return }
+            }
         }
         $lines = @($observed.TrimEnd() -split "\r?\n")
         $values = @($lines[0].Split('|') | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) })
@@ -86,7 +88,7 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
         $code = if ($Negative) { 7 } else { 0 }
         # The dialog snapshots the latest status when opened, so reopen it if the child is still exiting.
         [void](Wait-SctUi 'process exit reported by GUI' {
-            $settings = Open-SctPreferenceWindow $main $p
+            $settings = Open-SctTargetsWindow $main $p
             $dialog = Open-SctHookDialog $settings $p
             try { [bool](Get-SctUiLabel $dialog ("終了コード "+$code+"："+$target)) }
             finally {
@@ -118,6 +120,7 @@ function Get-SctHookRulePath([string]$Profile) {
 function Open-SctHookDialog($Settings,$Process) {
     $row = Wait-SctUi 'hook test target row' { Get-SctUiLabel $Settings 'SCT Hook Target' }
     Show-SctTargetContextMenu $Settings $row $Process.Id
+    Expand-SctContextGroup $Process.Id '監視オプション'
     $action = Wait-SctUi 'hook test context action' {
         $element = [Windows.Automation.AutomationElement]
         $condition = [Windows.Automation.AndCondition]::new(
@@ -149,7 +152,7 @@ function Invoke-SctHookNegativeChecks($Main,[string]$Root,[string]$Target,[strin
     Invoke-SctHookScan $Main 'first observed version' { Get-SctUiLabel $Main '未読 2 件' }
     if ([IO.File]::Exists($Log)) { throw 'A hook ran before the second file version was written.' }
     [IO.File]::WriteAllText($Target,'this update is observable')
-    Invoke-SctHookScan $Main 'second observed version' { Get-SctUiLabel $Main '未読 3 件' }
+    Invoke-SctHookScan $Main 'second observed version (still two distinct unread files)' { Get-SctUiLabel $Main '未読 2 件' }
 }
 
 function Invoke-SctHookScan($Main,[string]$Description,[scriptblock]$Result) {

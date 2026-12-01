@@ -81,7 +81,7 @@ try {
         if ($w -and (Get-SctUiLabel $w '最終巡回 ' -Prefix) -and (Get-SctUiLabel $w '未読 0 件') -and
             (Get-SctUiLabel $w '監視失敗 1件' -Prefix)) { $w }
     }
-    $settings = Open-SctPreferenceWindow $main $p
+    $settings = Open-SctTargetsWindow $main $p
     $labels = @{ 'SCT normal'='正常';'SCT long'='正常';'SCT absent'='対象なし';'SCT denied'='監視失敗' }
     [void](Wait-SctUi 'distinct status for all four dedicated UNC targets' {
         $scope = [Windows.Automation.TreeScope]::Descendants

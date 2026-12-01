@@ -42,6 +42,7 @@ internal sealed class SnapshotWriter(Func<AppState> capture, Action<AppState> pe
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                AppLog.Error("monitor.snapshot.save_failed", ex);
                 Error = ex.Message;
             }
             changed();

@@ -1,0 +1,37 @@
+<Project>
+  <ItemGroup>
+    <!-- NuGetに全文がないものは、出典を記録した原文をリポジトリに置く。 -->
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../LICENSE" LogicalName="Kawattayo.Licenses.00 かわったよ — MIT" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Avalonia-LICENSE.txt" LogicalName="Kawattayo.Licenses.10 Avalonia — MIT" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)DotNet-LICENSE.txt" LogicalName="Kawattayo.Licenses.20 .NET — MIT" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)MicroCom-LICENSE.txt" LogicalName="Kawattayo.Licenses.30 MicroCom.Runtime — MIT" />
+  </ItemGroup>
+  <Target Name="EmbedResolvedDependencyLicenses" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="ResolvePackageAssets;ResolveFrameworkReferences"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <!-- 実際に解決された Windows DLL の位置から、同じパッケージ内の通知を取る。 -->
+      <_AngleBinary Include="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'av_libglesv2.dll'" />
+      <_SkiaBinary Include="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libSkiaSharp.dll'" />
+      <_HarfBuzzBinary Include="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'libHarfBuzzSharp.dll'" />
+      <_NetCoreRuntime Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App' and '%(ResolvedRuntimePack.PackageDirectory)' != ''" />
+      <_Notice Include="@(_AngleBinary->'%(RootDir)%(Directory)../../../LICENSE')" LogicalName="Kawattayo.Licenses.40 ANGLE — BSD-3-Clause" />
+      <_Notice Include="@(_SkiaBinary->'%(RootDir)%(Directory)../../../LICENSE.txt')" LogicalName="Kawattayo.Licenses.50 SkiaSharp — MIT" />
+      <_Notice Include="@(_SkiaBinary->'%(RootDir)%(Directory)../../../THIRD-PARTY-NOTICES.txt')" LogicalName="Kawattayo.Licenses.51 SkiaSharp — 第三者通知" />
+      <_Notice Include="@(_HarfBuzzBinary->'%(RootDir)%(Directory)../../../LICENSE.txt')" LogicalName="Kawattayo.Licenses.60 HarfBuzzSharp — MIT" />
+      <_Notice Include="@(_HarfBuzzBinary->'%(RootDir)%(Directory)../../../THIRD-PARTY-NOTICES.txt')" LogicalName="Kawattayo.Licenses.61 HarfBuzzSharp — 第三者通知" />
+      <_Notice Include="@(ResolvedILCompilerPack->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" Condition="'$(PublishAot)' == 'true'"
+               LogicalName="Kawattayo.Licenses.70 .NET Native AOT — 第三者通知" />
+      <_Notice Include="@(_NetCoreRuntime->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" Condition="'$(PublishAot)' != 'true' and '$(SelfContained)' == 'true'"
+               LogicalName="Kawattayo.Licenses.70 .NET ランタイム — 第三者通知" />
+    </ItemGroup>
+    <Error Condition="'$(SelfContained)' == 'true' and '$(PublishAot)' != 'true' and '@(_NetCoreRuntime)' == ''"
+           Text="The self-contained runtime pack was not resolved; its notices cannot be embedded." />
+    <Error Condition="'$(PublishAot)' == 'true' and '@(ResolvedILCompilerPack)' == ''"
+           Text="The Native AOT runtime pack was not resolved; its notices cannot be embedded." />
+    <Error Condition="!Exists('%(_Notice.Identity)')" Text="A required license notice is missing: %(_Notice.Identity)" />
+    <ItemGroup>
+      <EmbeddedResource Include="@(_Notice)" />
+    </ItemGroup>
+  </Target>
+</Project>

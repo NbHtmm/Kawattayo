@@ -15,3 +15,7 @@ cache.sqlite3*
 .env*
 *.pfx
 *.pem/bin-single/
+
+trial-workspace.sqlite3*
+trial-evidence/
+trial-restore/

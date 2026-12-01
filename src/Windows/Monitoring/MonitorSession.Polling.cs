@@ -1,16 +1,14 @@
 namespace ShareFileWatch;
 
-// 巡回の起動と結果の取り込み。表示状態とキャッシュ更新の境界をここに置く。
-/// @brief 受信箱と監視のライフサイクルを管理するメイン画面。
+/// @brief 巡回を予約し、観測結果を状態・保存・通知へ反映する。
 internal sealed partial class MonitorSession
 {
     private int __scanGeneration; //!< 一時停止をまたいだ照会結果を破棄する世代番号。
     private string? __pollError;
     private readonly HashSet<string> __activeScanRoots = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<CancellationTokenSource> __runningScans = [];
-    // Shared by all roots, UI thread only. Never wait for a slow share before checkpointing.
-    private bool __rowsPending, __inboxPending, __scanNeedsSave;
-    private readonly List<MonitorAlert> __alertsPending = [];
+    // UIの直列コンテキストで共有する。遅い共有先を待たず、完了した照会から反映する。
+    private readonly ChangeBatch<MonitorAlert> __scanChanges = new();
 #if KAWATTAYO_SMOKE
     internal Action? BeforeApplyForTest { get; set; }
     internal Action<bool>? ScanModeForTest { get; set; }
@@ -20,20 +18,10 @@ internal sealed partial class MonitorSession
     private void FlushScanUpdates()
     {
         __scanFlush.Stop();
-        if (!__rowsPending || __closing) return;
-        __rowsPending = false;
-        if (__scanNeedsSave || __writer.Error is not null)
-        {
-            __scanNeedsSave = false;
-            __writer.Enqueue();
-        }
-        RowsChanged?.Invoke(__inboxPending);
-        __inboxPending = false;
-        if (__alertsPending.Count == 0) return;
-        // 通知の受け手に、直後に空になる内部バッファを渡さない。
-        var batch = __alertsPending.ToArray();
-        __alertsPending.Clear();
-        Alerts?.Invoke(batch);
+        if (__closing || __scanChanges.Drain() is not { } batch) return;
+        if (batch.NeedsSave || __writer.Error is not null) __writer.Enqueue();
+        RowsChanged?.Invoke(batch.Changed);
+        if (batch.Notifications.Length > 0) Alerts?.Invoke(batch.Notifications);
     }
 
 
@@ -73,7 +61,7 @@ internal sealed partial class MonitorSession
         }
         var targets = __state.Items
             .Where(x => (x.IsFolder || !FileExclusions.Matches(x.Path, exclusions)) && Due(x))
-            .Select(x => new ScanTarget(new(x.Id, x.Path, x.IsFolder, x.Recursive, x.Revision, exclusions, __state.WatchDirectoryTime), low, feeds?.GetValueOrDefault(x.Id)));
+            .Select(x => new ScanTarget(new(x.Id, x.Path, x.IsFolder, x.Recursive, x.Revision, exclusions, __state.WatchDirectoryTime, __state.MonitorEntryLimit), low, feeds?.GetValueOrDefault(x.Id)));
         var groups = ClaimPollRoots(targets, static x => x.Path, __activeScanRoots);
 
         // 応答が返るのを待たずに次周期を予約する。遅い共有先以外は次周期でも巡回できる。
@@ -84,6 +72,10 @@ internal sealed partial class MonitorSession
         }
 
         __pollError = null;
+        if (!automatic)
+        {
+            AppLog.Info("monitor.manual_scan");
+        }
         UpdateStatus();
         int generation = __scanGeneration;
         return Task.WhenAll(groups.Select(group => ScanRoot(group.Key, group, generation)));
@@ -91,9 +83,7 @@ internal sealed partial class MonitorSession
 
     // Reserve all available roots before starting workers. Keep target order inside each root.
     internal static IGrouping<string, T>[] ClaimPollRoots<T>(IEnumerable<T> targets, Func<T, string> path, HashSet<string> activeRoots) =>
-        targets.GroupBy(x => Path.TrimEndingDirectorySeparator(Path.GetPathRoot(path(x))!), StringComparer.OrdinalIgnoreCase)
-            .Where(x => activeRoots.Add(x.Key))
-            .ToArray();
+        KeyedWork.Claim(targets, x => Path.TrimEndingDirectorySeparator(Path.GetPathRoot(path(x))!), activeRoots);
 
     private async Task ScanRoot(string root, IEnumerable<ScanTarget> targets, int generation)
     {
@@ -115,6 +105,7 @@ internal sealed partial class MonitorSession
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            AppLog.Warning("monitor.scan.failed", ex);
             if (CanApplyScan(generation, __scanGeneration, __closing, __state.Paused))
             {
                 __pollError = "照会に失敗：" + ex.Message;
@@ -197,6 +188,10 @@ internal sealed partial class MonitorSession
     private void UpdateCheckpoint(ScanTarget target, WatchObservation result, long stamp, bool full)
     {
         bool success = target.IsFolder ? result.Folder?.Files is not null : result.File?.State != ProbeState.Unavailable;
+        if (!success)
+        {
+            AppLog.Warning("monitor.target.unavailable");
+        }
         if (!target.Low)
         {
             if (!success) __checks.Remove(target.Id);
@@ -239,9 +234,7 @@ internal sealed partial class MonitorSession
                 Hooks.Enqueue(result.Id, hook, file.Path, file.Expected);
 
         __lastPoll = result.At;
-        __scanNeedsSave |= outcome.NeedsSave;
-        __rowsPending = true;
-        __inboxPending |= outcome.UnreadChanged;
+        __scanChanges.Record(outcome.UnreadChanged, outcome.NeedsSave);
         DeliverAlerts(item!, result, outcome.Alerts);
         if (!__scanFlush.IsEnabled) __scanFlush.Start();
         return true;

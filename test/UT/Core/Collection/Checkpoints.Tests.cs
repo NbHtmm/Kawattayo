@@ -386,6 +386,30 @@ public sealed class CheckpointsTests
         Assert.Null(saver.Output);
     }
 
+    [Fact]
+    public void CreateTargets_StopsAtSharedScanBudgetWithoutSavingPartialCheckpoint()
+    {
+        var root = Directory.CreateTempSubdirectory("kw-multi-budget-");
+        try
+        {
+            string a = root.CreateSubdirectory("A").FullName;
+            string b = root.CreateSubdirectory("B").FullName;
+            var repository = new MemoryRepository();
+            int scans = 0;
+            var scanner = new ScriptedScanner { OnScan = () => scans++ };
+            scanner.View = scanner.View with { EntriesVisited = 50_000 };
+            var service = new Checkpoints(repository, scanner, new CopySpy(), TimeProvider.System);
+
+            Assert.Throws<IOException>(() => service.CreateTargets("multi", [a, b], true, "", CancellationToken.None));
+            Assert.Equal(1, scans);
+            Assert.Empty(service.List());
+            Assert.Throws<ArgumentException>(() => service.CreateTargets("max", Enumerable.Repeat(a, 33).ToArray(),
+                true, "", CancellationToken.None));
+            Assert.Equal(1, scans);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

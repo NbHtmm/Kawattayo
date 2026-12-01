@@ -36,16 +36,23 @@ internal static class DesktopEntry
             WinDesktop.Message("起動済みのかわったよに接続できませんでした。通知領域から画面を開いてください。");
             return 1;
         }
+        using var log = AppLog.Initialize();
+        AppLog.Info("desktop.start");
         try
         {
             return Run(args);
         }
         catch (Exception error)
         {
+            AppLog.Error("desktop.unhandled", error);
             WinDesktop.Message(error.Message);
             return 1;
         }
-        finally { mutex.ReleaseMutex(); }
+        finally
+        {
+            AppLog.Info("desktop.stop");
+            mutex.ReleaseMutex();
+        }
     }
     private static int Run(string[] args) => AppBuilder.Configure<DesktopApp>().UseWin32().UseSkia().UseHarfBuzz()
         .StartWithClassicDesktopLifetime(args, ShutdownMode.OnMainWindowClose);
@@ -59,7 +66,11 @@ internal sealed class DesktopApp : Application
     private static MonitorSession CreateMonitor(string directory) =>
         new(StateStore.BesideExecutable(directory), new AvaloniaMonitorTimer(), new AvaloniaMonitorTimer());
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        Styles.Add(new FluentTheme());
+        DesktopAppearance.Install(this);
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {

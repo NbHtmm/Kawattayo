@@ -20,7 +20,7 @@ internal sealed partial class DesktopWindow
         {
             "Targets" => "190,105,130,150,150,74,90,140,85,*",
             "History" => "150,66,*",
-            _ => "*,76,82,100,70"
+            _ => "70,*,76,82,100"
         };
         return new Grid { ColumnDefinitions = new(columns) };
     }
@@ -38,7 +38,7 @@ internal sealed partial class DesktopWindow
             heading.Padding = new Thickness(4, 3);
             heading.IsEnabled = list != __inbox || i is 0 or 1 or 3;
             ToolTip.SetTip(heading, names[i]);
-            Grid.SetColumn(heading, i);
+            Grid.SetColumn(heading, list == __inbox ? (i + 1) % names.Length : i);
             table.Children.Add(heading);
             buttons[i] = heading;
         }
@@ -79,7 +79,9 @@ internal sealed partial class DesktopWindow
             return line;
         }
 
-        line.Children.Add(BuildNameCell(row));
+        var name = BuildNameCell(row);
+        Grid.SetColumn(name, list == __inbox ? 1 : 0);
+        line.Children.Add(name);
         if (list == __targets && row.TargetInfo is { } info)
         {
             AddCell(line, 1, row.Count?.ToString("N0"));
@@ -94,13 +96,13 @@ internal sealed partial class DesktopWindow
             return line;
         }
 
-        AddCell(line, 1, InboxKind(row));
-        AddCell(line, 2, "取得不可");
-        AddCell(line, 3, Age(row.At));
+        AddCell(line, 2, InboxKind(row));
+        AddCell(line, 3, "取得不可");
+        AddCell(line, 4, Age(row.At));
         var read = Button("既読", () => Acknowledge([row]));
         read.Padding = new Thickness(7, 1);
         Avalonia.Automation.AutomationProperties.SetName(read, $"{row.Name} を既読にする");
-        Grid.SetColumn(read, 4);
+        Grid.SetColumn(read, 0);
         line.Children.Add(read);
         return line;
     }

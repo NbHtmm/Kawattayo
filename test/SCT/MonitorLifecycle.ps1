@@ -59,11 +59,12 @@ function Invoke-SctMonitorLifecycle([string]$Package, [string]$Work, [string]$Mo
 
 
 function Test-SctLowLoadWatcher($Process, $View, [string]$Root, [string]$Evidence) {
-    Invoke-SctUiButton $View '設定…'
-    $settings = Wait-SctUi 'settings with change notification subscription' {
-        $window = Get-SctOwnedWindow $Process.Id 'かわったよ | 設定'
+    # The subscription status moved with the target table, not the general preferences.
+    Invoke-SctUiButton $View '監視対象'
+    [void](Wait-SctUi 'target table with change notification subscription' {
+        $window = Get-SctOwnedWindow $Process.Id 'かわったよ | 監視対象'
         if ($window -and (Get-SctUiLabel $window '通知待機中')) { $window }
-    }
+    })
     $nested = Join-Path $Root 'depth/deep.txt'
     $new = Join-Path $Root 'added.txt'
     [IO.File]::WriteAllText($nested, 'existing file updated in the nested directory')
@@ -96,12 +97,6 @@ function Test-SctLowLoadWatcher($Process, $View, [string]$Root, [string]$Evidenc
 function Test-SctPauseResume($Process, $View, [string]$File, [string]$Evidence) {
     Invoke-SctUiButton $View '設定…'
     $settings = Wait-SctUi 'settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 設定' }
-    $tab = Get-SctUiLabel $settings '動作と表示'
-    $select = $null
-    if (!$tab -or !$tab.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$select)) {
-        throw 'Could not select the preferences tab.'
-    }
-    $select.Select()
     [void](Wait-SctUi 'pause button in preferences' { Get-SctUiLabel $settings '一時停止' })
     Invoke-SctUiButton $settings '一時停止'
     $view = Wait-SctUi 'monitor paused' {
@@ -282,20 +277,21 @@ function Invoke-SctExistingInstance([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [IO.Compression.ZipFile]::ExtractToDirectory($Package, $Work)
     $exe = Join-Path $Work 'かわったよ.exe'
+    # The main collector now owns the temporary comparison, not an editable checkpoint draft.
+    $source = Join-Path $Work 'activation-source'
+    [void][IO.Directory]::CreateDirectory($source)
+    $file = Join-Path $source 'report.txt'
+    [IO.File]::WriteAllText($file, 'baseline')
+    & (Join-Path $Work 'Kawattayo-cli.exe') checkpoint create --name 'SCT-activation' --root $source | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not create the activation checkpoint ($LASTEXITCODE)." }
+    [IO.File]::WriteAllText($file, 'updated content')
     $p = Start-Process -FilePath $exe -ArgumentList '--show-collector' -WorkingDirectory $Work -WindowStyle Hidden -PassThru
     try {
         $collectorTitle = 'かわったよ · 差分収集'
-        $collector = Wait-SctUi 'existing collector' { Get-SctOwnedWindow $p.Id $collectorTitle }
+        $collector = Wait-SctCollector $p 1
         $collectorHandle = $collector.Current.NativeWindowHandle
-        $property = [Windows.Automation.AutomationElement]::ControlTypeProperty
-        $edit = $collector.FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.PropertyCondition]::new($property, [Windows.Automation.ControlType]::Edit))
-        $draft = 'SCT draft, not saved'
-        $valuePattern = $null
-        if (!$edit -or !$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern)) {
-            throw 'The collector draft field is not editable.'
-        }
-        $valuePattern.SetValue($draft)
+        Select-SctCollectorPreview $collector
+        $previewSummary = '差分・確認不能：1件（確認不能 0件）'
         $request = Start-Process -FilePath $exe -ArgumentList '--show-monitor' -WorkingDirectory $Work -WindowStyle Hidden -PassThru
         try {
             if (!$request.WaitForExit(7000) -or $request.ExitCode -ne 0) { throw 'Secondary launcher did not route and exit.' }
@@ -307,9 +303,9 @@ function Invoke-SctExistingInstance([string]$Package,[string]$Work) {
         $after = Get-SctOwnedWindow $p.Id $collectorTitle
         if (!$after -or $after.Current.NativeWindowHandle -ne $collectorHandle -or
             $after.Current.IsOffscreen -or $monitor.Current.ProcessId -ne $p.Id -or
-            $valuePattern.Current.Value -cne $draft) { throw 'The request changed or hid the original collector or its draft.' }
+            !(Get-SctUiLabel $after $previewSummary)) { throw 'The request changed or hid the original collector or its preview.' }
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-            'PASS: the second launcher exited; original process has both windows; collector handle and draft are unchanged.')
+            'PASS: the second launcher exited; original process has both windows; collector handle and preview are unchanged.')
     } finally {
         if (!$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) } # Only the isolated fixture instance.
         $p.Dispose()

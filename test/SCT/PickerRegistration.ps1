@@ -13,7 +13,7 @@ function Invoke-SctPickerRegistration([string]$Package,[string]$Work) {
     $p = Start-SctUnreadApp (Join-Path $install 'かわったよ.exe')
     try {
         $main = Wait-SctUi 'monitor before picker' { Get-SctMonitorWindow $p }
-        $settings = Open-SctPreferenceWindow $main $p
+        $settings = Open-SctTargetsWindow $main $p
         Invoke-SctTargetPicker $p $settings $file -File
         [void](Wait-SctUi 'file appears in settings' { Get-SctUiLabel $settings ([IO.Path]::GetFileName($file)) })
         Invoke-SctTargetPicker $p $settings $folder

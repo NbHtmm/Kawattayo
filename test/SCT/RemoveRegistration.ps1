@@ -1,4 +1,4 @@
-﻿# Remove a single registration from the isolated packaged GUI without mutating the watched files.
+# Remove a single registration from the isolated packaged GUI without mutating the watched files.
 function Invoke-SctRemoveRegistration([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -24,7 +24,7 @@ function Invoke-SctRemoveRegistration([string]$Package,[string]$Work) {
         foreach ($path in $removed,$retained) { [IO.File]::WriteAllText($path,'first changed contents') }
         Invoke-SctUiButton $main '↻ 更新'
         [void](Wait-SctUi 'both updates shown' { Get-SctUiLabel $main '未読 2 件' })
-        $settings = Open-SctPreferenceWindow $main $p
+        $settings = Open-SctTargetsWindow $main $p
 
         Invoke-SctRegistrationConfirmation $settings $p '7'
         if (!(Get-SctUiLabel $settings 'remove-me.txt') -or !(Get-SctUiLabel $main '未読 2 件')) {
@@ -93,6 +93,7 @@ public static class SctRegistrationDialog
     }
     $row = Wait-SctUi 'fixture removal row' { Get-SctUiLabel $Settings $TargetName }
     Show-SctTargetContextMenu $Settings $row $Process.Id
+    Expand-SctContextGroup $Process.Id '登録の管理'
     $element = [Windows.Automation.AutomationElement]
     $descendants = [Windows.Automation.TreeScope]::Descendants
     $menu = Wait-SctUi 'remove registration action' {

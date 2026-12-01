@@ -1,6 +1,7 @@
 ﻿# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
 param(
     [string]$PublishDirectory,
+    [string]$CliPublishDirectory,
     [string]$AssetsFile,
     [string]$OutputPath,
     [switch]$CopyToBin
@@ -8,6 +9,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# 呼び出し元で指定された相対パスは、作業ディレクトリを変える前に解決する。
+$paths = $ExecutionContext.SessionState.Path
+if ($PublishDirectory) { $PublishDirectory = $paths.GetUnresolvedProviderPathFromPSPath($PublishDirectory) }
+if ($CliPublishDirectory) { $CliPublishDirectory = $paths.GetUnresolvedProviderPathFromPSPath($CliPublishDirectory) }
+if ($AssetsFile) { $AssetsFile = $paths.GetUnresolvedProviderPathFromPSPath($AssetsFile) }
+if ($OutputPath) { $OutputPath = $paths.GetUnresolvedProviderPathFromPSPath($OutputPath) }
 Push-Location $root
 try {
     $project = Join-Path $root "avalonia/Kawattayo.Avalonia.csproj"
@@ -33,22 +40,27 @@ try {
         }
         throw "Package document not found: $id/$version/$name"
     }
-    $cliOutput = Join-Path $root ('build/cli-publish-' + [Guid]::NewGuid().ToString('N'))
-    dotnet publish cli/Kawattayo.Cli.csproj -c Release -r win-x64 -p:KawattayoLocalRestore=true -p:PublishAot=true -p:OptimizationPreference=Size -p:DebugType=None --source https://api.nuget.org/v3/index.json -o $cliOutput
-    if ($LASTEXITCODE) { throw 'CLI Native AOT publish failed.' }
+    if (!$CliPublishDirectory) {
+        $CliPublishDirectory = Join-Path $root ('build/cli-publish-' + [Guid]::NewGuid().ToString('N'))
+        dotnet publish cli/Kawattayo.Cli.csproj -c Release -r win-x64 -p:KawattayoLocalRestore=true -p:PublishAot=true -p:OptimizationPreference=Size -p:DebugType=None --source https://api.nuget.org/v3/index.json -o $CliPublishDirectory
+        if ($LASTEXITCODE) { throw 'CLI Native AOT publish failed.' }
+    }
+    # 既にビルドした実行ファイルを渡せるようにし、不足があればZIPを作る前に止める。
+    $CliPublishDirectory = (Resolve-Path -LiteralPath $CliPublishDirectory).ProviderPath;
     $netLicense = Join-Path $root 'avalonia/DotNet-LICENSE.txt'
     $entries = [ordered]@{
         'かわったよ.exe' = Join-Path $PublishDirectory 'Kawattayo.Avalonia.exe'
-        'Kawattayo-cli.exe' = Join-Path $cliOutput 'Kawattayo-cli.exe'
-        'CUIの使い方.md' = Join-Path $root 'cli/README.md'
+        'Kawattayo-cli.exe' = Join-Path $CliPublishDirectory 'Kawattayo-cli.exe'
         'av_libglesv2.dll' = Join-Path $PublishDirectory 'av_libglesv2.dll'
         'libHarfBuzzSharp.dll' = Join-Path $PublishDirectory 'libHarfBuzzSharp.dll'
         'libSkiaSharp.dll' = Join-Path $PublishDirectory 'libSkiaSharp.dll'
         'ランチャー連携.md' = Join-Path $root 'avalonia/Launcher.md'
         'icons/collector.ico' = Join-Path $root 'src/Assets/collector.ico'
-        '使い方.md' = Join-Path $root 'avalonia/README.md'
+        '使い方.md' = Join-Path $root 'docs/QUICKSTART.md'
+        'images/monitor.png' = Join-Path $root 'docs/images/monitor.png'
         'LICENSE.txt' = Join-Path $root 'LICENSE'
         'licenses/Avalonia-LICENSE.txt' = Join-Path $root 'avalonia/Avalonia-LICENSE.txt'
+        'licenses/MicroCom-LICENSE.txt' = Join-Path $root 'avalonia/MicroCom-LICENSE.txt'
         'licenses/dotnet-LICENSE.txt' = $netLicense
         'licenses/dotnet-AOT-NOTICES.txt' = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
         'licenses/ANGLE-LICENSE.txt' = Find-PackageFile 'Avalonia.Angle.Windows.Natives' 'LICENSE'
@@ -60,7 +72,13 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $output = Join-Path $root "build/Kawattayo_v${version}_Avalonia_Windows_x64.zip"
-    if ($OutputPath) { $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+    if ($OutputPath) { $output = $OutputPath }
+    foreach ($entry in $entries.GetEnumerator()) {
+        if (!(Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
+            throw "Package entry $($entry.Key) is missing: $($entry.Value)"
+        }
+    }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($output))
     $temporary = $output + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
     try {
         $archive = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
@@ -73,17 +91,17 @@ try {
         if ([IO.File]::Exists($output)) { [IO.File]::Replace($temporary, $output, [NullString]::Value) }
         else { [IO.File]::Move($temporary, $output) }
         if ($CopyToBin) {
-        # Copy build outputs only; never replace the existing settings or cache.
-        $bin = Join-Path $root "bin"
-        [void][IO.Directory]::CreateDirectory($bin)
-        foreach ($name in $entries.Keys) {
-            if ($name -like "*.dll" -or $name -like "*.exe") {
-                Copy-Item -LiteralPath $entries[$name] -Destination (Join-Path $bin $name) -Force
+            # ビルド成果物だけを更新し、既存の設定・キャッシュには触れない。
+            $bin = Join-Path $root "bin"
+            [void][IO.Directory]::CreateDirectory($bin)
+            foreach ($name in $entries.Keys) {
+                if ($name -like "*.dll" -or $name -like "*.exe") {
+                    Copy-Item -LiteralPath $entries[$name] -Destination (Join-Path $bin $name) -Force
+                }
             }
+            Write-Output ("Executable: " + (Join-Path $bin "かわったよ.exe"))
         }
-        Write-Output ("Executable: " + (Join-Path $bin "かわったよ.exe"))
-    }
-    Get-Item -LiteralPath $output
+        Get-Item -LiteralPath $output
     } finally {
         if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
     }

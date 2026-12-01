@@ -14,7 +14,7 @@ internal sealed partial class DesktopWindow
     {
         try
         {
-            var owner = __settingsWindow?.IsVisible == true ? __settingsWindow : this;
+            var owner = __targetsWindow?.IsVisible == true ? __targetsWindow : this;
             IEnumerable<IStorageItem> picked = folders
                 ? await owner.StorageProvider.OpenFolderPickerAsync(new() { Title = "監視するフォルダを選択", AllowMultiple = true })
                 : await owner.StorageProvider.OpenFilePickerAsync(new() { Title = "監視するファイルを選択", AllowMultiple = true });
@@ -40,7 +40,7 @@ internal sealed partial class DesktopWindow
         dialog.Content = controls;
         dialog.Opened += (_, _) => input.Focus();
         input.KeyDown += (_, e) => { if (e.Key == Key.Enter) dialog.Close(true); };
-        if (await dialog.ShowDialog<bool>(__settingsWindow?.IsActive == true ? __settingsWindow : this))
+        if (await dialog.ShowDialog<bool>(__targetsWindow?.IsActive == true ? __targetsWindow : this))
             __monitor.RenameTarget(item, input.Text);
     }
 

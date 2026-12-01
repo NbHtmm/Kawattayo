@@ -1,4 +1,4 @@
-# The actual packaged CLI creates a checkpoint for the actual packaged GUI to load.
+﻿# The actual packaged CLI creates a checkpoint for the actual packaged GUI to load.
 function Invoke-SctStalePreview([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $install = Join-Path $Work 'app'
@@ -98,16 +98,16 @@ function Invoke-SctCollectorCreation([string]$Package,[string]$Work) {
         try {
             $view = Wait-SctCollector $p ([int]$restart)
             if (!$restart) {
-                Set-SctCollectorText $view 'チェックポイント名' $checkpointName
-                Set-SctCollectorText $view '除外パターン' '*.tmp'
-                Invoke-SctUiButton $view '参照…'
-                $picker = Wait-SctUi 'collector source picker' { Get-SctOwnedWindow $p.Id '比較するフォルダ' }
-                Submit-SctNativePicker $picker $p.Id $source
-                [void](Wait-SctUi 'exact chosen source' {
-                    $field = Get-SctUiLabel $view '比較対象フォルダ'
-                    if ($field -and $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $source) { $true }
-                })
-                Invoke-SctUiButton $view 'チェックポイントを作成'
+                Invoke-SctUiButton $view '設定…'
+                $options = Wait-SctUi 'collector options' { Get-SctOwnedWindow $p.Id '差分収集 | 設定' }
+                Set-SctCollectorText $options '除外パターン' '*.tmp'
+                Invoke-SctUiButton $options '適用'
+                [void](Wait-SctUi 'collector options closed' { !(Get-SctOwnedWindow $p.Id '差分収集 | 設定') })
+                $creator = Open-SctCheckpointCreator $p $view
+                Set-SctCollectorText $creator 'チェックポイント名' $checkpointName
+                Add-SctCheckpointPickerTarget $p $creator $source
+                [void](Wait-SctUi 'exact chosen source' { Get-SctUiLabel $creator $source })
+                Invoke-SctUiButton $creator '作成'
                 $view = Wait-SctCollector $p 1
             }
             [void](Wait-SctUi 'checkpoint name and source visible' {
@@ -142,9 +142,40 @@ function Wait-SctCollector($Process,[int]$Count) {
     }
 }
 
+function Get-SctCollectorEdit($View,[string]$Label) {
+    $element = [Windows.Automation.AutomationElement]
+    $byName = [Windows.Automation.PropertyCondition]::new($element::NameProperty, $Label)
+    $byType = [Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+    return $View.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.AndCondition]::new($byName,$byType))
+}
+
 function Set-SctCollectorText($View,[string]$Label,[string]$Text) {
-    $field = Wait-SctUi "collector edit $Label" { Get-SctUiLabel $View $Label }
+    $field = Wait-SctUi "collector edit $Label" { Get-SctCollectorEdit $View $Label }
     $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue($Text)
     if ($value.Current.Value -cne $Text) { throw "Unexpected value in $Label." }
+}
+
+
+function Open-SctCheckpointCreator($Process,$Owner) {
+    Invoke-SctUiButton $Owner 'チェックポイントを作成…'
+    Wait-SctUi 'checkpoint creator' { Get-SctOwnedWindow $Process.Id 'かわったよ | チェックポイント作成' }
+}
+
+function Add-SctCheckpointPickerTarget($Process,$Creator,[string]$Path,[switch]$File) {
+    Invoke-SctUiButton $Creator '＋ 追加 ▾'
+    $menu = if ($File) { 'ファイルを選択…' } else { 'フォルダを選択…' }
+    Invoke-TrialMenuItem $Process.Id $menu
+    $title = if ($File) { '比較するファイル' } else { '比較するフォルダ' }
+    $picker = Wait-SctUi $title { Get-SctOwnedWindow $Process.Id $title }
+    Submit-SctNativePicker $picker $Process.Id $Path -FilePicker:$File
+    [void](Wait-SctUi 'native picker closed' { !(Get-SctOwnedWindow $Process.Id $title) })
+}
+
+function Add-SctCheckpointTypedTargets($Process,$Creator,[string[]]$Paths) {
+    Invoke-SctUiButton $Creator '＋ 追加 ▾'
+    Invoke-TrialMenuItem $Process.Id 'パスを入力…'
+    $entry = Wait-SctUi 'path input dialog' { Get-SctOwnedWindow $Process.Id '比較対象パスを入力' }
+    Set-SctCollectorText $entry '比較対象パス' ($Paths -join [Environment]::NewLine)
+    Invoke-SctUiButton $entry '一覧に追加'
 }

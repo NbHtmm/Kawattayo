@@ -6,12 +6,6 @@
 
     Invoke-SctUiButton $View '設定…'
     $settings = Wait-SctUi 'settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 設定' }
-    $tab = Get-SctUiLabel $settings '動作と表示'
-    $select = $null
-    if (!$tab -or !$tab.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$select)) {
-        throw 'Could not select the preferences tab.'
-    }
-    $select.Select()
     $option = Wait-SctUi 'default recursion checkbox' {
         Get-SctUiLabel $settings 'デフォルトでサブフォルダも再帰的に監視'
     }

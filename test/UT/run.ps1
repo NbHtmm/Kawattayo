@@ -29,6 +29,7 @@ $mappings = foreach ($group in $groups) {
 }
 $mappings | Sort-Object source | Export-Csv -LiteralPath (Join-Path $out 'source-map.csv') -NoTypeInformation -Encoding UTF8
 $mapped = @($mappings | Where-Object { $_.status -eq 'mapped' }).Count
+$trx = $null
 Write-Host "Source/test files: $mapped/$(@($mappings).Count) mapped (not function coverage)."
 Push-Location $repo
 try {

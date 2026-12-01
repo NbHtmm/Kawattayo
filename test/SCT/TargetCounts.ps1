@@ -1,4 +1,4 @@
-﻿# Show measured scope size in the packaged registration table and sort by numeric count.
+# Show measured scope size in the packaged registration table and sort by numeric count.
 function Invoke-SctTargetCount([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -24,7 +24,7 @@ function Invoke-SctTargetCount([string]$Package,[string]$Work) {
             $main = Get-SctMonitorWindow $p
             if ($main -and (Get-SctUiLabel $main '最終巡回 ' -Prefix)) { $main }
         }
-        $settings = Open-SctPreferenceWindow $view $p
+        $settings = Open-SctTargetsWindow $view $p
         Assert-SctTargetCountOrder $settings @('Alpha:3','Beta:2','Gamma:1') 'default name order with counted files'
         Invoke-SctUiButton $settings '対象ファイル数'
         Assert-SctTargetCountOrder $settings @('Gamma:1','Beta:2','Alpha:3') 'ascending counts'
@@ -34,9 +34,22 @@ function Invoke-SctTargetCount([string]$Package,[string]$Work) {
         foreach ($n in 3..5) { [IO.File]::WriteAllText((Join-Path $Work "Beta/$n.txt"),'new counted file') }
         Invoke-SctUiButton $view '↻ 更新'
         Assert-SctTargetCountOrder $settings @('Beta:5','Alpha:3','Gamma:1') 'updated counts retain descending sort'
+        $prefs = Open-SctPreferenceWindow $view $p
+        if (Get-SctUiLabel $prefs 'Alpha') { throw 'Target rows should not be inside general settings.' }
+        $limitLabel = '登録フォルダごとの監視上限（除外後のファイル数）'
+        $limit = Get-SctPreferenceValue $prefs $limitLabel
+        if ($limit.Current.Value -ne 50000) { throw 'The default watch file limit changed.' }
+        $limit.SetValue(2)
+        Invoke-SctUiButton $prefs '上限を適用'
+        [void](Wait-SctUi 'over-limit status for both larger folders' { Get-SctUiLabel $view '監視失敗 2件 ›' })
+        if (![IO.File]::Exists((Join-Path $Work 'Beta/5.txt'))) { throw 'The scan changed a fixture file.' }
+        $limit.SetValue(50000)
+        Invoke-SctUiButton $prefs '上限を適用'
+        Assert-SctTargetCountOrder $settings @('Beta:5','Alpha:3','Gamma:1') 'normal monitoring recovers after restoring the limit'
+        [void](Wait-SctUi 'limit errors cleared' { !(Get-SctUiLabel $view '監視失敗 2件 ›') })
     } finally { Stop-SctPreferenceFixture $p }
     [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-        'PASS: registration counts 3,2,1 sorted in both directions; after the second folder grew to 5, it moved to the top without changing the selected sort.')
+        'PASS: registration counts 3,2,1 sorted in both directions; after the second folder grew to 5, it moved to the top without changing the selected sort. Lowering the limit marks both oversized folders unavailable; restoring the limit recovers without changing originals.')
 }
 
 function Assert-SctTargetCountOrder($Settings,[string[]]$Expected,[string]$Description) {

@@ -50,7 +50,13 @@ internal sealed partial class DesktopWindow : Window
         MinWidth = 510;
         MinHeight = 340;
         using (var stream = GetType().Assembly.GetManifestResourceStream("folder-bell.ico"))
-            if (stream is not null) Icon = new WindowIcon(stream);
+        {
+            if (stream is not null)
+            {
+                Icon = new WindowIcon(stream);
+            }
+        }
+
         __inbox.Name = "Inbox";
         __targets.Name = "Targets";
         __history.Name = "History";
@@ -65,13 +71,19 @@ internal sealed partial class DesktopWindow : Window
             list.DoubleTapped += async (_, e) =>
             {
                 // 複数選択中も、クリックした行だけを開く。展開ボタンでは開かない。
-                if (e.Source is not Control origin || origin.FindAncestorOfType<Button>(includeSelf: true) is not null) return;
+                if (e.Source is not Control origin || origin.FindAncestorOfType<Button>(includeSelf: true) is not null)
+                {
+                    return;
+                }
+
                 if (origin.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is Row row)
+                {
                     await OpenRow(row, parent: false);
+                }
             };
         }
         Content = BuildMainPage();
-        AddListStyle(this);
+        TableRowSurface.ApplyListStyle(this);
         ApplyAppearance();
         __monitor.RowsChanged += Refresh;
         __monitor.ProgressChanged += RefreshStatus;
@@ -82,19 +94,32 @@ internal sealed partial class DesktopWindow : Window
             __native.SetVisible(__state.KeepInTray);
             Refresh(true);
             __monitor.StartTimer(immediate: true);
-            if (__monitor.StartupWarning is { } warning) WinDesktop.Message(warning, Handle);
+            if (__monitor.StartupWarning is { } warning)
+            {
+                WinDesktop.Message(warning, Handle);
+            }
         };
         PropertyChanged += (_, args) =>
         {
             if (args.Property == WindowStateProperty && WindowState == WindowState.Minimized && __native.IsVisible && !__closing)
+            {
                 Dispatcher.UIThread.Post(HideToTray);
+            }
         };
         Closing += (_, e) =>
         {
-            if (__closed) return;
+            if (__closed)
+            {
+                return;
+            }
+
             e.Cancel = true;
-            if (__closing) return;
-            if (__native.IsVisible || collector?.IsVisible == true) { HideToTray(); return; }
+            if (__closing)
+            {
+                return;
+            }
+
+            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true || _communicationMap?.IsVisible == true) { HideToTray(); return; }
             Dispatcher.UIThread.Post(async () => await CloseFully());
         };
         Closed += (_, _) => { __downloadStop?.Cancel(); __native.Dispose(); };
@@ -119,16 +144,14 @@ internal sealed partial class DesktopWindow : Window
         foreach (var control in controls) { control.Margin = new Thickness(0, 0, 6, 3); panel.Children.Add(control); }
         return panel;
     }
-    private static void AddListStyle(Window window) =>
-        window.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
-        {
-            Setters = { new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(4, 1)) }
-        });
     private void ToggleDetails()
     {
         __detailsBox.IsVisible = !__detailsBox.IsVisible;
-        if (__detailsToggle is not null) __detailsToggle.Content = __detailsBox.IsVisible ? "詳細 ▴" : "詳細 ▾";
+        if (__detailsToggle is not null)
+        {
+            __detailsToggle.Content = __detailsBox.IsVisible ? "詳細 ▴" : "詳細 ▾";
+        }
+
         RefreshDetails();
     }
 
@@ -136,7 +159,11 @@ internal sealed partial class DesktopWindow : Window
     {
         var rows = Selected(__inbox);
         __scope.Text = rows.Length == 0 ? "" : $"選択 {rows.Length:N0} 件";
-        if (!__detailsBox.IsVisible) return;
+        if (!__detailsBox.IsVisible)
+        {
+            return;
+        }
+
         if (rows.Length == 0)
         {
             __detailsBox.Text = "未読一覧から項目を選んでください。";
@@ -171,7 +198,10 @@ internal sealed partial class DesktopWindow : Window
         DragDrop.AddDropHandler(__targets, async (_, e) =>
         {
             var paths = e.DataTransfer.TryGetFiles()?.Select(x => x.TryGetLocalPath()).OfType<string>().ToArray();
-            if (paths is { Length: > 0 }) await Register(paths);
+            if (paths is { Length: > 0 })
+            {
+                await Register(paths);
+            }
         });
         return page;
     }
@@ -194,18 +224,40 @@ internal sealed partial class DesktopWindow : Window
     // 読み込み量の多い履歴・監視対象は表示されているときだけ更新する。
     private void RefreshVisibleList()
     {
-        if (__inboxDirty) RefreshInbox();
-        if (__targetsDirty && __settingsWindow?.IsVisible == true && __settingsTabs.SelectedIndex == 0) RefreshTargets();
-        if (__historyDirty && __historyWindow?.IsVisible == true) RefreshHistory();
+        if (__inboxDirty)
+        {
+            RefreshInbox();
+        }
+
+        if (__targetsDirty && __targetsWindow?.IsVisible == true)
+        {
+            RefreshTargets();
+        }
+
+        if (__historyDirty && __historyWindow?.IsVisible == true)
+        {
+            RefreshHistory();
+        }
     }
 
     private void RefreshStatus()
     {
-        __summary.Text = $"未読 {__state.Items.Sum(x => (long)x.Unread):N0} 件";
         __registered.Text = $"登録 {__state.Items.Count:N0} 件";
-        if (__pin is not null) __pin.Content = __state.Pinned ? "最前面 ON" : "最前面 OFF";
-        if (__pause is not null) __pause.Content = __state.Paused ? "監視を再開" : "照会を中断";
-        if (__pauseOption is not null) __pauseOption.Content = __state.Paused ? "監視を再開" : "一時停止";
+        if (__pin is not null)
+        {
+            WindowCommandBar.SetPin(__pin, __state.Pinned);
+        }
+
+        if (__pause is not null)
+        {
+            __pause.Content = __state.Paused ? "監視を再開" : "照会を中断";
+        }
+
+        if (__pauseOption is not null)
+        {
+            __pauseOption.Content = __state.Paused ? "監視を再開" : "一時停止";
+        }
+
         int unavailable = __state.Items.Count(item => item.Error is not null);
         if (__failures is not null)
         {
@@ -220,8 +272,20 @@ internal sealed partial class DesktopWindow : Window
     private async void RequestExit() => await CloseFully();
     private async Task CloseFully()
     {
-        if (__closing) return;
+        if (__closing)
+        {
+            return;
+        }
+
+        if (restoreWindow is { IsMutating: true } restore) { FocusTool(restore); return; }
         __closing = true;
+        // 他の終了要求を重ねず、試験票のDB保存を先に完了させる。
+        if (trialWorkspace is { } workspace && !await workspace.SaveBeforeApplicationExit())
+        {
+            __closing = false;
+            ShowTestWorkspace();
+            return;
+        }
         try { await __monitor.Close(); }
         catch (IOException error)
         {
@@ -231,6 +295,7 @@ internal sealed partial class DesktopWindow : Window
             return;
         }
         __closed = true;
+        trialWorkspace?.AllowCloseForApplicationExit();
         CloseChildWindows();
         Close();
     }

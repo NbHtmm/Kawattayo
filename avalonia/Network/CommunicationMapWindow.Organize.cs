@@ -1,0 +1,226 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using System.Text.Json;
+
+namespace ShareFileWatch;
+
+internal sealed partial class CommunicationMapWindow
+{
+    private readonly ComboBox _groups = new() { MinWidth = 145 };
+    private readonly TextBox _groupName = new() { PlaceholderText = "新しい表示セット名", Width = 142, MaxLength = 40 };
+    private readonly TextBlock _dropTarget = Label("Ctrl＋箱をドラッグして表示セットへ追加");
+    private static readonly DataFormat<string> GroupDrag = DataFormat.CreateStringApplicationFormat("kawattayo-map-group");
+    private CommunicationMapPreferences _preferences = new();
+    private string? _draggedPath, _dragToken;
+    private bool _preferencesBlocked;
+    private string _preferencesNotice = "";
+
+    private string? SelectedGroup => _groups.SelectedIndex > 0 ? _groups.SelectedItem as string : null;
+
+    private void LoadOrganization()
+    {
+        try
+        {
+            _preferences = CommunicationMapSettings.Load();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _preferencesBlocked = true;
+            _preferencesNotice = " · 表示設定の読込に失敗（上書きしません）";
+            AppLog.Warning("map.preferences.read_failed", e);
+        }
+        ReloadGroups(null);
+        _groups.SelectionChanged += (_, _) => Render(true);
+        DragDrop.SetAllowDrop(_dropTarget, true);
+        DragDrop.AddDragOverHandler(_dropTarget, (_, e) =>
+        {
+            e.DragEffects = CanGroupDrop(e) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        });
+        DragDrop.AddDropHandler(_dropTarget, (_, e) =>
+        {
+            if (CanGroupDrop(e))
+            {
+                UpdateGroup(_draggedPath!);
+            }
+            e.Handled = true;
+        });
+    }
+
+    private bool CanGroupDrop(DragEventArgs e) => SelectedGroup is not null && _draggedPath is not null &&
+        _dragToken is not null && e.DataTransfer.TryGetValue(GroupDrag) == _dragToken;
+
+    private void ReloadGroups(string? selected)
+    {
+        string[] names = ["（プロセスを選択）", .._preferences.Groups.Keys.Order(StringComparer.OrdinalIgnoreCase)];
+        _groups.ItemsSource = names;
+        _groups.SelectedIndex = Math.Max(0, Array.IndexOf(names, selected));
+    }
+
+    private void NewGroup()
+    {
+        string name = _groupName.Text?.Trim() ?? "";
+        if (name.Length == 0 || name == "（プロセスを選択）")
+        {
+            _status.Text = "新しい表示セット名を入力してください。";
+            return;
+        }
+        if (_preferences.Groups.TryAdd(name, []))
+        {
+            PersistOrganization();
+        }
+        ReloadGroups(name);
+        _groupName.Text = "";
+    }
+
+    private void UpdateGroup(string path, bool remove = false)
+    {
+        if (SelectedGroup is not { } name)
+        {
+            _status.Text = "先に表示セットを選んでください。";
+            return;
+        }
+        var members = _preferences.Groups[name].ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool changed = remove ? members.Remove(path) : members.Add(path);
+        if (changed)
+        {
+            _preferences.Groups[name] = members.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            PersistOrganization();
+        }
+        Render(true);
+    }
+
+    private async Task DragProcess(PointerPressedEventArgs e, string path)
+    {
+        _draggedPath = path;
+        _dragToken = Guid.NewGuid().ToString("N");
+        try
+        {
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.Create(GroupDrag, _dragToken));
+            await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy);
+        }
+        finally
+        {
+            _draggedPath = null;
+            _dragToken = null;
+        }
+    }
+
+    private static string? AliasKey(MapNode n, MapPin pin) => n.Process is { Path: { } path }
+        ? path.ToUpperInvariant() + "|" + pin.Key
+        : n.Key.StartsWith("remote:", StringComparison.Ordinal) ? n.Key + "|" + pin.Key : null;
+
+    private string PinText(MapNode node, MapPin pin) => AliasKey(node, pin) is { } key &&
+        _preferences.Aliases.TryGetValue(key, out var alias) ? alias + " · " + MapPortNames.Describe(pin) : MapPortNames.Describe(pin);
+
+    private void AddAliasEditor(MapNode node, MapPin pin)
+    {
+        if (AliasKey(node, pin) is not { } key)
+        {
+            return;
+        }
+        var input = new TextBox { MaxLength = 80, PlaceholderText = "用途名（例：データ受信）",
+            Text = _preferences.Aliases.GetValueOrDefault(key) ?? "" };
+        _details.Children.Add(input);
+        _details.Children.Add(ActionButton("用途名を保存", () =>
+        {
+            string name = input.Text?.Trim() ?? "";
+            if (name.Length == 0)
+            {
+                _preferences.Aliases.Remove(key);
+            }
+            else
+            {
+                _preferences.Aliases[key] = name;
+            }
+            PersistOrganization();
+            Render(true);
+        }));
+    }
+
+    private string NodeDisplayName(MapNode node) =>
+        node.Process is { } process ? _preferences.ProcessDisplayName(process) : node.Name;
+
+    /// @brief 監視更新で入力を失わないよう、インスペクターとは別のダイアログで編集する。
+    private async Task EditProcessName(MapProcess process)
+    {
+        if (process.Path is not { } path || _preferencesBlocked)
+        {
+            return;
+        }
+        var dialog = new Window
+        {
+            Title = "EXE の表示名", Width = 480, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        string? previous = _preferences.ProcessNames.GetValueOrDefault(path);
+        var input = new TextBox { Text = previous, PlaceholderText = process.Name, MaxLength = 80 };
+        var notice = Label("");
+        var save = ActionButton("保存", () =>
+        {
+            string name = input.Text?.Trim() ?? "";
+            if (name.Length == 0)
+            {
+                _preferences.ProcessNames.Remove(path);
+            }
+            else
+            {
+                _preferences.ProcessNames[path] = name;
+            }
+            if (!PersistOrganization())
+            {
+                if (previous is null)
+                {
+                    _preferences.ProcessNames.Remove(path);
+                }
+                else
+                {
+                    _preferences.ProcessNames[path] = previous;
+                }
+                notice.Text = "表示名を保存できませんでした。";
+                return;
+            }
+            FillProcesses();
+            Render(true);
+            dialog.Close();
+        });
+        save.IsDefault = true;
+        var cancel = ActionButton("キャンセル", dialog.Close);
+        cancel.IsCancel = true;
+        dialog.Content = new StackPanel { Spacing = 9, Margin = new Thickness(20), Children =
+        {
+            new SelectableTextBlock { Text = path, TextWrapping = TextWrapping.Wrap },
+            Hint("同じパスから起動したすべてのプロセスに適用します。空欄で元の名前に戻ります。"),
+            input, notice,
+            new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                Spacing = 8, Children = { cancel, save } }
+        } };
+        dialog.Opened += (_, _) => input.Focus();
+        await dialog.ShowDialog(this);
+    }
+
+    private bool PersistOrganization()
+    {
+        if (_preferencesBlocked)
+        {
+            return false;
+        }
+        try
+        {
+            CommunicationMapSettings.Save(_preferences);
+            _preferencesNotice = "";
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _preferencesNotice = " · 表示設定を保存できません";
+            AppLog.Warning("map.preferences.save_failed", e);
+            return false;
+        }
+    }
+}

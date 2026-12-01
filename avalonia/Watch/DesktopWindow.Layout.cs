@@ -9,7 +9,6 @@ namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
-    private readonly TabControl __settingsTabs = new();
     private readonly TextBlock __scope = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock __emptyInbox = new()
     {
@@ -17,15 +16,14 @@ internal sealed partial class DesktopWindow
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
     };
     private readonly TextBlock __registered = new() { VerticalAlignment = VerticalAlignment.Center };
-    private Window? __settingsWindow, __historyWindow;
+    private Window? __targetsWindow, __settingsWindow, __historyWindow;
     private Button? __pin, __pause, __failures, __detailsToggle;
 
     // メイン画面は未読専用。設定と履歴は WinForms 版と同じく独立したウィンドウにする。
     private Control BuildMainPage()
     {
         __pin = Button("", TogglePinned);
-        var commands = Bar(Button("↻ 更新", () => _ = __monitor.Scan()), __pin,
-            Button("履歴", ShowHistory), Button("設定…", () => ShowSettings()), BuildToolsMenu());
+        var commands = Bar(Button("↻ 更新", () => _ = __monitor.Scan()), Button("監視対象", ShowTargets), Button("履歴", ShowHistory));
         commands.HorizontalAlignment = HorizontalAlignment.Right;
         __summary.VerticalAlignment = VerticalAlignment.Center;
         var header = new DockPanel { LastChildFill = true };
@@ -33,7 +31,7 @@ internal sealed partial class DesktopWindow
         header.Children.Add(commands);
         header.Children.Add(__summary);
 
-        __failures = Button("", () => ShowSettings(0));
+        __failures = Button("", ShowFailures);
         var status = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
         DockPanel.SetDock(__failures, Dock.Right);
         status.Children.Add(__failures);
@@ -41,13 +39,15 @@ internal sealed partial class DesktopWindow
         __status.VerticalAlignment = VerticalAlignment.Center;
         __status.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(__status, "");
-        return DockPage(header, BuildInbox(), status);
+        return WindowCommandBar.Wrap(this, DockPage(header, BuildInbox(), status), "folder-bell-caption.png", __pin,
+            Button("設定…", ShowSettings), CommonSettingsButton(this), Button("ヘルプ…", ShowHelp), BuildToolsMenu());
     }
 
     private void TogglePinned()
     {
         __state.Pinned = !__state.Pinned;
         ApplyAppearance();
+        RefreshStatus();
         __monitor.UpdateSettings();
     }
 
@@ -90,20 +90,29 @@ internal sealed partial class DesktopWindow
         return page;
     }
 
-    private void ShowSettings(int? tab = null)
+    private void ShowSettings()
     {
-        if (__settingsWindow is null)
-        {
-            __settingsTabs.Items.Add(new TabItem { Header = "監視対象", Content = BuildTargets() });
-            __settingsTabs.Items.Add(new TabItem { Header = "動作と表示", Content = BuildPreferences() });
-            __settingsTabs.SelectionChanged += (_, e) =>
-            {
-                if (ReferenceEquals(e.Source, __settingsTabs)) RefreshVisibleList();
-            };
-            __settingsWindow = BuildChild("設定", __settingsTabs, 960, 530);
-        }
-        if (tab is int index) __settingsTabs.SelectedIndex = index;
+        __settingsWindow ??= BuildChild("設定", BuildPreferences(), 900, 650);
         ShowChild(__settingsWindow);
+    }
+
+    private void ShowTargets()
+    {
+        __targetsWindow ??= BuildChild("監視対象", BuildTargets(), 960, 530,
+            Button("設定…", ShowSettings), Button("共通設定…", () => ShowCommonSettings(__targetsWindow ?? this)));
+        ShowChild(__targetsWindow);
+    }
+
+    private void ShowFailures()
+    {
+        ShowTargets();
+        var failed = __targets.Items.OfType<Row>().FirstOrDefault(r => r.Target?.Error is not null);
+        if (failed is not null)
+        {
+            __targets.SelectedItems?.Clear();
+            __targets.SelectedItem = failed;
+            __targets.ScrollIntoView(failed);
+        }
     }
 
     private void ShowHistory()
@@ -112,14 +121,15 @@ internal sealed partial class DesktopWindow
         ShowChild(__historyWindow);
     }
 
-    private Window BuildChild(string title, Control content, int width, int height)
+    private Window BuildChild(string title, Control content, int width, int height, params Button[] commands)
     {
         var window = new Window
         {
-            Title = $"{AppDefaults.AppName} | {title}", Icon = Icon, Content = content, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Title = $"{AppDefaults.AppName} | {title}", Icon = Icon, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = width, Height = height, MinWidth = 380, MinHeight = 260, ShowInTaskbar = false
         };
-        AddListStyle(window);
+        window.Content = WindowCommandBar.Wrap(window, content, "folder-bell-caption.png", commands);
+        TableRowSurface.ApplyListStyle(window);
         // 非表示にすることで設定の入力や履歴の検索を再表示時にも維持する。
         window.Closing += (_, e) =>
         {
@@ -151,23 +161,20 @@ internal sealed partial class DesktopWindow
     private void HideToTray()
     {
         if (__settingsWindow?.IsVisible == true) __settingsWindow.Hide();
+        if (__targetsWindow?.IsVisible == true) __targetsWindow.Hide();
         if (__historyWindow?.IsVisible == true) __historyWindow.Hide();
         Hide();
     }
 
-    private Control BuildToolsMenu()
-    {
-        var item = new MenuItem { Header = "差分収集…" };
-        item.Click += (_, _) => ShowCollector();
-        var button = new Button { Content = "ツール ▾", ContextMenu = new ContextMenu { Items = { item } } };
-        button.Click += (_, _) => button.ContextMenu!.Open(button);
-        return button;
-    }
 
     private void CloseChildWindows()
     {
+        __commonSettingsWindow?.Close();
         __settingsWindow?.Close();
+        __targetsWindow?.Close();
         __historyWindow?.Close();
+        _communicationMap?.Close();
+        trialWorkspace?.Close();
         collector?.Close();
     }
 

@@ -1,4 +1,4 @@
-﻿# Drive only the packaged, isolated monitor. Use UIA for values; right-click only its verified window.
+# Drive only the packaged, isolated monitor. Use UIA for values; right-click only its verified window.
 function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -23,9 +23,10 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
         [IO.File]::WriteAllText($file,'historical update before settings edit')
         Invoke-SctUiButton $main '↻ 更新'
         [void](Wait-SctUi 'unread update before settings edit' { Get-SctUiLabel $main '未読 1 件' })
-        $settings = Open-SctPreferenceWindow $main $p
-        $row = Wait-SctUi 'settings fixture target row' { Get-SctUiLabel $settings 'settings-fixture.txt' }
-        Show-SctTargetContextMenu $settings $row $p.Id
+        $targets = Open-SctTargetsWindow $main $p
+        $row = Wait-SctUi 'settings fixture target row' { Get-SctUiLabel $targets 'settings-fixture.txt' }
+        Show-SctTargetContextMenu $targets $row $p.Id
+        Expand-SctContextGroup $p.Id '登録の管理'
         $item = Wait-SctUi 'display name action' {
             $element = [Windows.Automation.AutomationElement]
             $condition = [Windows.Automation.AndCondition]::new(
@@ -39,18 +40,22 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit))
         $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($newName)
         Invoke-SctUiButton $rename '保存'
-        [void](Wait-SctUi 'updated target label' { Get-SctUiLabel $settings $newName })
+        [void](Wait-SctUi 'updated target label' { Get-SctUiLabel $targets $newName })
+        $settings = Open-SctPreferenceWindow $main $p
 
         $poll = Get-SctPreferenceValue $settings '監視間隔（秒）'
-        $size = Get-SctPreferenceValue $settings '文字サイズ（pt）'
+        $common = Open-SctCommonSettings $main $p
+        $size = Get-SctPreferenceValue $common '文字サイズ（pt）'
         if ($poll.Current.Value -ne 5 -or $size.Current.Value -ne 10) { throw 'The fixture did not load its original UI values.' }
         $poll.SetValue(37)
         $size.SetValue(17)
         [void](Wait-SctUi 'updated numeric values' {
             (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -eq 37 -and
-                (Get-SctPreferenceValue $settings '文字サイズ（pt）').Current.Value -eq 17
+                (Get-SctPreferenceValue $common '文字サイズ（pt）').Current.Value -eq 17
         })
+        $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        $targets.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         if (!$p.CloseMainWindow() -or !$p.WaitForExit(7000) -or $p.ExitCode -ne 0) {
             throw 'Graceful fixture exit is required to verify persistence.'
         }
@@ -71,13 +76,20 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
         $history = Wait-SctUi 'reopened history' { Get-SctOwnedWindow $p.Id 'かわったよ | 変更履歴' }
         if (!(Get-SctUiLabel $history '更新')) { throw 'The preexisting update was not restored in history.' }
         $history.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        $targets = Open-SctTargetsWindow $main $p
         $settings = Open-SctPreferenceWindow $main $p
-        if (!(Get-SctUiLabel $settings $newName) -or (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -ne 37 -or
-            (Get-SctPreferenceValue $settings '文字サイズ（pt）').Current.Value -ne 17) {
+        $common = Open-SctCommonSettings $main $p
+        if (!(Get-SctUiLabel $targets $newName) -or (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -ne 37 -or
+            (Get-SctPreferenceValue $common '文字サイズ（pt）').Current.Value -ne 17) {
             throw 'Reopened application did not restore edited target and numeric settings.'
         }
     } finally { Stop-SctPreferenceFixture $p }
     [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS: display name, interval and text size restored; target ID/path, unread and history retained.')
+}
+
+function Open-SctCommonSettings($Owner,$Process) {
+    Invoke-SctUiButton $Owner '共通設定…'
+    Wait-SctUi 'common settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 共通設定' }
 }
 
 function Open-SctPreferenceWindow($Main,$Process) {
@@ -85,10 +97,12 @@ function Open-SctPreferenceWindow($Main,$Process) {
     Wait-SctUi 'fixture settings window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 設定' }
 }
 
+function Open-SctTargetsWindow($Main,$Process) {
+    Invoke-SctUiButton $Main '監視対象'
+    Wait-SctUi 'fixture targets window' { Get-SctOwnedWindow $Process.Id 'かわったよ | 監視対象' }
+}
+
 function Get-SctPreferenceValue($Settings,[string]$Label) {
-    $tab = Get-SctUiLabel $Settings '動作と表示'
-    $selection = $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-    if (!$selection.Current.IsSelected) { $selection.Select() }
     $anchor = Wait-SctUi "preference label: $Label" { Get-SctUiLabel $Settings $Label }
     $spinner = [Windows.Automation.TreeWalker]::RawViewWalker.GetNextSibling($anchor)
     if (!$spinner -or $spinner.Current.ControlType -ne [Windows.Automation.ControlType]::Spinner) { throw "No spinner adjacent to $Label." }
@@ -136,4 +150,20 @@ public static class SctTargetMouse
         ![SctTargetMouse]::RightClick([IntPtr]$Window.Current.NativeWindowHandle,$PidExpected,$x,$y)) {
         throw 'Could not route the context action to the fixture target.'
     }
+}
+
+function Expand-SctContextGroup([int]$ProcessId,[string]$Name) {
+    $element = [Windows.Automation.AutomationElement]
+    $groupMatch = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($element::NameProperty,$Name),
+        [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty,$ProcessId))
+    $group = Wait-SctUi "context group $Name" {
+        $element::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants,$groupMatch)
+    }
+    $pattern = $null
+    if($group.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){
+        if($pattern.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Collapsed){$pattern.Expand()}
+    } elseif($group.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
+        $pattern.Invoke()
+    } else { throw "Cannot expand context group $Name." }
 }

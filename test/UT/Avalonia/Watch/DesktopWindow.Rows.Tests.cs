@@ -17,7 +17,7 @@ public sealed class DesktopWindowRowsTests
         var rows = DesktopWindow.BuildChildren(target, "root", "", 1, [a, b, direct], expanded);
 
         var leaf = Assert.Single(rows, x => !x.Row.Folder);
-        Assert.Equal(("root|Direct.csv", "Direct.csv", 1, 4), (leaf.Row.Key, leaf.Row.Name, leaf.Row.Depth, leaf.Row.Count!.Value));
+        Assert.Equal(("root|Direct.csv", "Direct.csv", 1, 1), (leaf.Row.Key, leaf.Row.Name, leaf.Row.Depth, leaf.Row.Count!.Value));
         Assert.Same(direct, leaf.Row.Change);
         Assert.Equal(@"C:\trial\Direct.csv", leaf.Row.Path);
         var branch = Assert.Single(rows, x => x.Row.Folder);
@@ -27,6 +27,40 @@ public sealed class DesktopWindowRowsTests
         Assert.Equal(s_now, branch.Row.At);
         Assert.Equal(2, branch.Row.Count);
         Assert.Equal(new[] { a, b }, branch.Changes);
+    }
+
+    [Fact]
+    public void CountUnreadPaths_DeduplicatesRegistrationsAndIgnoresRepeatEvents()
+    {
+        var folder = new WatchItem { Path = @"C:\trial", IsFolder = true, Unread = 6 };
+        folder.PendingFiles[@"logs\a.txt"] = new(@"logs\a.txt", "更新", s_now, Count: 5);
+        folder.PendingFiles["b.txt"] = new("b.txt", "削除", s_now);
+        var direct = new WatchItem { Path = @"c:\TRIAL\LOGS\A.TXT", Unread = 3 };
+        var distinct = new WatchItem { Path = @"C:\other\b.txt", Unread = 2 };
+        var read = new WatchItem { Path = @"C:\read.txt" };
+
+        Assert.Equal(3, DesktopWindow.CountUnreadPaths([folder, direct, distinct, read]));
+        Assert.Equal(2, DesktopWindow.BuildInboxRoot(folder).Count);
+        Assert.Equal(1, DesktopWindow.BuildInboxRoot(direct).Count);
+        Assert.Equal(6, folder.Unread);
+        Assert.Equal(5, folder.PendingFiles[@"logs\a.txt"].Count);
+        folder.AcknowledgeFile(folder.PendingFiles[@"logs\a.txt"]);
+        Assert.Equal(3, DesktopWindow.CountUnreadPaths([folder, direct, distinct]));
+        direct.Acknowledge();
+        Assert.Equal(2, DesktopWindow.CountUnreadPaths([folder, direct, distinct]));
+    }
+
+    [Fact]
+    public void CountUnreadPaths_CountsFolderWithoutDetailsOrWithRootMarkerOnce()
+    {
+        var legacy = new WatchItem { Path = @"C:\trial\", IsFolder = true, Unread = 7 };
+        var marker = new WatchItem { Path = @"C:\trial", IsFolder = true, Unread = 3 };
+        marker.PendingFiles["."] = new(".", "消失", s_now, Count: 3);
+
+        Assert.Equal(0, DesktopWindow.CountUnreadPaths([]));
+        Assert.Equal(1, DesktopWindow.CountUnreadPaths([legacy, marker]));
+        Assert.Equal(1, DesktopWindow.BuildInboxRoot(legacy).Count);
+        Assert.Equal(1, DesktopWindow.BuildInboxRoot(marker).Count);
     }
 
     [Fact]

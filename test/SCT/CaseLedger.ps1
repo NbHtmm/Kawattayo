@@ -3,7 +3,7 @@ function Read-SctCaseLedger([string]$Path) {
     $status = @{}
     foreach ($line in [IO.File]::ReadLines($Path)) {
         if ($line -notmatch '^\|\s*SCT-') { continue }
-        if ($line -notmatch '^\|\s*(SCT-[A-Z]+-\d{3})\s*\|.*\|\s*(自動|予定|要環境)\s*\|\s*$') {
+        if ($line -notmatch '^\|\s*(SCT-(?:[A-Z]+-\d{3}|TW-\d{2}))\s*\|.*\|\s*(自動|予定|要環境)\s*\|\s*$') {
             throw "Invalid SCT ledger row: $line"
         }
         $id, $kind = $Matches[1], $Matches[2]
@@ -12,6 +12,10 @@ function Read-SctCaseLedger([string]$Path) {
     }
     if ($status.Count -eq 0 -or '自動' -notin $status.Values) { throw 'No automatic SCT cases in ledger.' }
     return $status
+}
+
+function Get-SctAutomaticDesktopCases($Ledger) {
+    @($Ledger.Keys | Where-Object { $Ledger[$_] -eq '自動' -and $_ -match '^SCT-(GUI|TW|PERSIST|HOOK)-' } | Sort-Object)
 }
 
 function Assert-SctRunMatchesLedger($Ledger,$Results) {

@@ -33,7 +33,9 @@ internal static class InventoryTests
         Check(!File.Exists(backup) && !File.Exists(json + ".tmp"), "a successful settings write leaves no backup or temporary file");
         using (var settings = JsonDocument.Parse(settingsBefore))
         {
-            string[] allowedSettings = ["Pinned", "LowServerLoad", "WatchDirectoryTime", "NotifyDeleted", "ExcludedFilePatterns",
+            // 比較データを混入させない一方、意図して追加した画面・連携の設定は許可する。
+            string[] allowedSettings = ["Pinned", "MonitorEntryLimit", "CollectorPinned", "CollectorRecursive",
+                "CollectorExclusions", "WinMergeExecutable", "LowServerLoad", "WatchDirectoryTime", "NotifyDeleted", "ExcludedFilePatterns",
                 "TextSizePoints", "RenotifyUnread", "ReadOnFileOpen", "RecursiveFolders", "DarkMode", "Version", "PollSeconds",
                 "Paused", "KeepInTray", "Items", "WaitForStable", "StableSeconds"];
             string[] allowedRegistration = ["Id", "Path", "DisplayName", "IsFolder", "RecursiveOverride", "Recursive", "WaitForStableOverride"];

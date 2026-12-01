@@ -1,4 +1,4 @@
-# Keep OS/GUI/IO boundary links separate from passing UT. A link is not a passing SCT.
+﻿# Keep OS/GUI/IO boundary links separate from passing UT. A link is not a passing SCT.
 function Read-UtSctBoundaryLinks($InventoryKeys,$UnitLinks,[string]$Mapping,[string]$CaseLedger) {
     $ledger = Read-SctCaseLedger $CaseLedger
     $boundaries = @{}
@@ -17,7 +17,7 @@ function Read-UtSctBoundaryLinks($InventoryKeys,$UnitLinks,[string]$Mapping,[str
             throw "Boundary requires a scope and distinct SCT cases: $key."
         }
         foreach ($id in $caseIds) {
-            if ($id -cnotmatch '^SCT-[A-Z]+-\d{3}$' -or !$ledger.ContainsKey($id)) {
+            if (!$ledger.ContainsKey($id)) {
                 throw "Unknown SCT case in boundary mapping: $key, $id."
             }
         }

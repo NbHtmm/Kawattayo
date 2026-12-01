@@ -16,6 +16,7 @@ internal sealed partial class DesktopWindow
             try
             {
                 await VerifySaveRetry();
+                await VerifyCommunicationMap();
                 var inventoryFixture = Directory.CreateDirectory(Path.Combine(fixture, "inventory")).FullName;
                 InventoryTests.TestSplit(inventoryFixture);
                 InventoryTests.VerifyBulkFileRemoval(inventoryFixture);
@@ -41,7 +42,8 @@ internal sealed partial class DesktopWindow
                 Require(__inbox.Items.Count == 3 && __inbox.Items.Cast<Row>().Last().Path == sample, "再帰ツリーの展開");
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 var collapse = this.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "すべて折りたたむ"));
-                Require(Title == "かわったよ v0.2.6 · Avalonia", "タイトルのバージョン");
+                var productVersion = typeof(DesktopWindow).Assembly.GetName().Version!.ToString(3);
+                Require(Title == $"かわったよ v{productVersion} · Avalonia", "タイトルとビルドのバージョンが一致");
                 Require(collapse is { IsEffectivelyVisible: true, Bounds.Width: > 0, Bounds.Height: > 0 }
                     && collapse.TranslatePoint(default, this) is { } location
                     && location.X >= 0 && location.Y >= 0
@@ -68,14 +70,20 @@ internal sealed partial class DesktopWindow
                 Require(!__detailsBox.IsVisible, "ボタンを再度押すと詳細を閉じる");
                 var settingsButton = this.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "設定…"));
                 settingsButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-                Require(__settingsWindow is { IsVisible: true, Title: "かわったよ | 設定" } &&
-                    __settingsTabs.Items.Cast<TabItem>().Select(tab => tab.Header).SequenceEqual(new object[] { "監視対象", "動作と表示" }),
-                    "独立した設定のタブ構成");
+                Require(__settingsWindow is { IsVisible: true, Title: "かわったよ | 設定" },
+                    "独立した監視設定ウィンドウ");
+                ShowTargets();
+                Require(__targetsWindow is { IsVisible: true, Title: "かわったよ | 監視対象" },
+                    "設定とは別に監視対象を表示");
+                ShowCommonSettings(this);
+                Require(__commonSettingsWindow is { IsVisible: true, Title: "かわったよ | 共通設定" } &&
+                    _commonSettingsTabs is { } tabs &&
+                    tabs.Items.Cast<TabItem>().Select(tab => tab.Header).SequenceEqual(new object[] { "表示", "外部プログラム連携" }),
+                    "共通設定の表示・連携タブ");
                 __targets.SelectedIndex = 0;
                 Require(Selected(__targets).Single().Count == 1 && __columnButtons[__targets].Length == 10, "監視対象列");
                 Require(__columnButtons[__inbox].Length == 5 && __columnButtons[__history].Length == 3, "未読と履歴の列構成");
                 Require(!this.GetVisualDescendants().OfType<TabControl>().Any(), "メインに設定・履歴タブを出さない");
-                __settingsTabs.SelectedIndex = 1;
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 Require(Content is DockPanel && IsVisible, "実ウィンドウと最小サイズの設定");
                 // 読了直後、結果の反映前に監視条件が変わるケースを競合なしで再現する。
@@ -114,6 +122,23 @@ internal sealed partial class DesktopWindow
             catch (Exception error) { File.WriteAllText(report, error.ToString()); }
             finally { __closed = true; CloseChildWindows(); Close(); }
         };
+    }
+
+    /// @brief この試験プロセス内のループバックのみを開き、新規画面の実データ描画を確認する。
+    private async Task VerifyCommunicationMap()
+    {
+        using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        using var client = new System.Net.Sockets.TcpClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await client.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)server.LocalEndpoint).Port, timeout.Token);
+        using var peer = await server.AcceptTcpClientAsync(timeout.Token);
+        var tool = BuildToolsMenu();
+        var command = tool.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "通信マップ"));
+        command.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Require(_communicationMap is { IsVisible: true } && IsVisible, "通信マップを独立画面で開く");
+        Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際のTCP接続をピンに配線");
+        _communicationMap.Close();
     }
 
     // 実データに触れず、運用中に近い複数行と階層を全画面で撮影する。
@@ -163,19 +188,19 @@ internal sealed partial class DesktopWindow
         VerifyRowColors();
         SaveLayout(this, Path.Combine(folder, "01_Inbox.png"));
 
-        __settingsWindow!.Width = 1510;
-        __settingsWindow.Height = 480;
-        __settingsTabs.SelectedIndex = 0;
+        ShowTargets();
+        __targetsWindow!.Width = 1510;
+        __targetsWindow.Height = 480;
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         __targets.SelectedIndex = 0;
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-        SaveLayout(__settingsWindow, Path.Combine(folder, "02_Watch_Targets.png"));
+        SaveLayout(__targetsWindow, Path.Combine(folder, "02_Watch_Targets.png"));
 
-        __settingsWindow.Width = 900;
+        ShowSettings();
+        __settingsWindow!.Width = 900;
         __settingsWindow.Height = 790;
-        __settingsTabs.SelectedIndex = 1;
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-        SaveLayout(__settingsWindow, Path.Combine(folder, "03_Behavior_and_Display.png"));
+        SaveLayout(__settingsWindow, Path.Combine(folder, "03_Settings.png"));
 
         __historyWindow!.Width = 980;
         __historyWindow.Height = 460;
