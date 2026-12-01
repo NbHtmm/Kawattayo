@@ -20,12 +20,20 @@ internal sealed record MapSnapshot(DateTimeOffset Observed, MapSocket[] Sockets,
 internal sealed record MapTraffic(DateTimeOffset Time, int Pid, string Protocol, IPEndPoint Source, IPEndPoint Destination, bool Send, uint Bytes);
 
 internal sealed record MapPin(string Key, IPEndPoint Endpoint, string Protocol, string Status);
-internal sealed record MapNode(string Key, string Name, MapProcess? Process, MapPin[] Pins);
+internal sealed record MapNode(string Key, string Name, MapProcess? Process, MapPin[] Pins)
+{
+    internal string? MissingPath { get; init; }
+    internal bool Historical { get; init; }
+}
 internal enum MapServer { Unknown, Left, Right }
 [Flags]
 internal enum MapDataDirection { None = 0, ToRight = 1, ToLeft = 2 }
 internal sealed record MapEdge(string Key, string LeftNode, string LeftPin, string RightNode, string RightPin,
-    MapServer Server, string Protocol = "TCP", MapDataDirection Data = MapDataDirection.None);
+    MapServer Server, string Protocol = "TCP", MapDataDirection Data = MapDataDirection.None)
+{
+    internal bool IsIdle { get; init; }
+    internal bool IsHistorical { get; init; }
+}
 internal sealed record MapGraph(MapNode[] Nodes, MapEdge[] Edges, int Omitted);
 
 /// @brief 実測したソケットだけを図に投影し、未確認の相手やUDPの通信線は作らない。
