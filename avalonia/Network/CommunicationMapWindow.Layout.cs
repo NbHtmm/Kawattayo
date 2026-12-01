@@ -13,6 +13,9 @@ internal sealed partial class CommunicationMapWindow
     private readonly TextBlock _zoomLabel = Label("100%");
     private readonly MapLinkBundles _bundles = new();
     private readonly MapInstanceSlots _instanceSlots = new();
+    private readonly Dictionary<Control, string> _edgeHits = new();
+    private const double BoundaryDragThreshold = 4;
+    private const string BoundaryTip = "境界線をドラッグして左右に移動";
     private readonly Dictionary<string, string> _placementKeys = new(StringComparer.Ordinal);
     private double _zoom = 1;
     private ScrollViewer? _mapViewport;
@@ -21,7 +24,10 @@ internal sealed partial class CommunicationMapWindow
     private MapDrag? _mapDrag;
     private MapDrawing? _lastDrawing;
     private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview,
-        MapBox? ResizeBox);
+        MapBox? ResizeBox, string? BoundaryEdge = null)
+    {
+        internal bool BoundaryDragStarted { get; set; }
+    }
 
     private MapSetLayout? CurrentSetLayout =>
         SelectedGroup is { } group ? _preferences.SetLayouts.GetValueOrDefault(group) : null;
@@ -50,6 +56,12 @@ internal sealed partial class CommunicationMapWindow
         {
             if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
             var current = e.GetPosition(_canvas);
+            if (drag.Node is null && !drag.BoundaryDragStarted)
+            {
+                drag.BoundaryDragStarted = Math.Abs((current.X - drag.Start.X) * _zoom) >= BoundaryDragThreshold;
+                if (!drag.BoundaryDragStarted) return;
+                drag.Preview.IsVisible = true;
+            }
             if (drag.ResizeBox is { } box)
             {
                 var size = GetDragSize(box, current - drag.Start);
@@ -70,9 +82,17 @@ internal sealed partial class CommunicationMapWindow
             var current = e.GetPosition(_canvas);
             var delta = current - drag.Start;
             EndMapDrag();
-            if (Math.Abs(delta.X) < 4 && Math.Abs(delta.Y) < 4)
+            if (drag.Node is null)
             {
-                if (drag.Node is { } key) Select(key);
+                if (SelectedGroup == drag.Group && Math.Abs(delta.X * _zoom) >= BoundaryDragThreshold)
+                    SaveMapDrag(drag, current);
+                else if (SelectedGroup == drag.Group && !drag.BoundaryDragStarted && Math.Abs(delta.Y * _zoom) < BoundaryDragThreshold &&
+                    drag.BoundaryEdge is { } edge && _graph?.Edges.Any(item => item.Key == edge) == true)
+                    Select(edge);
+            }
+            else if (Math.Abs(delta.X) < 4 && Math.Abs(delta.Y) < 4)
+            {
+                Select(drag.Node);
             }
             else if (SelectedGroup == drag.Group)
             {
@@ -114,14 +134,15 @@ internal sealed partial class CommunicationMapWindow
         AddAt(new(box.X + box.Width - 22, box.Y + box.Height - 22), grip);
     }
 
-    private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height, MapBox? resizeBox = null)
+    private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height, MapBox? resizeBox = null,
+        string? boundaryEdge = null)
     {
         if (_preferencesBlocked || _mapDrag is not null || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             return;
         var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
-            IsHitTestVisible = false, Opacity = .8 };
-        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview, resizeBox);
+            IsHitTestVisible = false, IsVisible = node is not null, Opacity = .8 };
+        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview, resizeBox, boundaryEdge);
         AddAt(new Point(origin.X, origin.Y), preview);
         e.Pointer.Capture(_canvas);
         e.Handled = true;
@@ -242,15 +263,29 @@ internal sealed partial class CommunicationMapWindow
             }
         };
         AutomationProperties.SetName(grip, "内部・外部の境界");
-        ToolTip.SetTip(grip, "境界線をドラッグして左右に移動");
+        ToolTip.SetTip(grip, BoundaryTip);
+        grip.PointerMoved += (_, e) =>
+        {
+            if (_mapDrag is not null) return;
+            var hit = FindBoundaryEdge(e.GetPosition(_canvas));
+            ToolTip.SetTip(grip, hit is null ? BoundaryTip : ToolTip.GetTip(hit));
+        };
         grip.PointerPressed += (_, e) =>
         {
-            if (_lastDrawing is { } drawing)
+            if (_lastDrawing is { } drawing && e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed)
+            {
+                var hit = FindBoundaryEdge(e.GetPosition(_canvas));
                 StartMapDrag(e, null, new(drawing.ExternalZoneStart, 0), 2,
-                    (int)Math.Ceiling(Math.Max(drawing.Height, _scopeBackdrop?.Bounds.Height ?? 0)));
+                    (int)Math.Ceiling(Math.Max(drawing.Height, _scopeBackdrop?.Bounds.Height ?? 0)),
+                    boundaryEdge: hit is null ? null : _edgeHits[hit]);
+            }
         };
         return _boundaryGrip = grip;
     }
+
+    // 境界の背後にあるキャンバスだけを調べ、通常の通信線と同じ当たり判定を使う。
+    private Control? FindBoundaryEdge(Point position) =>
+        _canvas.GetInputElementsAt(position).OfType<Control>().FirstOrDefault(_edgeHits.ContainsKey);
 
     private void UpdateBoundaryGrip()
     {

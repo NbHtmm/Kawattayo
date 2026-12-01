@@ -266,14 +266,18 @@ internal sealed partial class CommunicationMapWindow
     }
 
     /// @brief ポインターイベントは通常と同じ経路に流し、OSのマウスポインターを操作しない。
-    private void DragForSmoke(Control control, Point start, Point end)
+    private void DragForSmoke(Control control, Point start, Point end, string? expectedEdge = null)
     {
         var pointer = new Pointer(38, PointerType.Mouse, true);
         var pressed = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
-        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, _canvas, start, 0, pressed, KeyModifiers.None));
+        var rootStart = _canvas.TranslatePoint(start, this)!.Value;
+        var rootEnd = _canvas.TranslatePoint(end, this)!.Value;
+        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, this, rootStart, 0, pressed, KeyModifiers.None));
         if (pointer.Captured != _canvas) throw new InvalidOperationException("ドラッグを開始できません。");
-        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, _canvas, end, 1, pressed, KeyModifiers.None));
-        _canvas.RaiseEvent(new PointerReleasedEventArgs(_canvas, pointer, _canvas, end, 2,
+        if (expectedEdge is not null && _mapDrag?.BoundaryEdge != expectedEdge)
+            throw new InvalidOperationException($"押下の線が不一致。開始座標: {_mapDrag?.Start}、線: {_mapDrag?.BoundaryEdge}。");
+        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, this, rootEnd, 1, pressed, KeyModifiers.None));
+        _canvas.RaiseEvent(new PointerReleasedEventArgs(_canvas, pointer, this, rootEnd, 2,
             new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
         if (pointer.Captured is not null) throw new InvalidOperationException("ドラッグの終了でポインターが解放されません。");
     }
@@ -327,6 +331,24 @@ internal sealed partial class CommunicationMapWindow
             (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
+
+        // TCP の水平線に境界線を重ね、クリック先が線になることを確かめる。
+        int crossingX = 365;
+        DrawMapDrawing(_graph, drawing with { ExternalZoneStart = crossingX });
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var grip = _boundaryGrip!;
+        var crossing = new Point(crossingX + .5, origin.Y);
+        for (int attempt = 0; ; attempt++)
+        {
+            var pointer = this.PointToClient(_canvas.PointToScreen(crossing));
+            if (ReferenceEquals(this.InputHitTest(pointer), grip)) break;
+            if (attempt == 29) throw new InvalidOperationException("交差する線の上に境界のドラッグ領域がありません。");
+            await Task.Delay(35);
+        }
+        var previousBoundary = _preferences.MapBoundary;
+        DragForSmoke(grip, crossing, crossing, edges[0].Key);
+        if (_selected != edges[0].Key || _preferences.MapBoundary != previousBoundary)
+            throw new InvalidOperationException($"境界上のクリックが不一致。選択: {_selected ?? "なし"}、境界: {_preferences.MapBoundary}。");
 
         static MapNode Node(int pid, string name, string protocol)
         {

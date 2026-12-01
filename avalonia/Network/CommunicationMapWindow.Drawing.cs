@@ -37,6 +37,7 @@ internal sealed partial class CommunicationMapWindow
         _lastDrawing = drawing;
         _canvas.Children.Clear();
         _displayRoutes.Clear();
+        _edgeHits.Clear();
         UpdateScopeLayout(drawing.ExternalZoneStart);
         _canvas.Width = drawing.Width;
         _canvas.Height = drawing.Height;
@@ -121,6 +122,7 @@ internal sealed partial class CommunicationMapWindow
             }
         };
         ToolTip.SetTip(hit, EdgeEndpoints(graph, edge) + "\n" + EdgeActivity(edge));
+        _edgeHits.Add(hit, edge.Key);
         _canvas.Children.Add(hit);
     }
 
