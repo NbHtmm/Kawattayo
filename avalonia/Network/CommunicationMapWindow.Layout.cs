@@ -12,6 +12,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly LayoutTransformControl _zoomLayer = new();
     private readonly TextBlock _zoomLabel = Label("100%");
     private readonly MapLinkBundles _bundles = new();
+    private readonly MapInstanceSlots _instanceSlots = new();
     private readonly Dictionary<string, string> _placementKeys = new(StringComparer.Ordinal);
     private double _zoom = 1;
     private ScrollViewer? _mapViewport;
@@ -260,19 +261,21 @@ internal sealed partial class CommunicationMapWindow
         grip.Margin = new Thickness(Math.Max(0, _externalZoneStart + .5 - grip.Width / 2), 0, 0, 0);
     }
 
-    private MapGraph IncludeSetMembers(MapGraph graph, MapSnapshot data, string[] paths, HashSet<int> focus)
+    private MapGraph IncludeSetMembers(MapGraph graph, MapSnapshot data, string[] paths)
     {
         _placementKeys.Clear();
+        // 別のセットを開いている間も、登録済みEXEの起動・終了を追跡する。
+        _instanceSlots.Update(_preferences.Groups.Values.SelectMany(members => members), data.Processes);
         if (paths.Length == 0) return graph;
         var nodes = graph.Nodes.ToList();
-        var present = data.Processes.Values.Where(p => p.Path is not null && focus.Contains(p.Pid))
-            .ToLookup(p => p.Path!, StringComparer.OrdinalIgnoreCase);
+        var present = data.Processes.Values.ToLookup(p => p.Path, StringComparer.OrdinalIgnoreCase);
         foreach (string path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var running = present[path].OrderBy(p => p.Started).ThenBy(p => p.Pid).ToArray();
-            for (int i = 0; i < running.Length; i++) _placementKeys.Add(running[i].Key, MapSetLayout.Key(path, i));
+            var running = present[path];
+            foreach (var process in running)
+                _placementKeys.Add(process.Key, MapSetLayout.Key(path, _instanceSlots.GetSlot(path, process)));
             // 閉じたEXEもセットから消さず、プロセスが戻れば同じ配置キーを使う。
-            if (running.Length == 0)
+            if (!running.Any())
             {
                 string placementKey = MapSetLayout.Key(path, 0);
                 string key = MapSetLayout.MissingKey(placementKey);

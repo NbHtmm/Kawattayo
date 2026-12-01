@@ -159,7 +159,9 @@ internal sealed partial class CommunicationMapWindow : Window
         _loading = true;
         try
         {
-            var registered = SelectedGroup is { } group ? _preferences.Groups[group] : [];
+            // 表示セットを切り替えても、通信口を持たない登録済みプロセスの配置番号を維持する。
+            var registered = _preferences.Groups.Values.SelectMany(members => members)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var data = await Task.Run(() => WindowsMapSnapshot.Read(registered));
             if (_closed)
             {
@@ -205,7 +207,11 @@ internal sealed partial class CommunicationMapWindow : Window
         }
         string? previous = (_processList.SelectedItem as MapProcessItem)?.Process.Key;
         string query = _search.Text?.Trim() ?? "";
-        var list = data.Processes.Values.Select(p => new MapProcessItem(p, _preferences.ProcessDisplayName(p)))
+        var socketOwners = data.Sockets.Select(s => s.Pid).ToHashSet();
+        string[] registered = SelectedGroup is { } group ? _preferences.Groups[group] : [];
+        var list = data.Processes.Values.Where(p => socketOwners.Contains(p.Pid) ||
+                p.Path is { } path && registered.Contains(path, StringComparer.OrdinalIgnoreCase))
+            .Select(p => new MapProcessItem(p, _preferences.ProcessDisplayName(p)))
             .Where(item => item.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 item.Process.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 item.Process.Pid.ToString().Contains(query, StringComparison.Ordinal))
@@ -252,7 +258,7 @@ internal sealed partial class CommunicationMapWindow : Window
                 { Pins = n.Pins.Where(p => p.Protocol != "UDP").ToArray() }).ToArray(),
                 Edges = graph.Edges.Where(e => e.Protocol != "UDP").ToArray() };
         }
-        graph = IncludeSetMembers(graph, data, paths, focus);
+        graph = IncludeSetMembers(graph, data, paths);
         if (_preferences.Display.BundleByAddress) graph = _bundles.Apply(graph);
         else _bundles.Clear();
         _status.Text = (data.Incomplete ? "一部取得不可" : $"更新 {data.Observed:HH:mm:ss}") +

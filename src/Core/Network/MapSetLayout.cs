@@ -6,7 +6,7 @@ internal readonly record struct MapBoxSize(int Width, int Height)
     internal MapBoxSize Normalize() => new(Math.Clamp(Width, 1, MaxRequested), Math.Clamp(Height, 1, MaxRequested));
 }
 
-/// @brief 保存する座標は拡大前のDIP。PIDは再起動で変わるため、パスと起動順で箱を識別する。
+/// @brief 保存する座標は拡大前のDIP。PIDは再起動で変わるため、パスと実行中に維持する配置番号で箱を識別する。
 internal sealed record MapSetLayout
 {
     internal const int MaxCoordinate = 20_000;

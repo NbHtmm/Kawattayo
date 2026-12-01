@@ -45,6 +45,7 @@ internal sealed partial class CommunicationMapWindow
         _groups.SelectionChanged += (_, _) =>
         {
             _selected = null;
+            FillProcesses();
             Render(true, reset: true);
             if (_timer.IsEnabled && !_paused) _ = Refresh();
         };

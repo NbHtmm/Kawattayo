@@ -70,6 +70,7 @@ internal sealed partial class CommunicationMapWindow
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
         await VerifySetLayoutForSmoke(demo, group, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-set-layout.png"));
+        VerifySameExecutableSlotsForSmoke(demo[1], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
     }
 
@@ -151,6 +152,41 @@ internal sealed partial class CommunicationMapWindow
         if (_displayRoutes.Values.Any(points => points.Length != 2))
             throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
         _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    private void VerifySameExecutableSlotsForSmoke(MapProcess first, string group)
+    {
+        var snapshot = _snapshot!;
+        var originalLayout = _preferences.SetLayouts[group];
+        var second = first with { Pid = first.Pid + 1, Started = first.Started + 1 };
+        var firstSlot = MapSetLayout.Key(first.Path!, 0);
+        var secondSlot = MapSetLayout.Key(first.Path!, 1);
+        _preferences.SetLayouts[group] = new()
+        {
+            Boundary = 900,
+            Positions = new(StringComparer.OrdinalIgnoreCase) { [firstSlot] = new(45, 500), [secondSlot] = new(390, 500) },
+            Sizes = new(StringComparer.OrdinalIgnoreCase) { [firstSlot] = new(190, 65), [secondSlot] = new(240, 85) }
+        };
+        var processes = snapshot.Processes.ToDictionary();
+        processes.Add(second.Pid, second);
+        _snapshot = snapshot with { Processes = processes };
+        Render(true, reset: true);
+        var before = _lastDrawing!.Boxes[second.Key];
+
+        ReloadGroups(null);
+        processes = processes.Where(p => p.Key != first.Pid).ToDictionary();
+        _snapshot = snapshot with { Processes = processes, Sockets = snapshot.Sockets.Where(s => s.Pid != first.Pid).ToArray() };
+        Render(true);
+        ReloadGroups(group);
+        Render(true, reset: true);
+        var after = _lastDrawing!.Boxes[second.Key];
+        if ((before.X, before.Y, before.Width, before.Height) != (390, 500, 240, 85) ||
+            (after.X, after.Y, after.Width, after.Height) != (before.X, before.Y, before.Width, before.Height))
+            throw new InvalidOperationException("同じ EXE の先発が終了すると後発の配置またはサイズが変わります。");
+
+        _preferences.SetLayouts[group] = originalLayout;
+        _snapshot = snapshot;
+        Render(true, reset: true);
     }
 
     /// @brief 描画済みの座標から、ウィンドウの実際のヒットテストを通して箱とハンドルを確認する。
