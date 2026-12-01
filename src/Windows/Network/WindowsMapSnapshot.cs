@@ -74,23 +74,29 @@ internal static partial class WindowsMapSnapshot
     private static void ReadRegisteredProcesses(IReadOnlyCollection<string> paths, Dictionary<int, MapProcess> processes)
     {
         var registered = paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in registered.Select(Path.GetFileNameWithoutExtension).OfType<string>()
-                     .Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+        if (registered.Count == 0) return;
+        var names = registered.Select(Path.GetFileNameWithoutExtension).OfType<string>()
+            .Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Process[] candidates;
+        try { candidates = Process.GetProcesses(); }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException)
         {
-            foreach (var process in Process.GetProcessesByName(name))
+            // プロセス一覧が読めなくても、取得済みのソケット一覧は利用できる。
+            return;
+        }
+        foreach (var process in candidates)
+        {
+            using (process)
             {
-                using (process)
+                if (processes.ContainsKey(process.Id)) continue;
+                try
                 {
-                    if (processes.ContainsKey(process.Id)) continue;
-                    try
-                    {
-                        if (process.MainModule?.FileName is { } path && registered.Contains(path))
-                            processes.Add(process.Id, new(process.Id, Path.GetFileName(path), path, process.StartTime.ToUniversalTime().Ticks));
-                    }
-                    catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
-                    {
-                        // 終了済みまたはアクセス不可の候補を別のEXEとみなさない。
-                    }
+                    if (names.Contains(process.ProcessName) && process.MainModule?.FileName is { } path && registered.Contains(path))
+                        processes.Add(process.Id, new(process.Id, Path.GetFileName(path), path, process.StartTime.ToUniversalTime().Ticks));
+                }
+                catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
+                {
+                    // 終了済みまたはアクセス不可の候補を別のEXEとみなさない。
                 }
             }
         }
