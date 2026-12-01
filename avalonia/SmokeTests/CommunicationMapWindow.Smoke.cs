@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Controls.Shapes;
 using Avalonia.Styling;
@@ -54,6 +55,7 @@ internal sealed partial class CommunicationMapWindow
             new(4100, "TCP", new(local, 7408), new(local, 7900), 5),
             new(4300, "TCP", new(local, 7900), new(local, 7408), 5),
             new(4200, "TCP", new(local, 7810), new(outside, 443), 5),
+            new(4200, "TCP", new(local, 7811), new(outside, 80), 5),
             new(4400, "TCP", new(local, 7901), null, 2)];
         _snapshot = new(DateTimeOffset.Now, sockets, demo.ToDictionary(process => process.Pid), [], false);
         const string group = "可変ボックスの例";
@@ -67,10 +69,73 @@ internal sealed partial class CommunicationMapWindow
             (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        await VerifySetLayoutForSmoke(demo, group, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-set-layout.png"));
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
     }
 
-    /// @brief 自動配置とは独立した交差を実画面に描画し、表示とアニメーションの経路を照合する。
+    /// @brief 保存操作の中核を実画面で呼び、セット切替・未検出・配線集約・ズームをまとめて確認する。
+    private async Task VerifySetLayoutForSmoke(MapProcess[] demo, string group, string screenshot)
+    {
+        var snapshot = _snapshot!;
+        var controller = demo[1];
+        var moved = new MapPoint(210, 175);
+        var original = _lastDrawing!.Boxes[controller.Key];
+        var node = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
+        DragForSmoke(node, new(original.X + 20, original.Y + 20), new(moved.X + 20, moved.Y + 20));
+        int boundary = _lastDrawing!.ExternalZoneStart;
+        var grip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "内部・外部の境界");
+        DragForSmoke(grip, new(boundary, 8), new(580, 8));
+        _preferences = CommunicationMapSettings.Load(OrganizationPath);
+
+        ReloadGroups(null);
+        ReloadGroups(group);
+        _snapshot = snapshot with { Processes = snapshot.Processes.Where(p => p.Key != demo[3].Pid).ToDictionary(),
+            Sockets = snapshot.Sockets.Where(s => s.Pid != demo[3].Pid).ToArray() };
+        FillProcesses();
+        _preferences.Display = _preferences.Display with { BundleByAddress = true };
+        Render(true, reset: true);
+        var drawing = _lastDrawing!;
+        var box = drawing.Boxes[controller.Key];
+        if (box.X != moved.X || box.Y != moved.Y || drawing.ExternalZoneStart != 580)
+            throw new InvalidOperationException("保存したセットの座標または境界が復元されません。");
+        if (!_graph!.Nodes.Any(n => n.MissingPath == demo[3].Path) ||
+            !_canvas.Children.OfType<Button>().Any(b => AutomationProperties.GetName(b)?.Contains("未検出") == true))
+            throw new InvalidOperationException("未検出の登録済みEXEが表示されません。");
+        var bundle = _graph.Edges.Single(e => _bundles.Members(e).Count == 2);
+        if (!drawing.Routes.TryGetValue(bundle.Key, out var route) || route[0] != box.Pins[bundle.LeftPin].Point)
+            throw new InvalidOperationException("集約した通信線が移動後のピンに接続されません。");
+        Select(bundle.Key);
+        SetZoom(.8);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        if (_zoomLabel.Text != "80%" || _zoomLayer.LayoutTransform is not Avalonia.Media.ScaleTransform { ScaleX: .8 })
+            throw new InvalidOperationException("拡大縮小が図に反映されません。");
+        var content = (Control)Content!;
+        using var image = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(content.Bounds.Width),
+            (int)Math.Ceiling(content.Bounds.Height)));
+        image.Render(content);
+        image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        SetZoom(1);
+        _preferences.Display = _preferences.Display with { StraightOnly = true };
+        Render(true);
+        if (_displayRoutes.Values.Any(points => points.Length != 2))
+            throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
+        _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    /// @brief ポインターイベントは通常と同じ経路に流し、OSのマウスポインターを操作しない。
+    private void DragForSmoke(Control control, Point start, Point end)
+    {
+        var pointer = new Pointer(38, PointerType.Mouse, true);
+        var pressed = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        control.RaiseEvent(new PointerPressedEventArgs(control, pointer, _canvas, start, 0, pressed, KeyModifiers.None));
+        if (pointer.Captured != _canvas) throw new InvalidOperationException("ドラッグを開始できません。");
+        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, _canvas, end, 1, pressed, KeyModifiers.None));
+        _canvas.RaiseEvent(new PointerReleasedEventArgs(_canvas, pointer, _canvas, end, 2,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        if (pointer.Captured is not null) throw new InvalidOperationException("ドラッグの終了でポインターが解放されません。");
+    }
+
+    /// @brief 自動配置とは独立した交差を実画面に描画し、表示と詳細用の経路を照合する。
     private async Task VerifyCrossingForSmoke(string screenshot)
     {
         MapNode[] nodes = [
@@ -80,7 +145,7 @@ internal sealed partial class CommunicationMapWindow
             Node(4400, "Logger.exe", "UDP")];
         MapEdge[] edges = [
             new("tcp-cross", nodes[0].Key, "port", nodes[1].Key, "port", MapServer.Unknown),
-            new("udp-cross", nodes[2].Key, "port", nodes[3].Key, "port", MapServer.Unknown, "UDP")];
+            new("udp-cross", nodes[2].Key, "port", nodes[3].Key, "port", MapServer.Unknown, "UDP") { IsIdle = true, IsHistorical = true }];
         _snapshot = new(DateTimeOffset.Now, [], nodes.Select(node => node.Process!).ToDictionary(process => process.Pid), [], false);
         ReloadGroups(null);
         FillProcesses();
@@ -101,11 +166,13 @@ internal sealed partial class CommunicationMapWindow
             [edges[1].Key] = [new(306, 78), new(306, 247)]
         }, 875, 350, 620);
         DrawMapDrawing(_graph, drawing);
+        if (!_canvas.Children.OfType<Border>().Any(b => b.Child is TextBlock { Text: "UDP" }))
+            throw new InvalidOperationException("休止中の線でUDPのラベルが表示されません。");
         var apex = new MapPoint(origin.X, origin.Y - 7);
-        if (!_pulseRoutes[edges[0].Key].Contains(apex) || _pulseRoutes[edges[1].Key].Length != 2 ||
+        if (!_displayRoutes[edges[0].Key].Contains(apex) || _displayRoutes[edges[1].Key].Length != 2 ||
             !_canvas.Children.OfType<Polyline>().Any(line => line.StrokeThickness == 8 &&
                 line.Points.Contains(new Point(apex.X, apex.Y))))
-            throw new InvalidOperationException("交差のアーチが表示とアニメーションに反映されません。");
+            throw new InvalidOperationException("交差のアーチが表示と詳細用の経路に反映されません。");
 
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         var content = (Control)Content!;

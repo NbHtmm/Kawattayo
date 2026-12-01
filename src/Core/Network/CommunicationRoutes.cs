@@ -25,7 +25,7 @@ internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
     IReadOnlyDictionary<string, MapPoint[]> Routes, int Width, int Height, int ExternalZoneStart);
 
 /// @brief 相手の位置に合わせてピンを並べ、直線を優先しつつ箱と交差を避ける。
-internal static class CommunicationRoutes
+internal static partial class CommunicationRoutes
 {
     private const int Margin = 24, BoxWidth = 138, BoxHeight = 60, ColumnGap = 119, RowGap = 46;
     private const int PinInset = 12, PinPitch = 20;
@@ -52,9 +52,29 @@ internal static class CommunicationRoutes
 
     private readonly record struct RankedPin(MapPin Pin, MapPinSide Side, double Rank, string Order, int Bias);
 
-    internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places, bool preferStraight = true)
+    internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places,
+        bool preferStraight = true, int? boundary = null, IReadOnlyDictionary<string, MapPoint>? positions = null,
+        bool straightOnly = false)
     {
         var (boxes, grid) = BuildBoxes(graph, places);
+        if (boundary.HasValue || positions is { Count: > 0 })
+        {
+            var (manual, split, width, height) = ArrangeManual(graph, boxes, grid, boundary,
+                positions ?? new Dictionary<string, MapPoint>());
+            if (straightOnly) return new(manual, StraightRoutes(graph, manual), width, height, split);
+            var manualRoutes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
+            var laid = new List<Segment[]>();
+            foreach (var edge in graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal))
+            {
+                if (FindManualRoute(edge, manual, split, preferStraight, laid) is { } route)
+                {
+                    manualRoutes.Add(edge.Key, route);
+                    laid.Add(Segments(route));
+                }
+            }
+            return new(manual, manualRoutes, width, height, split);
+        }
+        if (straightOnly) return new(boxes, StraightRoutes(graph, boxes), grid.Width, grid.Height, grid.ExternalZoneStart);
         var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
         var occupied = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
         var edges = graph.Edges.OrderByDescending(e => Math.Abs(places[e.LeftNode].Lane - places[e.RightNode].Lane))
@@ -66,8 +86,7 @@ internal static class CommunicationRoutes
         // 後から足した線と交差した先行ルートにも、同じ配置のまま別経路を一度試す。
         foreach (var edge in edges)
         {
-            var current = occupied[edge.Key];
-            occupied.Remove(edge.Key);
+            if (!occupied.Remove(edge.Key, out var current)) continue;
             if (ConflictCost(current, occupied.Values) > 0)
             {
                 RouteEdge(edge, boxes, grid, places, routes, occupied, preferStraight, routes[edge.Key]);
@@ -78,6 +97,20 @@ internal static class CommunicationRoutes
             }
         }
         return new(boxes, routes, grid.Width, grid.Height, grid.ExternalZoneStart);
+    }
+
+    /// @brief 障害物や交差の検査をせず、2つのピンを1区間で結ぶ。
+    private static Dictionary<string, MapPoint[]> StraightRoutes(MapGraph graph, Dictionary<string, MapBox> boxes)
+    {
+        var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
+        foreach (var edge in graph.Edges)
+        {
+            var a = boxes[edge.LeftNode].Pins[edge.LeftPin].Point;
+            var b = boxes[edge.RightNode].Pins[edge.RightPin].Point;
+            // 一つのピンから自分自身へは直線が見えない。ピン側の詳細には接続を残す。
+            if (a != b) routes.Add(edge.Key, [a, b]);
+        }
+        return routes;
     }
 
     /// @brief 接続相手を基準にピンの向きを決め、面ごとの必要寸法から箱と通路を作る。
@@ -220,7 +253,14 @@ internal static class CommunicationRoutes
                 bestCost = cost;
             }
         }
-        routes[edge.Key] = best ?? throw new InvalidOperationException("通行可能な配線経路がありません。");
+        if (best is null && FindManualRoute(edge, boxes, grid.ExternalZoneStart, preferStraight, occupied.Values) is { } fallback)
+        {
+            best = fallback;
+            bestSegments = Segments(fallback);
+        }
+        // 高密度で全候補が詰まっても、他の線とピンは表示を続ける。
+        if (best is null) return;
+        routes[edge.Key] = best;
         occupied.Add(edge.Key, bestSegments);
     }
 
@@ -402,7 +442,7 @@ internal static class CommunicationRoutes
 
         private int DiagonalConflict(Segment other)
         {
-            int start = Cross(A, B, other.A), end = Cross(A, B, other.B);
+            long start = Cross(A, B, other.A), end = Cross(A, B, other.B);
             if (start == 0 && end == 0)
             {
                 int overlap = Overlap(A.X, B.X, other.A.X, other.B.X);
@@ -421,12 +461,19 @@ internal static class CommunicationRoutes
             {
                 return 0;
             }
-            int near = Cross(other.A, other.B, A), far = Cross(other.A, other.B, B);
+            long near = Cross(other.A, other.B, A), far = Cross(other.A, other.B, B);
             return Math.Sign(start) * Math.Sign(end) <= 0 && Math.Sign(near) * Math.Sign(far) <= 0 ? 950 : 0;
         }
 
-        private static int Cross(MapPoint a, MapPoint b, MapPoint c) =>
-            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+        internal bool HitsAny(MapBox[] boxes)
+        {
+            foreach (var box in boxes)
+                if (Hits(box)) return true;
+            return false;
+        }
+
+        private static long Cross(MapPoint a, MapPoint b, MapPoint c) =>
+            (long)(b.X - a.X) * (c.Y - a.Y) - (long)(b.Y - a.Y) * (c.X - a.X);
 
         private static int Overlap(int from1, int to1, int from2, int to2) =>
             Math.Max(0, Math.Min(to1, to2) - Math.Max(from1, from2));

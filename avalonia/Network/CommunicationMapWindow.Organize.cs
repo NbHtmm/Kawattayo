@@ -19,6 +19,8 @@ internal sealed partial class CommunicationMapWindow
     private bool _preferencesBlocked;
     private string _preferencesNotice = "";
 
+    private static string SetHistoryKey(string name) => $"set:{name.Length}:{name}|";
+
     private string? SelectedGroup => _groups.SelectedIndex > 0 ? _groups.SelectedItem as string : null;
 
     private void LoadOrganization()
@@ -40,7 +42,12 @@ internal sealed partial class CommunicationMapWindow
             AppLog.Warning("map.preferences.read_failed", e);
         }
         ReloadGroups(null);
-        _groups.SelectionChanged += (_, _) => Render(true);
+        _groups.SelectionChanged += (_, _) =>
+        {
+            _selected = null;
+            Render(true, reset: true);
+            if (_timer.IsEnabled && !_paused) _ = Refresh();
+        };
         DragDrop.SetAllowDrop(_dropTarget, true);
         DragDrop.AddDragOverHandler(_dropTarget, (_, e) =>
         {
@@ -94,8 +101,22 @@ internal sealed partial class CommunicationMapWindow
         bool changed = remove ? members.Remove(path) : members.Add(path);
         if (changed)
         {
+            var previous = _preferences.Groups[name];
             _preferences.Groups[name] = members.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-            PersistOrganization();
+            var layout = _preferences.SetLayouts.GetValueOrDefault(name);
+            var removed = layout?.Positions.Where(pair => remove && pair.Key.AsSpan(pair.Key.IndexOf('|') + 1)
+                .Equals(path.AsSpan(), StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+            foreach (var position in removed) layout!.Positions.Remove(position.Key);
+            if (!PersistOrganization())
+            {
+                _preferences.Groups[name] = previous;
+                foreach (var position in removed) layout!.Positions[position.Key] = position.Value;
+            }
+            else
+            {
+                // セットから外した対象だけで構成される古い通信を再表示しない。
+                _linkHistory.ClearScopes(SetHistoryKey(name));
+            }
         }
         Render(true);
     }
@@ -210,6 +231,17 @@ internal sealed partial class CommunicationMapWindow
         await dialog.ShowDialog(this);
     }
 
+    private string? OrganizationPath
+    {
+        get
+        {
+#if KAWATTAYO_SMOKE
+            if (DesktopApp.SmokeFolder is { } folder) return Path.Combine(folder, CommunicationMapSettings.FileName);
+#endif
+            return null;
+        }
+    }
+
     private bool PersistOrganization()
     {
         if (_preferencesBlocked)
@@ -218,7 +250,7 @@ internal sealed partial class CommunicationMapWindow
         }
         try
         {
-            CommunicationMapSettings.Save(_preferences);
+            CommunicationMapSettings.Save(_preferences, OrganizationPath);
             _preferencesNotice = "";
             return true;
         }

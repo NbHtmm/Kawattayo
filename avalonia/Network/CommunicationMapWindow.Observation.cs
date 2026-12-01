@@ -293,7 +293,6 @@ internal sealed partial class CommunicationMapWindow
         var observer = _observer;
         _observer = null;
         _trafficTimer.Stop();
-        ClearPulses();
         observer?.Dispose();
         _autoSession = false;
         _observationNeedsElevation = false;

@@ -1,0 +1,206 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+
+namespace ShareFileWatch;
+
+internal sealed partial class CommunicationMapWindow
+{
+    private readonly LayoutTransformControl _zoomLayer = new();
+    private readonly TextBlock _zoomLabel = Label("100%");
+    private readonly MapLinkBundles _bundles = new();
+    private readonly Dictionary<string, string> _placementKeys = new(StringComparer.Ordinal);
+    private double _zoom = 1;
+    private ScrollViewer? _mapViewport;
+    private MapDrag? _mapDrag;
+    private MapDrawing? _lastDrawing;
+    private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview);
+
+    private MapSetLayout? CurrentSetLayout =>
+        SelectedGroup is { } group ? _preferences.SetLayouts.GetValueOrDefault(group) : null;
+
+    private void SetZoom(double value)
+    {
+        if (_mapDrag is not null) return;
+        _zoom = Math.Clamp(Math.Round(value, 2), .4, 2.5);
+        _zoomLayer.LayoutTransform = new ScaleTransform(_zoom, _zoom);
+        _zoomLabel.Text = $"{_zoom:P0}";
+        _scopeBackdrop?.InvalidateVisual();
+    }
+
+    private void InstallMapInteractions(ScrollViewer view)
+    {
+        _mapViewport = view;
+        view.ScrollChanged += (_, _) => _scopeBackdrop?.InvalidateVisual();
+        view.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            if ((e.KeyModifiers & KeyModifiers.Control) == 0 || e.Delta.Y == 0) return;
+            SetZoom(_zoom * (e.Delta.Y > 0 ? 1.15 : 1 / 1.15));
+            e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        _canvas.PointerMoved += (_, e) =>
+        {
+            if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
+            var point = DragPosition(drag, e.GetPosition(_canvas));
+            Canvas.SetLeft(drag.Preview, point.X);
+            if (drag.Node is not null) Canvas.SetTop(drag.Preview, point.Y);
+            e.Handled = true;
+        };
+        _canvas.PointerReleased += (_, e) =>
+        {
+            if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
+            var current = e.GetPosition(_canvas);
+            var delta = current - drag.Start;
+            EndMapDrag();
+            if (Math.Abs(delta.X) < 4 && Math.Abs(delta.Y) < 4)
+            {
+                if (drag.Node is { } key) Select(key);
+            }
+            else if (SelectedGroup == drag.Group)
+            {
+                SaveMapDrag(drag, DragPosition(drag, current));
+            }
+            Render(true);
+            e.Handled = true;
+        };
+        _canvas.PointerCaptureLost += (_, _) =>
+        {
+            if (_mapDrag is null) return;
+            EndMapDrag();
+            Render(true);
+        };
+    }
+
+    private static MapPoint DragPosition(MapDrag drag, Point current)
+    {
+        Vector delta = current - drag.Start;
+        return MapSetLayout.Clamp(new(drag.Origin.X + (int)Math.Round(delta.X), drag.Origin.Y + (int)Math.Round(delta.Y)));
+    }
+
+    private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height)
+    {
+        if (_preferencesBlocked || _mapDrag is not null || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
+            return;
+        var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
+            BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
+            IsHitTestVisible = false, Opacity = .8 };
+        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview);
+        AddAt(new Point(origin.X, origin.Y), preview);
+        e.Pointer.Capture(_canvas);
+        e.Handled = true;
+    }
+
+    private void EndMapDrag()
+    {
+        if (_mapDrag is not { } drag) return;
+        _mapDrag = null;
+        _canvas.Children.Remove(drag.Preview);
+        if (drag.Pointer.Captured == _canvas) drag.Pointer.Capture(null);
+    }
+
+    private void SaveMapDrag(MapDrag drag, MapPoint point)
+    {
+        if (drag.Group is not { } group)
+        {
+            if (drag.Node is not null) return;
+            int? previous = _preferences.MapBoundary;
+            _preferences.MapBoundary = point.X;
+            if (!PersistOrganization()) _preferences.MapBoundary = previous;
+            return;
+        }
+
+        var previousLayout = CurrentSetLayout;
+        var next = new MapSetLayout { Boundary = previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
+            Positions = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Positions, StringComparer.OrdinalIgnoreCase) };
+        if (_lastDrawing is { } drawing)
+        {
+            foreach (var (nodeKey, placementKey) in _placementKeys)
+                if (drawing.Boxes.TryGetValue(nodeKey, out var box))
+                    next.Positions.TryAdd(placementKey, MapSetLayout.Clamp(new(box.X, box.Y)));
+        }
+        if (drag.Node is { } node && _placementKeys.TryGetValue(node, out var key))
+        {
+            var ordered = new Dictionary<string, MapPoint>(StringComparer.OrdinalIgnoreCase) { [key] = point };
+            foreach (var (otherKey, otherPoint) in next.Positions) ordered.TryAdd(otherKey, otherPoint);
+            next = next with { Positions = ordered };
+        }
+        else if (drag.Node is null)
+            next.Boundary = point.X;
+        else
+            return;
+        _preferences.SetLayouts[group] = next;
+        if (!PersistOrganization())
+        {
+            if (previousLayout is null) _preferences.SetLayouts.Remove(group);
+            else _preferences.SetLayouts[group] = previousLayout;
+        }
+    }
+
+    private void ResetMapArrangement()
+    {
+        if (_mapDrag is not null || _preferencesBlocked) return;
+        if (SelectedGroup is { } group)
+        {
+            if (_preferences.SetLayouts.Remove(group, out var old) && !PersistOrganization())
+                _preferences.SetLayouts[group] = old;
+        }
+        else if (_preferences.MapBoundary is { } boundary)
+        {
+            _preferences.MapBoundary = null;
+            if (!PersistOrganization()) _preferences.MapBoundary = boundary;
+        }
+        Render(true, reset: true);
+    }
+
+    private void DrawBoundary(MapDrawing drawing)
+    {
+        if (_externalToggle.IsChecked != true || _preferencesBlocked) return;
+        var grip = new Border { Width = 26, Height = 27, Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.SizeWestEast) };
+        AutomationProperties.SetName(grip, "内部・外部の境界");
+        ToolTip.SetTip(grip, "ドラッグして内部・外部の境界を移動");
+        grip.PointerPressed += (_, e) => StartMapDrag(e, null, new(drawing.ExternalZoneStart, 0), 2, drawing.Height);
+        AddAt(new(drawing.ExternalZoneStart - 13, 0), grip);
+        var handle = new Border { Width = 18, Height = 20, CornerRadius = new CornerRadius(3),
+            Background = MapBrush(CanvasSurface), BorderBrush = MapBrush(RemoteScopeColor), BorderThickness = new Thickness(1),
+            IsHitTestVisible = false, Child = Label("↔") };
+        AddAt(new(drawing.ExternalZoneStart - 9, 4), handle);
+    }
+
+    private MapGraph IncludeSetMembers(MapGraph graph, MapSnapshot data, string[] paths, HashSet<int> focus)
+    {
+        _placementKeys.Clear();
+        if (paths.Length == 0) return graph;
+        var nodes = graph.Nodes.ToList();
+        var present = data.Processes.Values.Where(p => p.Path is not null && focus.Contains(p.Pid))
+            .ToLookup(p => p.Path!, StringComparer.OrdinalIgnoreCase);
+        foreach (string path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var running = present[path].OrderBy(p => p.Started).ThenBy(p => p.Pid).ToArray();
+            for (int i = 0; i < running.Length; i++) _placementKeys.Add(running[i].Key, MapSetLayout.Key(path, i));
+            // 閉じたEXEもセットから消さず、プロセスが戻れば同じ配置キーを使う。
+            if (running.Length == 0)
+            {
+                string placementKey = MapSetLayout.Key(path, 0);
+                string key = MapSetLayout.MissingKey(placementKey);
+                string name = _preferences.ProcessNames.GetValueOrDefault(path) ?? Path.GetFileNameWithoutExtension(path);
+                int previous = nodes.FindIndex(n => n.Historical &&
+                    string.Equals(n.Process?.Path, path, StringComparison.OrdinalIgnoreCase));
+                if (previous >= 0)
+                {
+                    var archived = nodes[previous];
+                    nodes[previous] = archived with { MissingPath = path };
+                    _placementKeys.Add(archived.Key, placementKey);
+                }
+                else
+                {
+                    nodes.Add(new(key, name, null, []) { MissingPath = path });
+                    _placementKeys.Add(key, placementKey);
+                }
+            }
+        }
+        return graph with { Nodes = nodes.ToArray() };
+    }
+}

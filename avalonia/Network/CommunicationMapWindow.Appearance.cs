@@ -171,14 +171,16 @@ internal sealed partial class CommunicationMapWindow
         SetRow(content, new Grid { Children = { backdrop, _canvas } }, 1);
         var view = new ScrollViewer
         {
-            Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _zoomLayer, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
+        _zoomLayer.Child = content;
+        InstallMapInteractions(view);
         var legend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal };
         AddLegend(legend, "● TCP", TcpColor);
         AddLegend(legend, "◆ UDP", UdpColor);
         AddLegend(legend, "→ 観測した向き", Muted);
-        AddLegend(legend, "●移動＝新しい送受信", Muted);
+        AddLegend(legend, "灰色＝通信休止・過去の接続", Muted);
         AddLegend(legend, "S / C 推定した役割", Muted);
         AddLegend(legend, "紫枠＝別ホスト", RemoteScopeColor);
         var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
@@ -263,9 +265,17 @@ internal sealed partial class CommunicationMapWindow
                 context.DrawLine(new Pen(_owner.MapBrush(RemoteScopeColor)), new Point(boundary + .5, 0), new Point(boundary + .5, area.Height));
             }
             var dot = _owner.MapBrush(GridDot);
-            for (double y = 12; y < area.Height; y += 18)
+            // 大きな手動配置でも、表示領域に入る点だけを描画する。
+            var view = _owner._mapViewport;
+            var scroll = view?.Offset ?? default;
+            var viewport = view?.Viewport ?? area.Size;
+            var zoom = _owner._zoom;
+            double x0 = Math.Max(0, scroll.X / zoom - 36), y0 = Math.Max(0, scroll.Y / zoom - 58);
+            double x1 = Math.Min(area.Width, (scroll.X + Math.Max(300, viewport.Width)) / zoom + 36);
+            double y1 = Math.Min(area.Height, (scroll.Y + Math.Max(300, viewport.Height)) / zoom + 36);
+            for (double y = 12 + 18 * Math.Floor(y0 / 18); y < y1; y += 18)
             {
-                for (double x = 12; x < area.Width; x += 18)
+                for (double x = 12 + 18 * Math.Floor(x0 / 18); x < x1; x += 18)
                 {
                     context.DrawEllipse(dot, null, new Point(x, y), 0.8, 0.8);
                 }

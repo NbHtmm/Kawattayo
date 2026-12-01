@@ -12,30 +12,46 @@ internal sealed partial class CommunicationMapWindow
 {
     private void DrawGraph(MapGraph graph, bool reset)
     {
-        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks);
+        var arrangement = CurrentSetLayout;
+        var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
+        if (arrangement is not null)
+        {
+            var nodeByPlacement = _placementKeys.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, position) in arrangement.Positions)
+                if (nodeByPlacement.TryGetValue(key, out var node)) positions.Add(node, position);
+        }
+        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks,
+            arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly);
         DrawMapDrawing(graph, drawing);
     }
 
     private void DrawMapDrawing(MapGraph graph, MapDrawing drawing)
     {
+        if (_mapDrag is not null) return;
+        _lastDrawing = drawing;
         _canvas.Children.Clear();
-        _pulseRoutes.Clear();
+        _displayRoutes.Clear();
         UpdateScopeLayout(drawing.ExternalZoneStart);
         _canvas.Width = drawing.Width;
         _canvas.Height = drawing.Height;
         if (graph.Nodes.Length == 0)
         {
             AddAt(new Point(25, 40), Label("左の一覧からプロセスを選択してください。"));
+            DrawBoundary(drawing);
             UpdateTraceOverlay();
             return;
         }
         bool edgeSelected = graph.Edges.Any(e => e.Key == _selected);
-        var routes = MapLineBridges.Decorate(drawing);
-        var orderedEdges = graph.Edges.OrderBy(e => e.Key == _selected).ToArray();
+        var routes = _preferences.Display.StraightOnly
+            ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
+            : MapLineBridges.Decorate(drawing);
+        var orderedEdges = graph.Edges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => e.Key == _selected).ToArray();
+        if (orderedEdges.Length < graph.Edges.Length)
+            AddAt(new Point(25, drawing.Height - 26), Hint($"配線できない接続: {graph.Edges.Length - orderedEdges.Length} 件"));
         foreach (var edge in orderedEdges)
         {
             var path = routes[edge.Key];
-            _pulseRoutes.Add(edge.Key, path.Points);
+            _displayRoutes.Add(edge.Key, path.Points);
             DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], edgeSelected && edge.Key != _selected);
         }
         // アーチが選択順で変化しないよう、すべての通常線を描いた後で重ねる。
@@ -51,17 +67,21 @@ internal sealed partial class CommunicationMapWindow
                 AddEdgeHit(graph, edge, curve);
             }
         }
+        var badges = new List<Rect>();
+        foreach (var edge in orderedEdges.Where(e => e.IsIdle))
+            DrawIdleProtocol(edge, routes[edge.Key].Points, drawing, badges);
         foreach (var node in graph.Nodes)
         {
             DrawNode(node, drawing.Boxes[node.Key]);
         }
+        DrawBoundary(drawing);
         UpdateTraceOverlay();
-        AdvancePulses();
     }
 
     private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
 
-    private static string NodeScope(MapNode node) => IsExternal(node) ? "別ホスト" :
+    private static string NodeScope(MapNode node) => node.MissingPath is not null ? "未検出・表示セットに登録済み" :
+        node.Historical ? "以前に検出・現在は未確認" : IsExternal(node) ? "別ホスト" :
         node.Process is null ? "この PC・プロセス不明" : "この PC・プロセス";
 
     private static Point[] ToCanvasPoints(MapPoint[] points) => points.Select(p => new Point(p.X, p.Y)).ToArray();
@@ -72,7 +92,7 @@ internal sealed partial class CommunicationMapWindow
 
     private IBrush DrawEdgeStroke(MapEdge edge, Point[] path, bool dimmed)
     {
-        IBrush color = ProtocolBrush(edge.Protocol);
+        IBrush color = edge.IsIdle ? MapBrush(Muted) : ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
             color = new SolidColorBrush(brush.Color, 0.72);
@@ -99,7 +119,7 @@ internal sealed partial class CommunicationMapWindow
                 args.Handled = true;
             }
         };
-        ToolTip.SetTip(hit, EdgeEndpoints(graph, edge));
+        ToolTip.SetTip(hit, EdgeEndpoints(graph, edge) + "\n" + EdgeActivity(edge));
         _canvas.Children.Add(hit);
     }
 
@@ -118,12 +138,46 @@ internal sealed partial class CommunicationMapWindow
         {
             DrawArrow(path[0], path[1], color);
         }
-        if (_preferences.Display.ShowRoles && edge.Server != MapServer.Unknown)
+        if (_preferences.Display.ShowRoles && !edge.IsIdle && edge.Server != MapServer.Unknown)
         {
             AddRole(path[0], path[1], edge.Server == MapServer.Left ? "S" : "C");
             AddRole(path[^1], path[^2], edge.Server == MapServer.Right ? "S" : "C");
         }
     }
+
+    /// @brief 休止中は色ではなく文字でプロトコルを識別する。箱や先に置いたラベルは避ける。
+    private void DrawIdleProtocol(MapEdge edge, MapPoint[] path, MapDrawing drawing, List<Rect> badges)
+    {
+        const int width = 34, height = 17;
+        double[] positions = [.5, .35, .65, .23, .77];
+        foreach (double fraction in positions)
+        {
+            var point = MapFlowMotion.Sample(path, fraction, reverse: false);
+            var nearby = MapFlowMotion.Sample(path, fraction + .025, reverse: false);
+            bool vertical = Math.Abs(nearby.Y - point.Y) > Math.Abs(nearby.X - point.X);
+            var rect = vertical ? new Rect(point.X + 6, point.Y - height / 2, width, height) :
+                new Rect(point.X - width / 2, point.Y - height - 3, width, height);
+            if (rect.X < 2 || rect.Y < 2 || rect.Right > drawing.Width ||
+                rect.X <= drawing.ExternalZoneStart && rect.Right >= drawing.ExternalZoneStart ||
+                badges.Any(other => other.Intersects(rect)) ||
+                _displayRoutes.Any(other => other.Key != edge.Key &&
+                    other.Value.Zip(other.Value.Skip(1)).Any(seg => SegmentBounds(seg.First, seg.Second).Intersects(rect))) ||
+                drawing.Boxes.Values.Any(box => new Rect(box.X - 5, box.Y - 4, box.Width + 10, box.Height + 8).Intersects(rect)))
+                continue;
+            var label = new TextBlock { Text = edge.Protocol, FontSize = 10, FontWeight = FontWeight.SemiBold,
+                Foreground = MapBrush(Muted), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var badge = new Border { Width = width, Height = height, Background = MapBrush(CanvasSurface),
+                BorderBrush = MapBrush(Muted), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3),
+                Child = label, IsHitTestVisible = false };
+            AddAt(rect.Position, badge);
+            badges.Add(rect.Inflate(2));
+            return;
+        }
+        // 余白がない場合でも、ツールチップとインスペクターで常に TCP / UDP が分かる。
+    }
+
+    private static Rect SegmentBounds(MapPoint a, MapPoint b) =>
+        new(Math.Min(a.X, b.X) - 2, Math.Min(a.Y, b.Y) - 2, Math.Abs(a.X - b.X) + 4, Math.Abs(a.Y - b.Y) + 4);
 
     private void DrawArrow(Point tip, Point from, IBrush brush)
     {
@@ -165,7 +219,12 @@ internal sealed partial class CommunicationMapWindow
         // 同じ EXE の複数起動を区別するため、PID は名前と別の行に表示する。
         string label = displayName;
         Control content = name;
-        if (node.Process is { } process)
+        if (node.MissingPath is not null)
+        {
+            label += "（未検出）";
+            content = new StackPanel { Spacing = 2, Children = { name, Hint("未検出") } };
+        }
+        else if (node.Process is { } process)
         {
             string pid = $"PID {process.Pid}";
             label = $"{displayName} / {pid}";
@@ -184,17 +243,40 @@ internal sealed partial class CommunicationMapWindow
             BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
             Content = content
         };
+        if (node.MissingPath is not null)
+        {
+            button.Opacity = .7;
+            button.Background = MapBrush(CanvasSurface);
+            button.BorderBrush = MapBrush(Muted);
+            name.Foreground = MapBrush(Muted);
+
+        }
+        else if (node.Historical)
+        {
+            button.Background = MapBrush(CanvasSurface);
+            button.BorderBrush = MapBrush(Muted);
+            name.Foreground = MapBrush(Muted);
+            label += "（以前に検出）";
+        }
+        bool movable = !_preferencesBlocked && _placementKeys.ContainsKey(node.Key);
         AutomationProperties.SetName(button, label);
-        ToolTip.SetTip(button, label);
+        ToolTip.SetTip(button, movable ? label + "\nドラッグして配置を変更" : label);
         button.Click += (_, _) => Select(node.Key);
-        if (node.Process?.Path is { } path)
+        if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
+        var path = node.Process?.Path;
+        if (movable || path is not null)
         {
             button.AddHandler(PointerPressedEvent, async (_, e) =>
             {
-                if ((e.KeyModifiers & KeyModifiers.Control) != 0 && e.GetCurrentPoint(button).Properties.IsLeftButtonPressed)
+                if ((e.KeyModifiers & KeyModifiers.Control) != 0 && path is not null &&
+                    e.GetCurrentPoint(button).Properties.IsLeftButtonPressed)
                 {
                     e.Handled = true;
                     await DragProcess(e, path);
+                }
+                else if (movable)
+                {
+                    StartMapDrag(e, node.Key, new(box.X, box.Y), box.Width, box.Height);
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }
@@ -251,8 +333,11 @@ internal sealed partial class CommunicationMapWindow
     {
         var left = graph.Nodes.First(n => n.Key == edge.LeftNode);
         var right = graph.Nodes.First(n => n.Key == edge.RightNode);
-        return PinText(left, left.Pins.First(p => p.Key == edge.LeftPin)) + "\n" +
-            PinText(right, right.Pins.First(p => p.Key == edge.RightPin));
+        var members = _bundles.Members(edge);
+        string Describe(MapEdge m) => PinText(left, left.Pins.First(p => p.Key == m.LeftPin)) + "  ─  " +
+            PinText(right, right.Pins.First(p => p.Key == m.RightPin));
+        return members.Count == 1 ? Describe(edge) :
+            $"集約: {members.Count} 接続\n" + string.Join("\n", members.Select(Describe));
     }
 
     private void AddAt(Point p, Control control)
@@ -297,6 +382,12 @@ internal sealed partial class CommunicationMapWindow
         }
         _details.Children.Add(Hint(NodeScope(node)));
         _details.Children.Add(SectionTitle(NodeDisplayName(node)));
+        if (node.MissingPath is { } missing)
+        {
+            _details.Children.Add(new SelectableTextBlock { Text = missing, TextWrapping = TextWrapping.Wrap });
+            _details.Children.Add(ActionButton("表示セットから外す", () => UpdateGroup(missing, remove: true)));
+            return;
+        }
         _details.Children.Add(Hint($"ポート数: {node.Pins.Length}"));
         if (node.Process is { } process)
         {
@@ -324,19 +415,25 @@ internal sealed partial class CommunicationMapWindow
             {
                 _details.Children.Add(Label(pin.Status));
                 AddAliasEditor(node, pin);
-                foreach (var link in graph.Edges.Where(e => (e.LeftNode == node.Key && e.LeftPin == pin.Key) ||
-                             (e.RightNode == node.Key && e.RightPin == pin.Key)))
+                foreach (var link in graph.Edges)
                 {
-                    string peer = link.LeftNode == node.Key ? link.RightPin : link.LeftPin;
-                    _details.Children.Add(ActionButton(peer, () => Select(link.Key)));
+                    var members = _bundles.Members(link);
+                    var peers = members.SelectMany(e =>
+                        (e.LeftNode == node.Key && e.LeftPin == pin.Key ? new[] { e.RightPin } : Array.Empty<string>())
+                        .Concat(e.RightNode == node.Key && e.RightPin == pin.Key ? new[] { e.LeftPin } : Array.Empty<string>()));
+                    foreach (string peer in peers.Distinct()) _details.Children.Add(ActionButton(peer, () => Select(link.Key)));
                 }
             }
         }
     }
 
+    private static string EdgeActivity(MapEdge edge) => edge.IsHistorical
+        ? edge.IsIdle ? "以前に検出・現在は未確認" : "直近の通信を保持中・現在は未確認"
+        : edge.IsIdle ? "30秒以上送受信なし" : "検出中";
+
     private void ShowEdge(MapGraph graph, MapEdge edge)
     {
-        _details.Children.Add(new TextBlock { Text = edge.Protocol, FontWeight = FontWeight.SemiBold, Foreground = ProtocolBrush(edge.Protocol) });
+        _details.Children.Add(new TextBlock { Text = edge.Protocol, FontWeight = FontWeight.SemiBold, Foreground = edge.IsIdle ? MapBrush(Muted) : ProtocolBrush(edge.Protocol) });
         var left = graph.Nodes.First(n => n.Key == edge.LeftNode);
         var right = graph.Nodes.First(n => n.Key == edge.RightNode);
         string arrow = edge.Data switch
@@ -355,8 +452,9 @@ internal sealed partial class CommunicationMapWindow
             _details.Children.Add(Label($"サーバー（推定）: {NodeDisplayName(server)}"));
             _details.Children.Add(Label($"クライアント（推定）: {NodeDisplayName(client)}"));
         }
+        _details.Children.Add(Label(EdgeActivity(edge)));
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
-            "矢印は直近の観測方向です。動く点は新しい送受信を示します。"));
+            "矢印は観測した送受信の向きです。"));
         _details.Children.Add(Hint("通信マップは経路の確認用です。パケットの詳細は試験ワークスペースで確認してください。"));
     }
 }

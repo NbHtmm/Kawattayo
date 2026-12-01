@@ -1,0 +1,14 @@
+namespace ShareFileWatch;
+
+/// @brief 保存する座標は拡大前のDIP。PIDは再起動で変わるため、パスと起動順で箱を識別する。
+internal sealed record MapSetLayout
+{
+    internal const int MaxCoordinate = 20_000;
+    public int? Boundary { get; set; }
+    public Dictionary<string, MapPoint> Positions { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static string Key(string path, int instance) => instance + "|" + path;
+    internal static string MissingKey(string placementKey) => "missing:" + placementKey.ToUpperInvariant();
+    internal static MapPoint Clamp(MapPoint point) =>
+        new(Math.Clamp(point.X, 24, MaxCoordinate), Math.Clamp(point.Y, 24, MaxCoordinate));
+}

@@ -6,6 +6,38 @@ namespace ShareFileWatch.Tests;
 public sealed class CommunicationRoutesTests
 {
     [Fact]
+    public void Route_ManualPositionMovesThePinsAndKeepsLocalLinesInsideTheMovedBoundary()
+    {
+        static MapNode Node(string key, int port) =>
+            new(key, key, null, [new("p", new(System.Net.IPAddress.Loopback, port), "TCP", "")]);
+        const string remote = "remote:192.0.2.18";
+        MapNode[] nodes = [Node("a", 1010), Node("obstacle", 1020), Node("b", 1030), Node(remote, 1040)];
+        MapEdge[] edges = [new("local", "a", "p", "b", "p", MapServer.Unknown),
+            new("outside", "a", "p", remote, "p", MapServer.Unknown)];
+        var before = new CommunicationMapLayout().Place(new(nodes, edges, 0));
+        var positions = new Dictionary<string, MapPoint>
+        {
+            ["a"] = new(72, 80), ["obstacle"] = new(230, 110), ["b"] = new(375, 205)
+        };
+        var layout = CommunicationRoutes.Route(new(nodes, edges, 0), before, false, 560, positions);
+        Assert.Equal(560, layout.ExternalZoneStart);
+        Assert.Equal(72, layout.Boxes["a"].X);
+        Assert.Equal(80, layout.Boxes["a"].Y);
+        Assert.True(layout.Boxes[remote].X > 560);
+        var local = layout.Routes["local"];
+        Assert.Equal(layout.Boxes["a"].Pins["p"].Point, local[0]);
+        Assert.Equal(layout.Boxes["b"].Pins["p"].Point, local[^1]);
+        Assert.All(local, point => Assert.True(point.X < 560));
+        Assert.All(local.Zip(local.Skip(1)), part =>
+            Assert.True(part.First.X == part.Second.X || part.First.Y == part.Second.Y));
+        Assert.Contains(layout.Routes["outside"], point => point.X > 560);
+        var straight = CommunicationRoutes.Route(new(nodes, edges, 0), before, false, 560, positions, straightOnly: true);
+        Assert.All(straight.Routes.Values, route => Assert.Equal(2, route.Length));
+        Assert.Equal(straight.Boxes["a"].Pins["p"].Point, straight.Routes["local"][0]);
+        Assert.Equal(straight.Boxes["b"].Pins["p"].Point, straight.Routes["local"][1]);
+    }
+
+    [Fact]
     public void Route_PinsEndOnBoxesAndDetoursAroundTheMiddleBox()
     {
         MapPin a = new("a", IPEndPoint.Parse("127.0.0.1:1"), "TCP", "");

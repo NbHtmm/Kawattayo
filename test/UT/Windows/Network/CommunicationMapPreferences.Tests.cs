@@ -84,6 +84,28 @@ public sealed class CommunicationMapPreferencesTests
     public void Normalize_ClampsRouteCheckInterval(int value, int expected) =>
         Assert.Equal(expected, new MapDisplayPreferences(TraceRefreshSeconds: value).Normalize().TraceRefreshSeconds);
 
+    [Fact]
+    public void Save_RoundTripsIndependentSetPositionsBoundaryAndBundling()
+    {
+        using var temporary = new SettingsFixture();
+        var preferences = new CommunicationMapPreferences { MapBoundary = 710, Display = new(BundleByAddress: true) };
+        const string path = @"C:\Bench\Worker.exe";
+        foreach (var (group, x, y, boundary) in new[] { ("A", 120, 80, 550), ("B", 240, 160, 650) })
+        {
+            preferences.Groups[group] = [path];
+            preferences.SetLayouts[group] = new() { Boundary = boundary };
+            preferences.SetLayouts[group].Positions.Add(MapSetLayout.Key(path, 0), new(x, y));
+        }
+        CommunicationMapSettings.Save(preferences, temporary.Path);
+        var actual = CommunicationMapSettings.Load(temporary.Path);
+        Assert.Equal(710, actual.MapBoundary);
+        Assert.True(actual.Display.BundleByAddress);
+        Assert.Equal(550, actual.SetLayouts["A"].Boundary);
+        Assert.Equal(650, actual.SetLayouts["B"].Boundary);
+        Assert.Equal(new MapPoint(120, 80), actual.SetLayouts["A"].Positions[MapSetLayout.Key(path, 0)]);
+        Assert.Equal(new MapPoint(240, 160), actual.SetLayouts["B"].Positions[MapSetLayout.Key(path, 0)]);
+    }
+
     private sealed class SettingsFixture : IDisposable
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("Kawattayo-MapSettings-");

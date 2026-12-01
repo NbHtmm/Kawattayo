@@ -21,13 +21,15 @@ internal sealed class CommunicationMapPreferences
 
     public MapDisplayPreferences Display { get; set; } = new();
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, MapSetLayout> SetLayouts { get; set; } = new(StringComparer.Ordinal);
+    public int? MapBoundary { get; set; }
 }
 
 /// @brief 表示と、明示的に有効にする自動観測・自動経路調査の設定。
 internal sealed record MapDisplayPreferences(
     int RefreshSeconds = 3, bool ShowExternal = true, bool ShowUdp = true,
     bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool TraceVisibleHosts = false, bool PreferStraightLinks = true,
-    int TraceRefreshSeconds = 300)
+    int TraceRefreshSeconds = 300, bool BundleByAddress = false, bool StraightOnly = false)
 {
     internal const int DefaultRefreshSeconds = 3;
     internal const int MinTraceRefreshSeconds = 30;
@@ -69,9 +71,15 @@ internal static class CommunicationMapSettings
             throw new IOException("通信マップ設定が大きすぎます。");
         }
         var prefs = JsonSerializer.Deserialize(file, MapPreferencesJson.Default.CommunicationMapPreferences);
-        if (prefs is null || prefs.Aliases is null || prefs.Groups is null || prefs.Groups.Values.Any(v => v is null))
+        if (prefs is null || prefs.Aliases is null || prefs.Groups is null || prefs.Groups.Values.Any(v => v is null) ||
+            prefs.SetLayouts is null || prefs.SetLayouts.Values.Any(v => v?.Positions is null))
         {
             throw new IOException("通信マップ設定が不正です。");
+        }
+        foreach (var layout in prefs.SetLayouts.Values)
+        {
+            foreach (var key in layout.Positions.Keys.ToArray())
+                layout.Positions[key] = MapSetLayout.Clamp(layout.Positions[key]);
         }
         prefs.Display = (prefs.Display ?? new()).Normalize();
         return prefs;

@@ -31,7 +31,7 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-        var target = MapRouteTrace.NextTarget(graph.Edges.Select(edge => ExternalAddress(edge.RightNode)).OfType<IPAddress>(),
+        var target = MapRouteTrace.NextTarget(graph.Edges.Where(edge => !edge.IsHistorical).Select(edge => ExternalAddress(edge.RightNode)).OfType<IPAddress>(),
             ip => _traceResults.TryGetValue(ip, out var previous) ? previous.Completed : null,
             now, _preferences.Display.TraceRefreshSeconds);
         // 対象が一つもなければプローブを送信しない。
@@ -143,7 +143,7 @@ internal sealed partial class CommunicationMapWindow
             var label = target.Equals(_traceActive) ? "経路を再調査中（前回結果）" : "経路調査（ICMP・参考）";
             _traceStrip.Children.Add(SectionTitle($"{label}   {target}   {result.At:HH:mm:ss}   {status}"));
             AddTraceStrip(result);
-            if (edge is not null && _pulseRoutes.TryGetValue(edge.Key, out var route))
+            if (edge is not null && _displayRoutes.TryGetValue(edge.Key, out var route))
             {
                 AddTraceMarkers(route, result);
             }

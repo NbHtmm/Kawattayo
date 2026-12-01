@@ -21,6 +21,8 @@ internal sealed partial class CommunicationMapWindow : Window
     private readonly ListBox _timeline = new() { MaxHeight = 120 };
     private readonly CommunicationMapLayout _layout = new();
     private MapSnapshot? _snapshot;
+    private readonly MapLinkHistory _linkHistory = new();
+    private string? _lastProcessHistoryScope;
     private MapGraph? _graph;
     private string? _selected;
     private string? _lastRender;
@@ -55,7 +57,6 @@ internal sealed partial class CommunicationMapWindow : Window
         UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
         _trafficTimer.Tick += (_, _) => ObserveTrafficTick();
-        _motionTimer.Tick += (_, _) => AdvancePulses();
         _canvas.PointerPressed += (_, args) =>
         {
             // 図の背景だけで選択を解除する。ピンや線に対する操作とは分ける。
@@ -79,7 +80,6 @@ internal sealed partial class CommunicationMapWindow : Window
             if (_paused)
             {
                 _status.Text = "表示を一時停止中";
-                ClearPulses();
                 _traceWork?.Cancel();
             }
             else
@@ -101,7 +101,9 @@ internal sealed partial class CommunicationMapWindow : Window
         var observe = ObservationButton();
         observe.Classes.Add("map-accent");
         foreach (var control in new Control[] { _observationBadge, observe, pause,
-                     ActionButton("再整列", () => Render(true, reset: true)), _externalToggle, _udpToggle,
+                     ActionButton("再整列", ResetMapArrangement), _externalToggle, _udpToggle,
+                     ActionButton("−", () => SetZoom(_zoom / 1.15)), _zoomLabel,
+                     ActionButton("＋", () => SetZoom(_zoom * 1.15)), ActionButton("等倍", () => SetZoom(1)),
                      _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
         {
             control.Margin = new Thickness(0, 0, 6, 4);
@@ -157,12 +159,13 @@ internal sealed partial class CommunicationMapWindow : Window
         _loading = true;
         try
         {
-            var data = await Task.Run(WindowsMapSnapshot.Read);
+            var registered = SelectedGroup is { } group ? _preferences.Groups[group] : [];
+            var data = await Task.Run(() => WindowsMapSnapshot.Read(registered));
             if (_closed)
             {
                 return;
             }
-            var batch = CollectTraffic(data, refreshScope: true);
+            CollectTraffic(data, refreshScope: true);
             await EnsureAutomaticObservation(data);
             // 非同期の開始処理中に閉じられた場合はGUIを更新しない。
             if (_closed)
@@ -178,7 +181,6 @@ internal sealed partial class CommunicationMapWindow : Window
             await ApplyElevatedSelection();
             if (_closed) return;
             Render();
-            ShowFlowEvents(batch);
             _ = QueueTrace();
         }
         catch (Exception e)
@@ -220,18 +222,25 @@ internal sealed partial class CommunicationMapWindow : Window
 
     private void Render(bool force = false, bool reset = false)
     {
-        if (_snapshot is not { } data)
+        if (_snapshot is not { } data || _mapDrag is not null)
         {
             return;
         }
         var paths = SelectedGroup is { } group ? _preferences.Groups[group] : [];
         var focus = data.Processes.Values.Where(p => p.Path is not null && paths.Contains(p.Path, StringComparer.OrdinalIgnoreCase))
-            .Select(p => p.Pid).Take(30).ToHashSet();
+            .Select(p => p.Pid).ToHashSet();
         if ((_processList.SelectedItem as MapProcessItem)?.Process is { } selected)
         {
             focus.Add(selected.Pid);
+            _lastProcessHistoryScope = selected.Key;
         }
         var graph = CommunicationMap.Build(data, focus, 42, _recentTraffic);
+        var active = (_processList.SelectedItem as MapProcessItem)?.Process;
+        bool outsideSet = active is not null && (active.Path is null || !paths.Contains(active.Path, StringComparer.OrdinalIgnoreCase));
+        string? historyScope = SelectedGroup is { } groupName
+            ? SetHistoryKey(groupName) + (outsideSet ? active!.Key : "")
+            : _lastProcessHistoryScope;
+        graph = _linkHistory.Apply(historyScope, graph, _recentTraffic, DateTimeOffset.UtcNow, _observer is not null);
         if (_externalToggle.IsChecked != true)
         {
             graph = graph with { Nodes = graph.Nodes.Where(n => !n.Key.StartsWith("remote:", StringComparison.Ordinal)).ToArray(),
@@ -243,14 +252,18 @@ internal sealed partial class CommunicationMapWindow : Window
                 { Pins = n.Pins.Where(p => p.Protocol != "UDP").ToArray() }).ToArray(),
                 Edges = graph.Edges.Where(e => e.Protocol != "UDP").ToArray() };
         }
+        graph = IncludeSetMembers(graph, data, paths, focus);
+        if (_preferences.Display.BundleByAddress) graph = _bundles.Apply(graph);
+        else _bundles.Clear();
         _status.Text = (data.Incomplete ? "一部取得不可" : $"更新 {data.Observed:HH:mm:ss}") +
             (graph.Omitted == 0 ? "" : $" · 省略 {graph.Omitted} 件") + _preferencesNotice;
         _gateways.Text = data.Gateways.Length == 0 ? "OSのゲートウェイ：未取得" : "OSのゲートウェイ（経路の参考）: " + string.Join("  /  ", data.Gateways);
-        string signature = string.Join("|", graph.Nodes.Select(n => n.Key + ":" + string.Join(',', n.Pins.Select(p => p.Key + p.Status)))) +
-            ";" + string.Join("|", graph.Edges.Select(e => e.Key + ":" + e.Server + ":" + e.Data));
+        string signature = string.Join("|", graph.Nodes.Select(n => n.Key + ":" + n.Historical + ":" + string.Join(',', n.Pins.Select(p => p.Key + p.Status)))) +
+            ";" + string.Join("|", graph.Edges.Select(e => e.Key + ":" + e.Server + ":" + e.Data + ":" + e.IsIdle + ":" + e.IsHistorical + ":" +
+                string.Join(',', _bundles.Members(e).Select(m => m.Key))));
         _graph = graph;
         _mapCount.Text = graph.Nodes.Length == 0 ? "プロセス未選択" :
-            $"プロセス {graph.Nodes.Count(n => n.Process is not null)}   /   通信線 {graph.Edges.Length}";
+            $"プロセス {graph.Nodes.Count(n => n.Process is not null && !n.Historical)}   /   通信線 {graph.Edges.Length}";
         RefreshTimeline();
         if (force || signature != _lastRender)
         {
@@ -289,9 +302,8 @@ internal sealed partial class CommunicationMapWindow : Window
         var visible = _recentTraffic.Where(m => _graph?.Nodes.Any(n => n.Process?.Pid == m.Pid) == true);
         if (edge is not null)
         {
-            visible = visible.Where(m => edge.Protocol == m.Protocol &&
-                (edge.LeftPin == CommunicationMap.PinKey(m.Protocol, m.Source) && edge.RightPin == CommunicationMap.PinKey(m.Protocol, m.Destination) ||
-                 edge.RightPin == CommunicationMap.PinKey(m.Protocol, m.Source) && edge.LeftPin == CommunicationMap.PinKey(m.Protocol, m.Destination)));
+            var matches = _bundles.Members(edge).SelectMany(e => new[] { MapFlowMotion.Forward(e), MapFlowMotion.Backward(e) }).ToHashSet();
+            visible = visible.Where(m => matches.Contains(MapFlowMotion.EventKey(m)));
         }
         else if (node?.Process is { } process)
         {

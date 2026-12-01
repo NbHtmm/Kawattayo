@@ -36,11 +36,15 @@ internal sealed partial class CommunicationMapWindow
             IsEnabled = !display.AlwaysObserve
         };
         AutomationProperties.SetAutomationId(interval, "MapConnectionInterval");
-        var routing = new ComboBox { ItemsSource = new[] { "直線優先（必要な場合は迂回）", "折れ線（直角）" },
-            SelectedIndex = display.PreferStraightLinks ? 0 : 1 };
+        var routing = new ComboBox
+        {
+            ItemsSource = new[] { "折れ線", "折れ線＋直線", "直線" },
+            SelectedIndex = display.StraightOnly ? 2 : display.PreferStraightLinks ? 1 : 0
+        };
         AutomationProperties.SetAutomationId(routing, "MapLinkStyle");
         var external = new CheckBox { Content = "別ホストとの接続を表示", IsChecked = display.ShowExternal };
         var udp = new CheckBox { Content = "UDPポートと通信線を表示", IsChecked = display.ShowUdp };
+        var bundle = new CheckBox { Content = "同じIP間の接続をポートにかかわらず1本にまとめる", IsChecked = display.BundleByAddress };
         var history = new CheckBox { Content = "送受信イベント欄を表示", IsChecked = display.ShowTimeline };
         var role = new CheckBox { Content = "図に S / C（推定の役割）を表示", IsChecked = display.ShowRoles };
         var auto = new CheckBox { Content = "通信マップを開いている間は常に観測", IsChecked = display.AlwaysObserve };
@@ -60,7 +64,8 @@ internal sealed partial class CommunicationMapWindow
         {
             var next = new MapDisplayPreferences((int)(interval.Value ?? display.RefreshSeconds),
                 external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true, autoTrace.IsChecked == true,
-                routing.SelectedIndex != 1, (int)(traceInterval.Value ?? display.TraceRefreshSeconds));
+                routing.SelectedIndex == 1, (int)(traceInterval.Value ?? display.TraceRefreshSeconds),
+                bundle.IsChecked == true, StraightOnly: routing.SelectedIndex == 2);
             // 保存できなければ設定画面を開いたままにし、再試行やキャンセルを可能にする。
             if (TrySaveDisplayPreferences(next))
             {
@@ -82,7 +87,8 @@ internal sealed partial class CommunicationMapWindow
             SectionTitle("表示と更新"), Label("更新周期（秒）"), interval,
             Label("Windowsの接続一覧を読む間隔です。常時観測中は3秒間隔で照合します。"),
             Label("配線の表示形式"), routing,
-            new Separator(), external, udp, history, role,
+            Label("直線は迂回や交差のアーチを描かず、ピン同士を直接結びます。"),
+            new Separator(), external, udp, bundle, history, role,
             new Separator(), SectionTitle("送受信の観測（ETW）"), auto,
             Label("画面を閉じると停止します。本文は取得せず、自動でファイルに保存しません。"),
             new Separator(), SectionTitle("自動経路調査（tracert）"), autoTrace,
@@ -103,7 +109,7 @@ internal sealed partial class CommunicationMapWindow
         _preferences.Display = next.Normalize();
         try
         {
-            CommunicationMapSettings.Save(_preferences);
+            CommunicationMapSettings.Save(_preferences, OrganizationPath);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {

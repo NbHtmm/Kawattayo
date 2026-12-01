@@ -13,7 +13,9 @@ internal static partial class WindowsMapSnapshot
     private const int BufferLimit = 8 * 1024 * 1024;
     private const uint NeedsBuffer = 122;
 
-    internal static MapSnapshot Read()
+    internal static MapSnapshot Read() => Read([]);
+
+    internal static MapSnapshot Read(IReadOnlyCollection<string> registeredPaths)
     {
         var sockets = new List<MapSocket>();
         bool incomplete = false;
@@ -47,6 +49,7 @@ internal static partial class WindowsMapSnapshot
                 // 撮影時点と名前取得の間に終了したプロセスは特定済みとしない。
             }
         }
+        ReadRegisteredProcesses(registeredPaths, processes);
         string[] gateways;
         var localAddresses = new HashSet<IPAddress>();
         try
@@ -65,6 +68,32 @@ internal static partial class WindowsMapSnapshot
             incomplete = true;
         }
         return new(DateTimeOffset.Now, sockets.ToArray(), processes, gateways, incomplete) { LocalAddresses = localAddresses };
+    }
+
+    /// @brief 通信口がない登録済みEXEも、名前で候補を絞ってから完全パスを照合する。
+    private static void ReadRegisteredProcesses(IReadOnlyCollection<string> paths, Dictionary<int, MapProcess> processes)
+    {
+        var registered = paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in registered.Select(Path.GetFileNameWithoutExtension).OfType<string>()
+                     .Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    if (processes.ContainsKey(process.Id)) continue;
+                    try
+                    {
+                        if (process.MainModule?.FileName is { } path && registered.Contains(path))
+                            processes.Add(process.Id, new(process.Id, Path.GetFileName(path), path, process.StartTime.ToUniversalTime().Ticks));
+                    }
+                    catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
+                    {
+                        // 終了済みまたはアクセス不可の候補を別のEXEとみなさない。
+                    }
+                }
+            }
+        }
     }
 
     private static bool ReadFamily(List<MapSocket> output, bool ipv6, bool udp)
