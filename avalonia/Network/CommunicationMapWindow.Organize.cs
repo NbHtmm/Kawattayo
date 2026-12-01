@@ -25,7 +25,13 @@ internal sealed partial class CommunicationMapWindow
     {
         try
         {
-            _preferences = CommunicationMapSettings.Load();
+            #if KAWATTAYO_SMOKE
+            // スモーク試験で利用者の設定を読み込まない。観測開始や外部へのプローブも発生させない。
+            if (DesktopApp.SmokeFolder is null)
+#endif
+            {
+                _preferences = CommunicationMapSettings.Load();
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {

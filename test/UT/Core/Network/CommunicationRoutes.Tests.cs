@@ -126,9 +126,9 @@ public sealed class CommunicationRoutesTests
             ["upper"] = (1, 0), ["blocking"] = (1, 1), ["lower"] = (1, 2), ["remote:192.0.2.10"] = (2, 1)
         }, preferStraight);
 
-        Assert.All(drawing.Routes["internal"], p => Assert.True(p.X < CommunicationRoutes.ExternalZoneStart));
+        Assert.All(drawing.Routes["internal"], p => Assert.True(p.X < drawing.ExternalZoneStart));
         Assert.True(drawing.Routes["internal"].Length > 2);
-        Assert.Contains(drawing.Routes["external"], p => p.X >= CommunicationRoutes.ExternalZoneStart);
+        Assert.Contains(drawing.Routes["external"], p => p.X >= drawing.ExternalZoneStart);
     }
 
     [Fact]
@@ -141,5 +141,65 @@ public sealed class CommunicationRoutesTests
             new Dictionary<string, (int, int)> { ["a"] = (1, 0), ["blocking"] = (1, 1), ["b"] = (1, 2) });
         var block = drawing.Boxes["blocking"];
         Assert.Contains(drawing.Routes["line"], p => p.X < block.X || p.X > block.X + block.Width);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(12)]
+    public void Route_ExpandsCrowdedSideWithoutIncreasingOtherBoxSizes(int count)
+    {
+        var pins = Enumerable.Range(0, count).Select(i => Pin($"p{i}", 8000 + i)).ToArray();
+        var graph = new MapGraph([new("server", "Server", null, pins),
+            new("below", "Below", null, []), new("sibling", "Sibling", null, [])], [], 0);
+        var drawing = CommunicationRoutes.Route(graph, new Dictionary<string, (int, int)>
+        {
+            ["server"] = (0, 0), ["below"] = (0, 1), ["sibling"] = (1, 0)
+        });
+        var crowded = drawing.Boxes["server"];
+        var small = drawing.Boxes["below"];
+        Assert.Equal(small.Width, crowded.Width);
+        Assert.True(crowded.Height > small.Height);
+        Assert.True(crowded.Y + crowded.Height + 30 <= small.Y);
+        Assert.Equal(small.Height, drawing.Boxes["sibling"].Height);
+        var placements = crowded.Pins.Values.OrderBy(pin => pin.Point.Y).ToArray();
+        Assert.Equal(count, placements.Length);
+        Assert.All(placements, pin => Assert.Equal(crowded.X + crowded.Width, pin.Point.X));
+        Assert.All(placements.Zip(placements.Skip(1)), pair => Assert.True(pair.Second.Point.Y - pair.First.Point.Y >= 20));
+        Assert.InRange(placements[^1].Point.Y, crowded.Y, crowded.Y + crowded.Height - 12);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_WiderHorizontalEdgesKeepInternalDetoursInsideTheDynamicBoundary(bool preferStraight)
+    {
+        var ports = Enumerable.Range(0, 10).Select(i => Pin($"p{i}", 6000 + i)).ToArray();
+        var counterpart = Enumerable.Range(0, 10).Select(i => Pin($"q{i}", 7000 + i)).ToArray();
+        var nodes = new MapNode[] { new("a", "A", null, ports), new("block", "Block", null, []),
+            new("b", "B", null, counterpart.Append(Pin("out", 8000)).ToArray()),
+            new("remote:192.0.2.22", "Remote", null, [Pin("in", 443)]) };
+        var edges = ports.Select((p, i) => new MapEdge($"internal{i}", "a", p.Key, "b", counterpart[i].Key, MapServer.Unknown))
+            .Append(new("external", "b", "out", "remote:192.0.2.22", "in", MapServer.Unknown)).ToArray();
+        var drawing = CommunicationRoutes.Route(new(nodes, edges, 0), new Dictionary<string, (int, int)>
+        {
+            ["a"] = (1, 0), ["block"] = (1, 1), ["b"] = (1, 2), ["remote:192.0.2.22"] = (2, 2)
+        }, preferStraight);
+
+        Assert.True(drawing.Boxes["a"].Width > drawing.Boxes["block"].Width);
+        Assert.True(drawing.Boxes["a"].X + drawing.Boxes["a"].Width < drawing.ExternalZoneStart);
+        Assert.True(drawing.ExternalZoneStart < drawing.Boxes["remote:192.0.2.22"].X);
+        var ordered = drawing.Boxes["a"].Pins.Values.OrderBy(pin => pin.Point.X).ToArray();
+        Assert.All(ordered, pin => Assert.Equal(MapPinSide.Bottom, pin.Side));
+        Assert.All(ordered.Zip(ordered.Skip(1)), pair => Assert.True(pair.Second.Point.X - pair.First.Point.X >= 20));
+        Assert.All(edges.Take(10), edge =>
+        {
+            var route = drawing.Routes[edge.Key];
+            Assert.Equal(drawing.Boxes["a"].Pins[edge.LeftPin].Point, route[0]);
+            Assert.Equal(drawing.Boxes["b"].Pins[edge.RightPin].Point, route[^1]);
+            Assert.All(route, point => Assert.True(point.X < drawing.ExternalZoneStart));
+            if (!preferStraight)
+                Assert.All(route.Zip(route.Skip(1)), pair => Assert.True(pair.First.X == pair.Second.X || pair.First.Y == pair.Second.Y));
+        });
+        Assert.Contains(drawing.Routes["external"], point => point.X >= drawing.ExternalZoneStart);
     }
 }

@@ -16,7 +16,7 @@ internal sealed partial class DesktopWindow
             try
             {
                 await VerifySaveRetry();
-                await VerifyCommunicationMap();
+                await VerifyCommunicationMap(fixture);
                 var inventoryFixture = Directory.CreateDirectory(Path.Combine(fixture, "inventory")).FullName;
                 InventoryTests.TestSplit(inventoryFixture);
                 InventoryTests.VerifyBulkFileRemoval(inventoryFixture);
@@ -125,7 +125,7 @@ internal sealed partial class DesktopWindow
     }
 
     /// @brief この試験プロセス内のループバックのみを開き、新規画面の実データ描画を確認する。
-    private async Task VerifyCommunicationMap()
+    private async Task VerifyCommunicationMap(string fixture)
     {
         using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         server.Start();
@@ -133,11 +133,14 @@ internal sealed partial class DesktopWindow
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await client.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)server.LocalEndpoint).Port, timeout.Token);
         using var peer = await server.AcceptTcpClientAsync(timeout.Token);
+        using var listeners = new DenseMapListeners();
         var tool = BuildToolsMenu();
         var command = tool.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "通信マップ"));
         command.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         Require(_communicationMap is { IsVisible: true } && IsVisible, "通信マップを独立画面で開く");
         Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際のTCP接続をピンに配線");
+        await _communicationMap.VerifyDensePinsForSmoke(Environment.ProcessId, listeners.Ports,
+            Path.Combine(fixture, "communication-map-dense.png"));
         _communicationMap.Close();
     }
 

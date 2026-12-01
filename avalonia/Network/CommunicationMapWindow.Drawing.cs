@@ -15,6 +15,7 @@ internal sealed partial class CommunicationMapWindow
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks);
         _canvas.Children.Clear();
         _pulseRoutes.Clear();
+        UpdateScopeLayout(drawing.ExternalZoneStart);
         _canvas.Width = drawing.Width;
         _canvas.Height = drawing.Height;
         if (graph.Nodes.Length == 0)
@@ -179,17 +180,22 @@ internal sealed partial class CommunicationMapWindow
             {
                 var caption = Label(alias);
                 caption.FontSize = 10;
-                caption.MaxWidth = 58;
+                caption.MaxWidth = PinCaptionWidth(box, position);
                 caption.TextWrapping = TextWrapping.NoWrap;
                 caption.TextTrimming = TextTrimming.CharacterEllipsis;
                 caption.IsHitTestVisible = false;
                 var offset = position.Side switch
                 {
-                    MapPinSide.Top => new Vector(8, -23),
-                    MapPinSide.Bottom => new Vector(8, 8),
-                    MapPinSide.Left => new Vector(-64, -16),
-                    _ => new Vector(8, -16)
+                    MapPinSide.Top => new Vector(-caption.MaxWidth / 2, -23),
+                    MapPinSide.Bottom => new Vector(-caption.MaxWidth / 2, 8),
+                    MapPinSide.Left => new Vector(-64, -8),
+                    _ => new Vector(8, -8)
                 };
+                if (!position.Horizontal)
+                {
+                    caption.Width = caption.MaxWidth;
+                    caption.TextAlignment = TextAlignment.Center;
+                }
                 AddAt(new Point(position.Point.X, position.Point.Y) + offset, caption);
             }
             AutomationProperties.SetName(dot, PinText(node, pin));
@@ -197,6 +203,12 @@ internal sealed partial class CommunicationMapWindow
             AddAt(new Point(position.Point.X - 6, position.Point.Y - 6), dot);
         }
     }
+
+    // 上下に並ぶ別名は隣のピンへ被せない。全文はツールチップとインスペクターに残る。
+    private static double PinCaptionWidth(MapBox box, MapPinPlacement pin) =>
+        pin.Horizontal ? 58 : Math.Min(58, box.Pins.Values
+            .Where(other => other.Side == pin.Side && other.Point != pin.Point)
+            .Select(other => Math.Abs(other.Point.X - pin.Point.X) - 4).DefaultIfEmpty(58).Min());
 
     /// @brief 線の相手両端に用途名と既知ポートを表示する。ラベルは識別キーには使わない。
     private string EdgeEndpoints(MapGraph graph, MapEdge edge)

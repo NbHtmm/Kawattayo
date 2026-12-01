@@ -143,7 +143,7 @@ internal sealed partial class CommunicationMapWindow
     private Control GraphPane()
     {
         // 見出し・境界・ノードを同じ座標でスクロールさせる。
-        var scope = new Grid { ColumnDefinitions = new("*,*") };
+        var scope = new Grid { ColumnDefinitions = { _localScopeColumn, new ColumnDefinition(GridLength.Star) } };
         var local = MapScopeHeading("内部（このPC）", LocalScopeColor, LocalZone);
         var remote = MapScopeHeading("外部（別ホスト）", RemoteScopeColor, RemoteZone);
         remote.BorderThickness = new Thickness(1, 0, 0, 1);
@@ -152,13 +152,13 @@ internal sealed partial class CommunicationMapWindow
         scope.Children.Add(remote);
 
         var backdrop = new MapDotGrid(this) { IsHitTestVisible = false };
+        _scopeBackdrop = backdrop;
         void UpdateScopes()
         {
             bool showRemote = _externalToggle.IsChecked == true;
             remote.IsVisible = showRemote;
-            scope.ColumnDefinitions[0].Width = showRemote ? new GridLength(CommunicationRoutes.ExternalZoneStart) : GridLength.Star;
             scope.ColumnDefinitions[1].Width = showRemote ? GridLength.Star : new GridLength(0);
-            backdrop.InvalidateVisual();
+            UpdateScopeLayout(_externalZoneStart);
         }
         _externalToggle.IsCheckedChanged += (_, _) => UpdateScopes();
         UpdateScopes();
@@ -190,6 +190,17 @@ internal sealed partial class CommunicationMapWindow
         SetRow(panel, _traceStrip, 2);
         SetRow(panel, legend, 3);
         return Card(panel);
+    }
+
+    private readonly ColumnDefinition _localScopeColumn = new(GridLength.Star);
+    private MapDotGrid? _scopeBackdrop;
+    private int _externalZoneStart;
+
+    private void UpdateScopeLayout(int boundary)
+    {
+        _externalZoneStart = boundary;
+        _localScopeColumn.Width = _externalToggle.IsChecked == true ? new GridLength(boundary) : GridLength.Star;
+        _scopeBackdrop?.InvalidateVisual();
     }
 
     private static Border MapScopeHeading(string title, string accent, string background)
@@ -245,8 +256,8 @@ internal sealed partial class CommunicationMapWindow
         {
             var area = new Rect(Bounds.Size);
             context.FillRectangle(_owner.MapBrush(LocalZone), area);
-            int boundary = CommunicationRoutes.ExternalZoneStart;
-            if (_owner._externalToggle.IsChecked == true && area.Width > boundary)
+            int boundary = _owner._externalZoneStart;
+            if (_owner._externalToggle.IsChecked == true && boundary > 0 && area.Width > boundary)
             {
                 context.FillRectangle(_owner.MapBrush(RemoteZone), new Rect(boundary, 0, area.Width - boundary, area.Height));
                 context.DrawLine(new Pen(_owner.MapBrush(RemoteScopeColor)), new Point(boundary + .5, 0), new Point(boundary + .5, area.Height));
