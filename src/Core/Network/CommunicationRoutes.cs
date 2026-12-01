@@ -59,7 +59,7 @@ internal static partial class CommunicationRoutes
         var (boxes, grid) = BuildBoxes(graph, places, sizes);
         if (boundary.HasValue || positions is { Count: > 0 })
         {
-            var (manual, split, width, height) = ArrangeManual(graph, boxes, grid, boundary,
+            var (manual, split, width, height) = ArrangeManualPins(graph, boxes, grid, boundary,
                 positions ?? new Dictionary<string, MapPoint>());
             if (straightOnly) return new(manual, StraightRoutes(graph, manual), width, height, split);
             var manualRoutes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);

@@ -44,6 +44,30 @@ public sealed class CommunicationRoutesTests
         Assert.Equal(straight.Boxes["b"].Pins["p"].Point, straight.Routes["local"][1]);
     }
 
+    [Theory]
+    [InlineData(440, 60, (int)MapPinSide.Left, (int)MapPinSide.Right, false)]
+    [InlineData(240, 290, (int)MapPinSide.Top, (int)MapPinSide.Bottom, false)]
+    [InlineData(440, 60, (int)MapPinSide.Left, (int)MapPinSide.Right, true)]
+    public void Route_ManualMoveReassignsBothPinsAndReconnectsTheLine(int x, int y,
+        int sourceSide, int targetSide, bool straightOnly)
+    {
+        var a = new MapPin("a", new(IPAddress.Loopback, 2001), "TCP", "");
+        var b = new MapPin("b", new(IPAddress.Loopback, 2002), "TCP", "");
+        var graph = new MapGraph([new("a", "a", null, [a]), new("b", "b", null, [b])],
+            [new("line", "a", "a", "b", "b", MapServer.Unknown)], 0);
+        var baseline = new Dictionary<string, (int, int)> { ["a"] = (0, 0), ["b"] = (1, 0) };
+        var drawing = CommunicationRoutes.Route(graph, baseline, preferStraight: false, boundary: 740,
+            positions: new Dictionary<string, MapPoint> { ["a"] = new(x, y), ["b"] = new(240, 60) },
+            straightOnly: straightOnly);
+
+        var source = drawing.Boxes["a"].Pins["a"];
+        var target = drawing.Boxes["b"].Pins["b"];
+        Assert.Equal(sourceSide, (int)source.Side);
+        Assert.Equal(targetSide, (int)target.Side);
+        Assert.Equal(source.Point, drawing.Routes["line"][0]);
+        Assert.Equal(target.Point, drawing.Routes["line"][^1]);
+    }
+
     [Fact]
     public void Route_PinsEndOnBoxesAndDetoursAroundTheMiddleBox()
     {

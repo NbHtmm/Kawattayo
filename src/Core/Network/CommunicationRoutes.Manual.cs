@@ -31,17 +31,82 @@ internal static partial class CommunicationRoutes
                     y = other.Y + other.Height + ManualGap;
                 }
             }
-            result.Add(node.Key, box with
-            {
-                X = x, Y = y, Pins = box.Pins.ToDictionary(pin => pin.Key, pin => pin.Value with
-                {
-                    Point = new(pin.Value.Point.X + x - box.X, pin.Value.Point.Y + y - box.Y)
-                }, StringComparer.Ordinal)
-            });
+            result.Add(node.Key, box with { X = x, Y = y });
         }
         return (result, boundary, Math.Max(boundary + BoxWidth + 110,
             result.Values.Select(b => b.X + b.Width + 80).DefaultIfEmpty(grid.Width).Max()),
             Math.Max(275, result.Values.Select(b => b.Y + b.Height + 36).DefaultIfEmpty().Max()));
+    }
+
+    private static (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) ArrangeManualPins(
+        MapGraph graph, Dictionary<string, MapBox> dimensions, Grid grid, int? boundary,
+        IReadOnlyDictionary<string, MapPoint> positions)
+    {
+        var endpoints = graph.Edges.SelectMany(edge => new[]
+        {
+            (Node: edge.LeftNode, Pin: edge.LeftPin, Peer: edge.RightNode),
+            (Node: edge.RightNode, Pin: edge.RightPin, Peer: edge.LeftNode)
+        }).ToLookup(end => (end.Node, end.Pin));
+
+        // 自動配置の行・列ではなく、ドロップ後の箱の位置を基準にする。
+        // 面の変更でピンが集中したときは必要な方向だけ拡大し、箱の重なりを再解決する。
+        Dictionary<string, RankedPin[][]> plans = new(StringComparer.Ordinal);
+        var sides = Enum.GetValues<MapPinSide>();
+        for (int pass = 0; pass < 3; pass++)
+        {
+            var arranged = ArrangeManual(graph, dimensions, grid, boundary, positions);
+            plans.Clear();
+            bool grew = false;
+            foreach (var node in graph.Nodes)
+            {
+                var center = Center(arranged.Boxes[node.Key]);
+                var ranked = node.Pins.Select(pin =>
+                {
+                    var peers = endpoints[(node.Key, pin.Key)].Where(end => end.Peer != node.Key)
+                        .Select(end => Center(arranged.Boxes[end.Peer])).ToArray();
+                    var facing = peers.GroupBy(peer => FacingSide(center, peer)).OrderByDescending(group => group.Count())
+                        .ThenBy(group => group.Key).FirstOrDefault();
+                    var side = facing?.Key ?? MapPinSide.Right;
+                    bool alongX = side is MapPinSide.Top or MapPinSide.Bottom;
+                    double axis = alongX ? center.X : center.Y;
+                    double rank = facing?.Average(peer => alongX ? peer.X : peer.Y) ?? axis;
+                    return new RankedPin(pin, side, rank, pin.Key, Math.Sign(rank - axis));
+                }).OrderBy(pin => pin.Rank).ThenBy(pin => pin.Pin.Endpoint.Port)
+                    .ThenBy(pin => pin.Order, StringComparer.Ordinal).ToLookup(pin => pin.Side);
+                plans.Add(node.Key, sides.Select(side => ranked[side].ToArray()).ToArray());
+                var box = dimensions[node.Key];
+                int width = SpanForPins(box.Width, Math.Max(ranked[MapPinSide.Top].Count(), ranked[MapPinSide.Bottom].Count()));
+                int height = SpanForPins(box.Height, Math.Max(ranked[MapPinSide.Left].Count(), ranked[MapPinSide.Right].Count()));
+                if (width == box.Width && height == box.Height) continue;
+                dimensions[node.Key] = box with { Width = width, Height = height };
+                grew = true;
+            }
+            if (!grew) return FillPins(arranged);
+        }
+        // 上限に達した場合も直近の計画に必要なサイズを確保している。
+        return FillPins(ArrangeManual(graph, dimensions, grid, boundary, positions));
+
+        (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) FillPins(
+            (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) arranged)
+        {
+            foreach (var (key, plan) in plans)
+            {
+                var box = arranged.Boxes[key];
+                var pins = new Dictionary<string, MapPinPlacement>(StringComparer.Ordinal);
+                foreach (var side in sides) PlacePins(pins, plan[(int)side], box, side);
+                arranged.Boxes[key] = box with { Pins = pins };
+            }
+            return arranged;
+        }
+    }
+
+    private static MapPoint Center(MapBox box) => new(box.X + box.Width / 2, box.Y + box.Height / 2);
+
+    private static MapPinSide FacingSide(MapPoint center, MapPoint peer)
+    {
+        int dx = peer.X - center.X, dy = peer.Y - center.Y;
+        return Math.Abs(dy) > Math.Abs(dx) ? (dy < 0 ? MapPinSide.Top : MapPinSide.Bottom)
+            : dx < 0 ? MapPinSide.Left : MapPinSide.Right;
     }
 
     private static bool IsRemote(string key) => key.StartsWith("remote:", StringComparison.Ordinal);
