@@ -75,6 +75,61 @@ internal sealed partial class CommunicationMapWindow
         await VerifyMovableMapPeersForSmoke(demo[0], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
         await VerifyRoutingMatrixForSmoke(System.IO.Path.GetDirectoryName(screenshot)!);
+
+        // メニューのフォーカスが他の描画・入力試験に影響しないよう、最後に検証する。
+        await VerifyBoxGroupMenuForSmoke(demo[0], demo[1]);
+    }
+
+    private async Task VerifyBoxGroupMenuForSmoke(MapProcess peer, MapProcess focus)
+    {
+        const string group = "右クリック追加の試験";
+        var local = IPAddress.Loopback;
+        var remote = IPAddress.Parse("192.0.2.25");
+        MapSocket[] sockets = [
+            new(focus.Pid, "TCP", new(local, 7800), new(local, 7400), 5),
+            new(peer.Pid, "TCP", new(local, 7400), new(local, 7800), 5),
+            new(focus.Pid, "TCP", new(local, 7810), new(remote, 443), 5)];
+        _preferences.Groups[group] = [focus.Path!];
+        _snapshot = new(DateTimeOffset.Now, sockets, new Dictionary<int, MapProcess>
+        {
+            [peer.Pid] = peer, [focus.Pid] = focus
+        }, [], false);
+        _externalToggle.IsChecked = true;
+        ReloadGroups(group);
+        FillProcesses();
+        Render(true, reset: true);
+        var host = _graph!.Nodes.Single(IsExternal);
+
+        await VerifyAdd(NodeDisplayName(host), host.Key);
+        await VerifyAdd($"{peer.Name} / PID {peer.Pid}", peer.Path!);
+
+        async Task VerifyAdd(string name, string key)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var menu = OpenMenu(name);
+            if (menu.Items[0] is not MenuItem { IsEnabled: true, Header: "表示セットに追加" } add)
+                throw new InvalidOperationException("ボックスの右クリックメニューから追加できません。");
+            Render(true);
+            if (!menu.IsOpen)
+                throw new InvalidOperationException("通信マップ更新で右クリックメニューが閉じられました。");
+            add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            menu.Close();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            if (!CommunicationMapSettings.Load(OrganizationPath).Groups[group].Contains(key))
+                throw new InvalidOperationException("右クリックで追加したボックスが保存されません。");
+            var registered = OpenMenu(name);
+            if (registered.Items[0] is not MenuItem { IsEnabled: false, Header: "表示セットに追加済み" })
+                throw new InvalidOperationException("登録済みボックスの重複追加が無効になっていません。");
+            registered.Close();
+        }
+
+        ContextMenu OpenMenu(string name)
+        {
+            var box = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+            box.RaiseEvent(new ContextRequestedEventArgs { RoutedEvent = Control.ContextRequestedEvent });
+            return _nodeGroupMenu is { IsOpen: true } menu ? menu
+                : throw new InvalidOperationException("ボックスの右クリックメニューが開きません。");
+        }
     }
 
     private async Task VerifySelfHoverForSmoke(MapNode node)

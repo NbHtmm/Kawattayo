@@ -251,6 +251,14 @@ internal sealed partial class CommunicationMapWindow
         button.Click += (_, _) => Select(node.Key);
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
         var member = IsExternal(node) ? node.Key : node.Process?.Path;
+        if (member is not null)
+        {
+            button.ContextRequested += (_, e) =>
+            {
+                OpenGroupMenu(button, member);
+                e.Handled = true;
+            };
+        }
         if (movable || member is not null)
         {
             button.AddHandler(PointerPressedEvent, async (_, e) =>

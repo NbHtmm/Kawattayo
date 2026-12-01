@@ -16,6 +16,7 @@ internal sealed partial class CommunicationMapWindow
     private static readonly DataFormat<string> GroupDrag = DataFormat.CreateStringApplicationFormat("kawattayo-map-group");
     private CommunicationMapPreferences _preferences = new();
     private string? _draggedMember, _dragToken;
+    private ContextMenu? _nodeGroupMenu;
     private bool _preferencesBlocked;
     private string _preferencesNotice = "";
 
@@ -90,6 +91,32 @@ internal sealed partial class CommunicationMapWindow
         }
         ReloadGroups(name);
         _groupName.Text = "";
+    }
+
+    private void OpenGroupMenu(Button box, string member)
+    {
+        string? group = SelectedGroup;
+        bool registered = group is not null && _preferences.Groups[group].Contains(member, StringComparer.OrdinalIgnoreCase);
+        var add = new MenuItem
+        {
+            Header = group is null ? "先に表示セットを選択してください"
+                : registered ? "表示セットに追加済み" : "表示セットに追加",
+            IsEnabled = group is not null && !registered && !_preferencesBlocked
+        };
+        add.Click += (_, _) =>
+        {
+            if (add.IsEnabled && SelectedGroup == group) UpdateGroup(member);
+        };
+        var menu = new ContextMenu { Items = { add } };
+        _nodeGroupMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            if (_nodeGroupMenu != menu) return;
+            _nodeGroupMenu = null;
+            // メニューが閉じるまではアンカーの箱を描き直さない。
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => Render(true));
+        };
+        menu.Open(box);
     }
 
     private void UpdateGroup(string member, bool remove = false)

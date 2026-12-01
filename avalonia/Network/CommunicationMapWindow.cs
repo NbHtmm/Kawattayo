@@ -229,7 +229,7 @@ internal sealed partial class CommunicationMapWindow : Window
 
     private void Render(bool force = false, bool reset = false)
     {
-        if (_snapshot is not { } data || _mapDrag is not null)
+        if (_snapshot is not { } data || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true)
         {
             return;
         }
