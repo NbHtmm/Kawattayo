@@ -50,4 +50,3 @@ internal sealed record MapObservationLaunch(bool Automatic, int Pid, long Starte
         using var process = Process.Start(start) ?? throw new IOException("通信マップを起動できませんでした。");
     }
 }
-

@@ -7,6 +7,10 @@ internal static class WindowsMapTrace
 {
     internal static async Task<MapTraceResult> Probe(IPAddress target, CancellationToken stop)
     {
+        if (!MapRouteTrace.CanProbe(target))
+        {
+            throw new InvalidOperationException("このアドレスは経路調査の宛先にできません。");
+        }
         var exe = Path.Combine(Environment.SystemDirectory, "tracert.exe");
         var family = target.GetAddressBytes().Length == 4 ? "-4" : "-6";
         var command = new ProcessCommand(exe, ["-d", "-h", MapRouteTrace.MaxHops.ToString(System.Globalization.CultureInfo.InvariantCulture),
