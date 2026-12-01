@@ -129,7 +129,7 @@ internal sealed partial class CommunicationMapWindow
         }
         var request = new MapObservationLaunch(automatic, selected is { Started: > 0 } ? selected.Pid : 0,
             selected is { Started: > 0 } ? selected.Started : 0,
-            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark);
+            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark, SelectedGroup is { Length: <= 40 } group ? group : "");
         _requestingElevation = true;
         UpdateObservationStatus();
         try
@@ -157,6 +157,10 @@ internal sealed partial class CommunicationMapWindow
     {
         if (_observationLaunch is not { } request) return;
         _observationLaunch = null;
+        if (request.Group.Length != 0 && _preferences.Groups.ContainsKey(request.Group))
+        {
+            ReloadGroups(request.Group);
+        }
         if (_processList.ItemsSource is MapProcessItem[] items &&
             items.FirstOrDefault(p => p.Process.Pid == request.Pid && p.Process.Started == request.Started) is { } selected)
         {

@@ -10,7 +10,7 @@ public sealed class MapObservationLaunchTests
     [InlineData(false, 27, 700L, false)]
     public void Arguments_RoundTripOnlyTheObservationRequest(bool auto, int pid, long started, bool dark)
     {
-        var expected = new MapObservationLaunch(auto, pid, started, dark);
+        var expected = new MapObservationLaunch(auto, pid, started, dark, "試験セット A");
         Assert.True(MapObservationLaunch.TryParse(expected.Arguments(), out var parsed));
         Assert.Equal(expected, parsed);
     }
@@ -24,6 +24,6 @@ public sealed class MapObservationLaunchTests
     [InlineData("full", "8", "1", "dark")]
     public void TryParse_RejectsInvalidRequests(string mode, string pid, string started, string theme)
     {
-        Assert.False(MapObservationLaunch.TryParse([MapObservationLaunch.Switch, mode, pid, started, theme], out _));
+        Assert.False(MapObservationLaunch.TryParse([MapObservationLaunch.Switch, mode, pid, started, theme, "="], out _));
     }
 }
