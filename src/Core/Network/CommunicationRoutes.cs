@@ -499,6 +499,11 @@ internal static partial class CommunicationRoutes
             return gap < 12 ? Math.Min(250, overlapLength * (12 - gap) / 12) : 0;
         }
 
+        // 接続を共有する端点や、同一直線上での重なりは、内部同士の交差に含めない。
+        internal bool ProperCrosses(Segment other) =>
+            Math.Sign(Cross(A, B, other.A)) * Math.Sign(Cross(A, B, other.B)) < 0 &&
+            Math.Sign(Cross(other.A, other.B, A)) * Math.Sign(Cross(other.A, other.B, B)) < 0;
+
         private int DiagonalConflict(Segment other)
         {
             long start = Cross(A, B, other.A), end = Cross(A, B, other.B);

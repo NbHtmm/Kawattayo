@@ -3,7 +3,7 @@ namespace ShareFileWatch;
 internal static partial class CommunicationRoutes
 {
     /// @brief 直線モードの箱を動かさず、線が箱を貫く回数、交差と重なりの順に減らす。
-    private static void ImproveStraightPins(MapGraph graph, Dictionary<string, MapBox> boxes)
+    internal static void ImproveStraightPins(MapGraph graph, Dictionary<string, MapBox> boxes)
     {
         if (graph.Edges.Length == 0) return;
         var edges = graph.Edges.OrderBy(edge => edge.Key, StringComparer.Ordinal).ToArray();
@@ -30,12 +30,21 @@ internal static partial class CommunicationRoutes
                 {
                     var ordered = pins.Where(p => p.Value.Side == side && incident[(node, p.Key)].Any())
                         .OrderBy(p => Axis(p.Value)).Select(p => p.Key).ToArray();
+                    // 相手側の実際の端子座標の中央値で面全体の並びを提案する。
+                    // 隣同士の交換だけでは途中で交差が増える並びも、一括なら改善できる。
+                    var ranked = ordered.OrderBy(pin => PeerMedian(node, pin, side)).ToArray();
+                    if (!ranked.SequenceEqual(ordered) &&
+                        TryPlace(node, ranked.Select((pin, i) => (pin, pins[ordered[i]])).ToArray()))
+                    {
+                        ordered = ranked;
+                        changed = true;
+                    }
                     if (pass % 2 != 0) Array.Reverse(ordered);
                     for (int i = 1; i < ordered.Length; i++)
                     {
                         var a = ordered[i - 1];
                         var b = ordered[i];
-                        if (!TryPlace(node, a, pins[b], b)) continue;
+                        if (!TryPlace(node, [(a, pins[b]), (b, pins[a])])) continue;
                         (ordered[i - 1], ordered[i]) = (b, a);
                         changed = true;
                     }
@@ -52,10 +61,10 @@ internal static partial class CommunicationRoutes
                     var peer = pinsByNode[peerNode][peerPin].Point;
                     foreach (var side in Enum.GetValues<MapPinSide>())
                     {
-                        if (side == pins[pin].Side) continue;
-                        if (FreePin(boxes[node], pins.Values, side, peer) is not { } next ||
-                            !next.Faces(peer) || !TryPlace(node, pin, next)) continue;
-                        changed = true;
+                        var others = pins.Where(pair => pair.Key != pin).Select(pair => pair.Value);
+                        foreach (var next in FreePins(boxes[node], others, side, peer))
+                            if (next != pins[pin] && next.Faces(peer) && TryPlace(node, [(pin, next)]))
+                                changed = true;
                     }
                 }
             }
@@ -63,6 +72,18 @@ internal static partial class CommunicationRoutes
         }
         foreach (var (node, pins) in pinsByNode)
             boxes[node] = boxes[node] with { Pins = pins };
+
+        double PeerMedian(string node, string pin, MapPinSide side)
+        {
+            var coordinates = incident[(node, pin)].Select(i =>
+            {
+                var edge = edges[i];
+                var peer = edge.LeftNode == node && edge.LeftPin == pin
+                    ? pinsByNode[edge.RightNode][edge.RightPin].Point : pinsByNode[edge.LeftNode][edge.LeftPin].Point;
+                return side is MapPinSide.Left or MapPinSide.Right ? peer.Y : peer.X;
+            }).Order().ToArray();
+            return (coordinates[coordinates.Length / 2] + (double)coordinates[(coordinates.Length - 1) / 2]) / 2;
+        }
 
         Segment? ReadWire(MapEdge edge)
         {
@@ -74,30 +95,37 @@ internal static partial class CommunicationRoutes
 
         int BoxHits(Segment? wire) => wire is { } segment ? obstacles.Count(segment.Hits) : 0;
 
-        bool TryPlace(string node, string a, MapPinPlacement target, string? b = null)
+        bool TryPlace(string node, (string Pin, MapPinPlacement Position)[] proposal)
         {
             var pins = pinsByNode[node];
-            var original = pins[a];
-            var affected = b is null ? incident[(node, a)].Distinct().ToArray() :
-                incident[(node, a)].Union(incident[(node, b)]).ToArray();
+            var changes = proposal.Where(move => pins[move.Pin] != move.Position).ToArray();
+            if (changes.Length == 0) return false;
+            var original = changes.Select(move => pins[move.Pin]).ToArray();
+            var affected = changes.SelectMany(move => incident[(node, move.Pin)]).Distinct().Order().ToArray();
+            var changedIndices = affected.ToHashSet();
 
             // 変更しない線同士は比較不要。対象の線同士は一度だけ数える。
-            (int Boxes, int Conflict) Measure(Segment?[] candidates, int count)
+            (int Boxes, int Crossings, int Conflict) Measure(Segment?[] candidates, int count)
             {
-                int conflict = 0;
+                int crossings = 0, conflict = 0;
                 for (int i = 0; i < affected.Length; i++)
                 {
                     if (candidates[i] is not { } candidate) continue;
                     for (int j = 0; j < wires.Length; j++)
-                        if (!affected.Contains(j) && wires[j] is { } wire) conflict += candidate.Conflict(wire);
+                        if (!changedIndices.Contains(j) && wires[j] is { } wire) Add(candidate, wire);
                     for (int j = 0; j < i; j++)
-                        if (candidates[j] is { } wire) conflict += candidate.Conflict(wire);
+                        if (candidates[j] is { } wire) Add(candidate, wire);
                 }
-                return (count, conflict);
+                return (count, crossings, conflict);
+
+                void Add(Segment a, Segment b)
+                {
+                    if (a.ProperCrosses(b)) crossings++;
+                    conflict += a.Conflict(b);
+                }
             }
 
-            pins[a] = target;
-            if (b is not null) pins[b] = original;
+            foreach (var (pin, position) in changes) pins[pin] = position;
             var next = affected.Select(i => ReadWire(edges[i])).ToArray();
             var nextHits = next.Select(BoxHits).ToArray();
             if (Measure(next, nextHits.Sum()).CompareTo(Measure(affected.Select(i => wires[i]).ToArray(),
@@ -110,34 +138,35 @@ internal static partial class CommunicationRoutes
                 }
                 return true;
             }
-            pins[a] = original;
-            if (b is not null) pins[b] = target;
+            for (int i = 0; i < changes.Length; i++) pins[changes[i].Pin] = original[i];
             return false;
         }
     }
 
     private static int Axis(MapPinPlacement pin) => pin.Horizontal ? pin.Point.Y : pin.Point.X;
 
-    /// @brief 端からの余白とピン間隔を守りつつ、相手に最も近い空き位置を探す。
-    private static MapPinPlacement? FreePin(MapBox box, IEnumerable<MapPinPlacement> pins, MapPinSide side, MapPoint peer)
+    /// @brief ピン間隔を保ち、空き区間の中心・端・相手方向から少数の位置を候補にする。
+    private static IEnumerable<MapPinPlacement> FreePins(MapBox box, IEnumerable<MapPinPlacement> pins, MapPinSide side, MapPoint peer)
     {
         bool horizontal = side is MapPinSide.Left or MapPinSide.Right;
         int start = (horizontal ? box.Y : box.X) + PinInset;
         int end = (horizontal ? box.Y + box.Height : box.X + box.Width) - PinInset;
         int desired = horizontal ? peer.Y : peer.X;
-        int? best = null;
+        var candidates = new HashSet<int>();
         foreach (int used in pins.Where(pin => pin.Side == side).Select(Axis).Order().Append(end + PinPitch))
         {
             int last = Math.Min(end, used - PinPitch);
             if (last >= start)
             {
-                int at = Math.Clamp(desired, start, last);
-                if (best is null || Math.Abs(at - desired) < Math.Abs(best.Value - desired)) best = at;
+                candidates.Add(Math.Clamp(desired, start, last));
+                candidates.Add(start);
+                candidates.Add(last);
+                candidates.Add(start + (last - start) / 2);
             }
             start = Math.Max(start, used + PinPitch);
         }
-        if (best is not int along) return null;
-        return new(horizontal ? new(box.X + (side == MapPinSide.Right ? box.Width : 0), along)
-            : new(along, box.Y + (side == MapPinSide.Bottom ? box.Height : 0)), side);
+        foreach (int along in candidates.OrderBy(at => Math.Abs(at - desired)).ThenBy(at => at).Take(4))
+            yield return new(horizontal ? new(box.X + (side == MapPinSide.Right ? box.Width : 0), along)
+                : new(along, box.Y + (side == MapPinSide.Bottom ? box.Height : 0)), side);
     }
 }
