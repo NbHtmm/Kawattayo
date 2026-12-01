@@ -67,15 +67,18 @@ internal static partial class CommunicationRoutes
                 ImproveStraightPins(graph, manual);
                 return new(manual, StraightRoutes(graph, manual), width, height, split);
             }
-            var manualRoutes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
-            var laid = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
+            var manualRoutes = preferStraight ? new(StringComparer.Ordinal) : RouteOrthogonally(graph, manual, split);
+            var laid = manualRoutes.ToDictionary(pair => pair.Key, pair => Segments(pair.Value), StringComparer.Ordinal);
             var ordered = graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal).ToArray();
             foreach (var edge in ordered)
             {
-                if (FindManualRoute(edge, manual, split, preferStraight, laid.Values) is not { } route) continue;
+                // 探索上限や狭すぎる通路で見つからなかった線だけ、従来の候補を試す。
+                if (manualRoutes.ContainsKey(edge.Key) ||
+                    FindManualRoute(edge, manual, split, preferStraight, laid.Values) is not { } route) continue;
                 manualRoutes.Add(edge.Key, route);
                 laid.Add(edge.Key, Segments(route));
             }
+            if (!preferStraight) return FitDrawing(manual, manualRoutes, width, height, split);
             // 手動配置にも再配線を適用する。先に引いた線は、後の線との衝突が大きいものから見直す。
             var worst = ordered.Where(e => laid.ContainsKey(e.Key))
                 .Select(e => (Edge: e, Cost: ConflictCost(laid[e.Key], laid.Where(p => p.Key != e.Key).Select(p => p.Value))))
@@ -94,14 +97,15 @@ internal static partial class CommunicationRoutes
             ImproveStraightPins(graph, boxes);
             return new(boxes, StraightRoutes(graph, boxes), grid.Width, grid.Height, grid.ExternalZoneStart);
         }
-        var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
-        var occupied = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
+        var routes = preferStraight ? new(StringComparer.Ordinal) : RouteOrthogonally(graph, boxes, grid.ExternalZoneStart);
+        var occupied = routes.ToDictionary(pair => pair.Key, pair => Segments(pair.Value), StringComparer.Ordinal);
         var edges = graph.Edges.OrderByDescending(e => Math.Abs(places[e.LeftNode].Lane - places[e.RightNode].Lane))
             .ThenBy(e => e.Key, StringComparer.Ordinal).ToArray();
         foreach (var edge in edges)
         {
-            RouteEdge(edge, boxes, grid, places, routes, occupied, preferStraight);
+            if (!routes.ContainsKey(edge.Key)) RouteEdge(edge, boxes, grid, places, routes, occupied, preferStraight);
         }
+        if (!preferStraight) return FitDrawing(boxes, routes, grid.Width, grid.Height, grid.ExternalZoneStart);
         // 後から足した線と交差した先行ルートにも、同じ配置のまま別経路を一度試す。
         foreach (var edge in edges)
         {
