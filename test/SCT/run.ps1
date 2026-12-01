@@ -1,4 +1,4 @@
-. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
