@@ -26,14 +26,25 @@ internal sealed class CommunicationMapPreferences
 /// @brief 表示と、明示的に有効にする自動観測・自動経路調査の設定。
 internal sealed record MapDisplayPreferences(
     int RefreshSeconds = 3, bool ShowExternal = true, bool ShowUdp = true,
-    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool TraceVisibleHosts = false, bool PreferStraightLinks = true)
+    bool ShowTimeline = true, bool ShowRoles = true, bool AlwaysObserve = false, bool TraceVisibleHosts = false, bool PreferStraightLinks = true,
+    int TraceRefreshSeconds = 300)
 {
+    internal const int DefaultRefreshSeconds = 3;
+    internal const int MinTraceRefreshSeconds = 30;
+    internal const int MaxTraceRefreshSeconds = 3600;
     internal const int MinRefreshSeconds = 1;
     internal const int MaxRefreshSeconds = 15;
 
+    // ETW はイベントを随時受け取り、PID と待ち受け状態の照合には別に固定周期の一覧が必要。
+    internal int SnapshotRefreshSeconds => AlwaysObserve ? DefaultRefreshSeconds : RefreshSeconds;
+
     /// @brief 手編集や旧版の不正な周期でも、列挙頻度を安全な範囲に収める。
     internal MapDisplayPreferences Normalize() =>
-        this with { RefreshSeconds = Math.Clamp(RefreshSeconds, MinRefreshSeconds, MaxRefreshSeconds) };
+        this with
+        {
+            RefreshSeconds = Math.Clamp(RefreshSeconds, MinRefreshSeconds, MaxRefreshSeconds),
+            TraceRefreshSeconds = Math.Clamp(TraceRefreshSeconds, MinTraceRefreshSeconds, MaxTraceRefreshSeconds)
+        };
 }
 
 [JsonSerializable(typeof(CommunicationMapPreferences))]

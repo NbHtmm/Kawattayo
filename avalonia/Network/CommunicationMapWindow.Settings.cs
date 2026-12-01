@@ -32,8 +32,10 @@ internal sealed partial class CommunicationMapWindow
         {
             Minimum = MapDisplayPreferences.MinRefreshSeconds, Maximum = MapDisplayPreferences.MaxRefreshSeconds,
             Value = display.RefreshSeconds, Increment = 1, FormatString = "0", Width = 105,
-            HorizontalAlignment = HorizontalAlignment.Left
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsEnabled = !display.AlwaysObserve
         };
+        AutomationProperties.SetAutomationId(interval, "MapConnectionInterval");
         var routing = new ComboBox { ItemsSource = new[] { "直線優先（必要な場合は迂回）", "折れ線（直角）" },
             SelectedIndex = display.PreferStraightLinks ? 0 : 1 };
         AutomationProperties.SetAutomationId(routing, "MapLinkStyle");
@@ -43,12 +45,22 @@ internal sealed partial class CommunicationMapWindow
         var role = new CheckBox { Content = "図に S / C（推定の役割）を表示", IsChecked = display.ShowRoles };
         var auto = new CheckBox { Content = "通信マップを開いている間は常に観測", IsChecked = display.AlwaysObserve };
         var autoTrace = new CheckBox { Content = "表示中の別ホストを自動で経路調査", IsChecked = display.TraceVisibleHosts };
+        var traceInterval = new NumericUpDown
+        {
+            Minimum = MapDisplayPreferences.MinTraceRefreshSeconds, Maximum = MapDisplayPreferences.MaxTraceRefreshSeconds,
+            Value = display.TraceRefreshSeconds, Increment = 30, FormatString = "0", Width = 105,
+            HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = display.TraceVisibleHosts
+        };
+        AutomationProperties.SetAutomationId(traceInterval, "MapTraceInterval");
+        auto.IsCheckedChanged += (_, _) => interval.IsEnabled = auto.IsChecked != true;
+        autoTrace.IsCheckedChanged += (_, _) => traceInterval.IsEnabled = autoTrace.IsChecked == true;
         var notice = Label(_preferencesBlocked ? "設定を読み込めなかったため、上書きはできません。" : "");
         notice.Foreground = Brushes.IndianRed;
         var save = ActionButton("保存", () =>
         {
             var next = new MapDisplayPreferences((int)(interval.Value ?? display.RefreshSeconds),
-                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true, autoTrace.IsChecked == true, routing.SelectedIndex != 1);
+                external.IsChecked == true, udp.IsChecked == true, history.IsChecked == true, role.IsChecked == true, auto.IsChecked == true, autoTrace.IsChecked == true,
+                routing.SelectedIndex != 1, (int)(traceInterval.Value ?? display.TraceRefreshSeconds));
             // 保存できなければ設定画面を開いたままにし、再試行やキャンセルを可能にする。
             if (TrySaveDisplayPreferences(next))
             {
@@ -68,13 +80,14 @@ internal sealed partial class CommunicationMapWindow
         var form = new StackPanel { Spacing = 9, Margin = new Thickness(20), Children = {
             new TextBlock { Text = "通信マップの設定", FontSize = 19, FontWeight = FontWeight.SemiBold },
             SectionTitle("表示と更新"), Label("更新周期（秒）"), interval,
-            Label("Windowsの接続一覧を読む間隔です。相手に確認パケットは送信しません。"),
+            Label("Windowsの接続一覧を読む間隔です。常時観測中は3秒間隔で照合します。"),
             Label("配線の表示形式"), routing,
             new Separator(), external, udp, history, role,
             new Separator(), SectionTitle("送受信の観測（ETW）"), auto,
             Label("画面を閉じると停止します。本文は取得せず、自動でファイルに保存しません。"),
             new Separator(), SectionTitle("自動経路調査（tracert）"), autoTrace,
-            Label("有効にすると、図に出ている別ホストへ実際にICMPを送信します。調査が許可された環境で使ってください。"), notice } };
+            Label("有効にすると、図に出ている別ホストへ実際にICMPを送信します。調査が許可された環境で使ってください。"),
+            Label("同じホストを再調査する間隔（秒）"), traceInterval, notice } };
         buttons.Margin = new Thickness(20, 8, 20, 16);
         DockPanel.SetDock(buttons, Dock.Bottom);
         var scroll = new ScrollViewer { Content = form,
@@ -116,7 +129,7 @@ internal sealed partial class CommunicationMapWindow
     private void ApplyDisplayPreferences()
     {
         var display = _preferences.Display;
-        _timer.Interval = TimeSpan.FromSeconds(display.RefreshSeconds);
+        _timer.Interval = TimeSpan.FromSeconds(display.SnapshotRefreshSeconds);
         _externalToggle.IsChecked = display.ShowExternal;
         _udpToggle.IsChecked = display.ShowUdp;
         // 初期化でペインが未構築の場合は、後の組み立てで同じ設定を反映する。

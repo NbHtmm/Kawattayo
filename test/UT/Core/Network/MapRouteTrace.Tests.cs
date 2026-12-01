@@ -22,6 +22,20 @@ public sealed class MapRouteTraceTests
         Assert.Equal(expected, MapRouteTrace.CanProbe(IPAddress.Parse(address)));
 
     [Fact]
+    public void NextTarget_PrefersUnvisitedThenOldestAndRespectsTheInterval()
+    {
+        var older = IPAddress.Parse("192.0.2.1");
+        var recent = IPAddress.Parse("192.0.2.2");
+        var fresh = IPAddress.Parse("192.0.2.3");
+        var completed = new Dictionary<IPAddress, long> { [older] = 10_000, [recent] = 40_000 };
+        long? Last(IPAddress ip) => completed.TryGetValue(ip, out long tick) ? tick : null;
+        Assert.Equal(fresh, MapRouteTrace.NextTarget([IPAddress.Loopback, older, fresh, recent], Last, 70_000, 30));
+        Assert.Equal(older, MapRouteTrace.NextTarget([recent, older], Last, 70_000, 30));
+        Assert.Null(MapRouteTrace.NextTarget([recent, older], Last, 39_999, 30));
+        Assert.Equal(older, MapRouteTrace.NextTarget([recent, older], Last, 40_000, 30));
+    }
+
+    [Fact]
     public void Parse_IdentifiesIntermediateRouterTimeoutAndDestination()
     {
         string output = """

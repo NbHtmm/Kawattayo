@@ -15,7 +15,8 @@ internal sealed partial class CommunicationMapWindow
         "M2,8 H22 Q23,8 23,9 V15 Q23,16 22,16 H2 Q1,16 1,15 V9 Q1,8 2,8 Z " +
         "M5,8 V2 M19,8 V2 M5,12 H7 M10,12 H12 M16,12 H20");
     private readonly StackPanel _traceStrip = new() { IsVisible = false, Spacing = 4, Margin = new Thickness(10, 4) };
-    private readonly Dictionary<IPAddress, MapTraceResult> _traceResults = [];
+    private const int TraceStartGapMillis = 10_000;
+    private readonly Dictionary<IPAddress, (MapTraceResult Result, long Completed)> _traceResults = [];
     private readonly List<Control> _traceMarkers = [];
     private CancellationTokenSource? _traceWork;
     private IPAddress? _traceActive;
@@ -24,13 +25,15 @@ internal sealed partial class CommunicationMapWindow
     /// @brief 表示中の別ホストだけを、利用者が有効にした場合に1件ずつ調べる。
     private async Task QueueTrace()
     {
+        long now = Environment.TickCount64;
         if (_closed || _paused || !_preferences.Display.TraceVisibleHosts || _graph is not { } graph || _traceWork is not null ||
-            _externalToggle.IsChecked != true || Environment.TickCount64 < _nextTraceTick)
+            _externalToggle.IsChecked != true || now < _nextTraceTick)
         {
             return;
         }
-        var target = graph.Edges.Select(edge => ExternalAddress(edge.RightNode))
-            .OfType<IPAddress>().FirstOrDefault(ip => MapRouteTrace.CanProbe(ip) && !_traceResults.ContainsKey(ip));
+        var target = MapRouteTrace.NextTarget(graph.Edges.Select(edge => ExternalAddress(edge.RightNode)).OfType<IPAddress>(),
+            ip => _traceResults.TryGetValue(ip, out var previous) ? previous.Completed : null,
+            now, _preferences.Display.TraceRefreshSeconds);
         // 対象が一つもなければプローブを送信しない。
         if (target is null)
         {
@@ -45,7 +48,7 @@ internal sealed partial class CommunicationMapWindow
             var result = await WindowsMapTrace.Probe(target, cancel.Token);
             if (!_closed && !cancel.IsCancellationRequested)
             {
-                _traceResults[target] = result;
+                _traceResults[target] = (result, Environment.TickCount64);
             }
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -56,7 +59,7 @@ internal sealed partial class CommunicationMapWindow
         {
             if (!_closed && !cancel.IsCancellationRequested)
             {
-                _traceResults[target] = new(DateTimeOffset.Now, [], false, Failed: true);
+                _traceResults[target] = (new(DateTimeOffset.Now, [], false, Failed: true), Environment.TickCount64);
                 AppLog.Warning("map.trace.failed", e);
             }
         }
@@ -64,7 +67,7 @@ internal sealed partial class CommunicationMapWindow
         {
             _traceWork = null;
             _traceActive = null;
-            _nextTraceTick = Environment.TickCount64 + 2500;
+            _nextTraceTick = Environment.TickCount64 + TraceStartGapMillis;
             if (!_closed)
             {
                 UpdateTraceOverlay();
@@ -132,11 +135,13 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-        if (_traceResults.TryGetValue(target, out var result))
+        if (_traceResults.TryGetValue(target, out var previous))
         {
             _traceStrip.IsVisible = true;
+            var result = previous.Result;
             var status = result.Failed ? "調査失敗・結果不完全" : result.Reached ? "宛先応答あり" : "宛先応答なし／上限";
-            _traceStrip.Children.Add(SectionTitle($"経路調査（ICMP・参考）   {target}   {result.At:HH:mm:ss}   {status}"));
+            var label = target.Equals(_traceActive) ? "経路を再調査中（前回結果）" : "経路調査（ICMP・参考）";
+            _traceStrip.Children.Add(SectionTitle($"{label}   {target}   {result.At:HH:mm:ss}   {status}"));
             AddTraceStrip(result);
             if (edge is not null && _pulseRoutes.TryGetValue(edge.Key, out var route))
             {

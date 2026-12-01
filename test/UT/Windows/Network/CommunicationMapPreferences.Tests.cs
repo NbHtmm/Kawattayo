@@ -21,7 +21,7 @@ public sealed class CommunicationMapPreferencesTests
         using var temporary = new SettingsFixture();
         var preferences = new CommunicationMapPreferences
         {
-            Display = new(6, false, true, false, false, AlwaysObserve: true, TraceVisibleHosts: true, PreferStraightLinks: false),
+            Display = new(6, false, true, false, false, AlwaysObserve: true, TraceVisibleHosts: true, PreferStraightLinks: false, TraceRefreshSeconds: 180),
             Groups = new() { ["試験"] = ["sample.exe"] }
         };
         CommunicationMapSettings.Save(preferences, temporary.Path);
@@ -38,6 +38,7 @@ public sealed class CommunicationMapPreferencesTests
         var display = CommunicationMapSettings.Load(temporary.Path).Display;
         Assert.False(display.TraceVisibleHosts);
         Assert.True(display.AlwaysObserve);
+        Assert.Equal(300, display.TraceRefreshSeconds);
     }
 
     [Fact]
@@ -66,6 +67,22 @@ public sealed class CommunicationMapPreferencesTests
         CommunicationMapSettings.Save(new() { Display = new(requested) }, temporary.Path);
         Assert.Equal(expected, CommunicationMapSettings.Load(temporary.Path).Display.RefreshSeconds);
     }
+
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(false, 12)]
+    public void SnapshotRefreshSeconds_UsesTheFixedCadenceOnlyForContinuousEtw(bool always, int expected)
+    {
+        var display = new MapDisplayPreferences(12, AlwaysObserve: always);
+        Assert.Equal(expected, display.SnapshotRefreshSeconds);
+        Assert.Equal(12, display.RefreshSeconds);
+    }
+
+    [Theory]
+    [InlineData(0, 30)]
+    [InlineData(6000, 3600)]
+    public void Normalize_ClampsRouteCheckInterval(int value, int expected) =>
+        Assert.Equal(expected, new MapDisplayPreferences(TraceRefreshSeconds: value).Normalize().TraceRefreshSeconds);
 
     private sealed class SettingsFixture : IDisposable
     {

@@ -36,6 +36,24 @@ internal static class MapRouteTrace
             address.GetAddressBytes()[0] < 224;
     }
 
+    /// @brief 未調査を優先し、次に最も古い結果から更新する。時刻はシステム時計の変更に左右されない。
+    internal static IPAddress? NextTarget(IEnumerable<IPAddress> visible, Func<IPAddress, long?> lastCompleted,
+        long now, int refreshSeconds)
+    {
+        IPAddress? candidate = null;
+        long oldest = long.MaxValue;
+        foreach (var ip in visible.Where(CanProbe).Distinct())
+        {
+            if (lastCompleted(ip) is not { } completed) return ip;
+            if (completed < oldest && now - completed >= refreshSeconds * 1000L)
+            {
+                candidate = ip;
+                oldest = completed;
+            }
+        }
+        return candidate;
+    }
+
     /// @brief 数字・IP・アスタリスクだけを解釈し、Windowsの表示言語には依存しない。
     internal static MapTraceResult Parse(string output, IPAddress target, DateTimeOffset at, int exitCode)
     {
