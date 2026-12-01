@@ -113,6 +113,7 @@ internal sealed partial class CommunicationMapWindow
         Select(bundle.Key);
         var wheelTarget = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
         VerifyWheelZoomForSmoke(wheelTarget);
+        await VerifyMapHitTargetsForSmoke();
         SetZoom(.8);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         if (_zoomLabel.Text != "80%" || _zoomLayer.LayoutTransform is not Avalonia.Media.ScaleTransform { ScaleX: .8 })
@@ -130,6 +131,58 @@ internal sealed partial class CommunicationMapWindow
         _preferences.Display = _preferences.Display with { StraightOnly = false };
     }
 
+    /// @brief 描画済みの座標から、ウィンドウの実際のヒットテストを通して箱とハンドルを確認する。
+    private async Task VerifyMapHitTargetsForSmoke()
+    {
+        var oldWidth = Width;
+        var oldHeight = Height;
+        const string name = "Controller.exe / PID 4200";
+        var node = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+        var grip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "箱のサイズ変更: Controller.exe");
+        try
+        {
+            foreach (var (width, height, zoom) in new[] { (1300, 710, .55), (900, 565, 1.0), (900, 565, 1.65), (1310, 725, 2.2) })
+            {
+                Width = width;
+                Height = height;
+                SetZoom(zoom);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                node.BringIntoView();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                await VerifyTarget(node, new Point(20, 19));
+                grip.BringIntoView();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                await VerifyTarget(grip, new Point(9, 9));
+            }
+        }
+        finally
+        {
+            Width = oldWidth;
+            Height = oldHeight;
+            SetZoom(1);
+            if (_mapViewport is { } view) view.Offset = default;
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        }
+
+        async Task VerifyTarget(Control control, Point inner)
+        {
+            // レンダラーへサイズ変更が届くのは、UI側のレイアウト更新より後になることがある。
+            for (int attempt = 0; attempt < 30; attempt++)
+            {
+                var client = this.PointToClient(control.PointToScreen(inner));
+                var actual = this.InputHitTest(client);
+                var hit = actual as Visual;
+                while (hit is not null && !ReferenceEquals(hit, control))
+                    hit = Avalonia.VisualTree.VisualExtensions.GetVisualParent(hit);
+                if (hit is not null) return;
+                if (attempt == 29)
+                    throw new InvalidOperationException(
+                        $"ヒットテスト不一致: {AutomationProperties.GetName(control)}、{Width}×{Height}、{_zoom:P0}。" +
+                        $"座標: {client}、ヒット先: {actual?.GetType().Name}、スクロール位置: {_mapViewport?.Offset}。");
+                await Task.Delay(35);
+            }
+        }
+    }
     /// @brief 図の背景や箱の上で Ctrl＋ホイールが効き、通常ホイールでは拡縮しないことを確認する。
     private void VerifyWheelZoomForSmoke(Control node)
     {

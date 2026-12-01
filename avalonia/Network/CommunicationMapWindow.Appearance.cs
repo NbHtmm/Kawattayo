@@ -171,6 +171,8 @@ internal sealed partial class CommunicationMapWindow
         SetRow(content, new Grid { Children = { backdrop, _canvas } }, 1);
         var view = new ScrollViewer
         {
+            // スクロールバーが箱やハンドルに重なってクリックを奪わないよう、専用の領域を取る。
+            AllowAutoHide = false,
             Content = _zoomLayer, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
