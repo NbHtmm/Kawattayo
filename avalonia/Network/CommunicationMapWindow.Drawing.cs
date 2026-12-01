@@ -13,6 +13,11 @@ internal sealed partial class CommunicationMapWindow
     private void DrawGraph(MapGraph graph, bool reset)
     {
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks);
+        DrawMapDrawing(graph, drawing);
+    }
+
+    private void DrawMapDrawing(MapGraph graph, MapDrawing drawing)
+    {
         _canvas.Children.Clear();
         _pulseRoutes.Clear();
         UpdateScopeLayout(drawing.ExternalZoneStart);
@@ -25,11 +30,26 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         bool edgeSelected = graph.Edges.Any(e => e.Key == _selected);
-        foreach (var edge in graph.Edges.OrderBy(e => e.Key == _selected))
+        var routes = MapLineBridges.Decorate(drawing);
+        var orderedEdges = graph.Edges.OrderBy(e => e.Key == _selected).ToArray();
+        foreach (var edge in orderedEdges)
         {
-            var points = drawing.Routes[edge.Key];
-            _pulseRoutes.Add(edge.Key, points);
-            DrawEdge(graph, edge, points, edgeSelected && edge.Key != _selected);
+            var path = routes[edge.Key];
+            _pulseRoutes.Add(edge.Key, path.Points);
+            DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], edgeSelected && edge.Key != _selected);
+        }
+        // アーチが選択順で変化しないよう、すべての通常線を描いた後で重ねる。
+        foreach (var edge in orderedEdges)
+        {
+            foreach (var bridge in routes[edge.Key].Bridges)
+            {
+                Point[] curve = ToCanvasPoints(bridge);
+                string background = _externalToggle.IsChecked == true && bridge[0].X >= drawing.ExternalZoneStart
+                    ? RemoteZone : LocalZone;
+                AddEdgeStroke(curve, MapBrush(background), 8);
+                DrawEdgeStroke(edge, curve, edgeSelected && edge.Key != _selected);
+                AddEdgeHit(graph, edge, curve);
+            }
         }
         foreach (var node in graph.Nodes)
         {
@@ -44,9 +64,14 @@ internal sealed partial class CommunicationMapWindow
     private static string NodeScope(MapNode node) => IsExternal(node) ? "別ホスト" :
         node.Process is null ? "この PC・プロセス不明" : "この PC・プロセス";
 
-    private void DrawEdge(MapGraph graph, MapEdge edge, MapPoint[] points, bool dimmed)
+    private static Point[] ToCanvasPoints(MapPoint[] points) => points.Select(p => new Point(p.X, p.Y)).ToArray();
+
+    private void AddEdgeStroke(Point[] path, IBrush brush, double width, double opacity = 1) =>
+        _canvas.Children.Add(new Polyline { Points = path, Stroke = brush, StrokeThickness = width,
+            StrokeJoin = PenLineJoin.Round, Opacity = opacity, IsHitTestVisible = false });
+
+    private IBrush DrawEdgeStroke(MapEdge edge, Point[] path, bool dimmed)
     {
-        Point[] path = points.Select(p => new Point(p.X, p.Y)).ToArray();
         IBrush color = ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
@@ -56,12 +81,14 @@ internal sealed partial class CommunicationMapWindow
         // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
         if (selected)
         {
-            _canvas.Children.Add(new Polyline { Points = path, Stroke = MapBrush(SelectionColor),
-                StrokeThickness = 6, Opacity = 0.45, IsHitTestVisible = false });
+            AddEdgeStroke(path, MapBrush(SelectionColor), 6, 0.45);
         }
-        var stroke = new Polyline { Points = path, Stroke = color, StrokeThickness = selected ? 3 : 2.35,
-            IsHitTestVisible = false };
-        _canvas.Children.Add(stroke);
+        AddEdgeStroke(path, color, selected ? 3 : 2.35);
+        return color;
+    }
+
+    private void AddEdgeHit(MapGraph graph, MapEdge edge, Point[] path)
+    {
         // 目に見える線より広い当たり判定にして、細い線でも選択できるようにする。
         var hit = new Polyline { Points = path, Stroke = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), StrokeThickness = 12 };
         hit.PointerPressed += (_, args) =>
@@ -74,6 +101,15 @@ internal sealed partial class CommunicationMapWindow
         };
         ToolTip.SetTip(hit, EdgeEndpoints(graph, edge));
         _canvas.Children.Add(hit);
+    }
+
+    private void DrawEdge(MapGraph graph, MapEdge edge, MapPoint[] points, MapPoint[] original, bool dimmed)
+    {
+        var path = ToCanvasPoints(points);
+        var color = DrawEdgeStroke(edge, path, dimmed);
+        AddEdgeHit(graph, edge, path);
+        // 矢印と役割はアーチではなく、元のピンから出る方向に揃える。
+        path = ToCanvasPoints(original);
         if ((edge.Data & MapDataDirection.ToRight) != 0)
         {
             DrawArrow(path[^1], path[^2], color);

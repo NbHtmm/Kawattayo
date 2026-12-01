@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using Avalonia.Controls.Shapes;
 using Avalonia.Styling;
 using Avalonia.Threading;
 
@@ -66,6 +67,61 @@ internal sealed partial class CommunicationMapWindow
             (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
+    }
+
+    /// @brief 自動配置とは独立した交差を実画面に描画し、表示とアニメーションの経路を照合する。
+    private async Task VerifyCrossingForSmoke(string screenshot)
+    {
+        MapNode[] nodes = [
+            Node(4100, "Controller.exe", "TCP"),
+            Node(4200, "DataServer.exe", "TCP"),
+            Node(4300, "Telemetry.exe", "UDP"),
+            Node(4400, "Logger.exe", "UDP")];
+        MapEdge[] edges = [
+            new("tcp-cross", nodes[0].Key, "port", nodes[1].Key, "port", MapServer.Unknown),
+            new("udp-cross", nodes[2].Key, "port", nodes[3].Key, "port", MapServer.Unknown, "UDP")];
+        _snapshot = new(DateTimeOffset.Now, [], nodes.Select(node => node.Process!).ToDictionary(process => process.Pid), [], false);
+        ReloadGroups(null);
+        FillProcesses();
+        _graph = new(nodes, edges, 0);
+        _selected = null;
+        _details.Children.Clear();
+        _mapCount.Text = "4 プロセス · 2 接続";
+        var origin = new MapPoint(306, 166);
+        var drawing = new MapDrawing(new Dictionary<string, MapBox>
+        {
+            [nodes[0].Key] = Box(25, 136, new(163, 166), MapPinSide.Right),
+            [nodes[1].Key] = Box(444, 136, new(444, 166), MapPinSide.Left),
+            [nodes[2].Key] = Box(237, 18, new(306, 78), MapPinSide.Bottom),
+            [nodes[3].Key] = Box(237, 247, new(306, 247), MapPinSide.Top)
+        }, new Dictionary<string, MapPoint[]>
+        {
+            [edges[0].Key] = [new(163, 166), new(444, 166)],
+            [edges[1].Key] = [new(306, 78), new(306, 247)]
+        }, 875, 350, 620);
+        DrawMapDrawing(_graph, drawing);
+        var apex = new MapPoint(origin.X, origin.Y - 7);
+        if (!_pulseRoutes[edges[0].Key].Contains(apex) || _pulseRoutes[edges[1].Key].Length != 2 ||
+            !_canvas.Children.OfType<Polyline>().Any(line => line.StrokeThickness == 8 &&
+                line.Points.Contains(new Point(apex.X, apex.Y))))
+            throw new InvalidOperationException("交差のアーチが表示とアニメーションに反映されません。");
+
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var content = (Control)Content!;
+        using var image = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(content.Bounds.Width),
+            (int)Math.Ceiling(content.Bounds.Height)));
+        image.Render(content);
+        image.Save(screenshot, PngBitmapEncoderOptions.Default);
+
+        static MapNode Node(int pid, string name, string protocol)
+        {
+            var process = new MapProcess(pid, name, null, 1);
+            return new(process.Key, name, process, [new("port", new(IPAddress.Loopback, pid), protocol, "接続中")]);
+        }
+
+        static MapBox Box(int x, int y, MapPoint pin, MapPinSide side) =>
+            new(x, y, 138, 60, new Dictionary<string, MapPinPlacement> { ["port"] = new(pin, side) });
     }
 }
 
