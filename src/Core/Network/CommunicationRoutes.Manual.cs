@@ -62,8 +62,8 @@ internal static partial class CommunicationRoutes
     {
         var endpoints = graph.Edges.SelectMany(edge => new[]
         {
-            (Node: edge.LeftNode, Pin: edge.LeftPin, Peer: edge.RightNode),
-            (Node: edge.RightNode, Pin: edge.RightPin, Peer: edge.LeftNode)
+            (Node: edge.LeftNode, Pin: edge.LeftPin, Peer: edge.RightNode, PeerPin: edge.RightPin),
+            (Node: edge.RightNode, Pin: edge.RightPin, Peer: edge.LeftNode, PeerPin: edge.LeftPin)
         }).ToLookup(end => (end.Node, end.Pin));
 
         // 自動配置の行・列ではなく、ドロップ後の箱の位置を基準にする。
@@ -80,17 +80,18 @@ internal static partial class CommunicationRoutes
                 var center = Center(arranged.Boxes[node.Key]);
                 var ranked = node.Pins.Select(pin =>
                 {
-                    var peers = endpoints[(node.Key, pin.Key)].Where(end => end.Peer != node.Key)
-                        .Select(end => Center(arranged.Boxes[end.Peer])).ToArray();
+                    var links = endpoints[(node.Key, pin.Key)].ToArray();
+                    var peers = links.Where(end => end.Peer != node.Key).Select(end => Center(arranged.Boxes[end.Peer])).ToArray();
                     var facing = peers.GroupBy(peer => FacingSide(center, peer)).OrderByDescending(group => group.Count())
                         .ThenBy(group => group.Key).FirstOrDefault();
                     var side = facing?.Key ?? MapPinSide.Right;
                     bool alongX = side is MapPinSide.Top or MapPinSide.Bottom;
                     double axis = alongX ? center.X : center.Y;
                     double rank = facing?.Average(peer => alongX ? peer.X : peer.Y) ?? axis;
-                    return new RankedPin(pin, side, rank, pin.Key, Math.Sign(rank - axis));
-                }).OrderBy(pin => pin.Rank).ThenBy(pin => pin.Pin.Endpoint.Port)
-                    .ThenBy(pin => pin.Order, StringComparer.Ordinal).ToLookup(pin => pin.Side);
+                    // 同じ箱へ向かう線は両端で共通のキーを使い、ポート番号の逆順による交差を避ける。
+                    string order = PinOrder(node.Key, pin.Key, links);
+                    return new RankedPin(pin, side, rank, order, Math.Sign(rank - axis));
+                }).OrderBy(pin => pin.Rank).ThenBy(pin => pin.Order, StringComparer.Ordinal).ToLookup(pin => pin.Side);
                 plans.Add(node.Key, sides.Select(side => ranked[side].ToArray()).ToArray());
                 var box = dimensions[node.Key];
                 int width = SpanForPins(box.Width, Math.Max(ranked[MapPinSide.Top].Count(), ranked[MapPinSide.Bottom].Count()));

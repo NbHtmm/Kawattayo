@@ -146,6 +146,55 @@ public sealed class CommunicationRoutesTests
         AssertClear(CommunicationRoutes.Route(graph, places), "x", "y");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_ManuallyPlacedDenseParallelLinksDoNotCrossWithReversedPortNumbers(bool straightOnly)
+    {
+        const int count = 12;
+        var upper = Enumerable.Range(0, count).Select(i => Pin($"near:{i:D2}", 5000 + i)).ToArray();
+        var lower = Enumerable.Range(0, count).Select(i => Pin($"far:{count - i:D2}", 9000 - i)).ToArray();
+        var edges = upper.Select((pin, i) => new MapEdge($"link:{i:D2}", "a", pin.Key, "b", lower[i].Key, MapServer.Unknown)).ToArray();
+        var graph = new MapGraph([new("a", "Upper", null, upper), new("b", "Lower", null, lower)], edges, 0);
+        var drawing = CommunicationRoutes.Route(graph, new Dictionary<string, (int, int)> { ["a"] = (0, 0), ["b"] = (0, 1) },
+            preferStraight: false, boundary: 750,
+            positions: new Dictionary<string, MapPoint> { ["a"] = new(80, 60), ["b"] = new(80, 230) },
+            straightOnly: straightOnly);
+
+        Assert.Equal(80, drawing.Boxes["a"].X);
+        Assert.Equal(230, drawing.Boxes["b"].Y);
+        Assert.Equal(count, drawing.Routes.Count);
+        for (int i = 0; i < edges.Length; i++)
+        {
+            var edge = edges[i];
+            var route = drawing.Routes[edge.Key];
+            Assert.Equal(drawing.Boxes["a"].Pins[edge.LeftPin].Point, route[0]);
+            Assert.Equal(drawing.Boxes["b"].Pins[edge.RightPin].Point, route[^1]);
+            Assert.Equal(2, route.Length);
+            for (int j = 0; j < i; j++) AssertClear(drawing, edge.Key, edges[j].Key);
+        }
+    }
+
+    [Fact]
+    public void Route_StraightPinChangesSideToAvoidABlockedLineWithoutMovingBoxes()
+    {
+        var graph = new MapGraph([new("a", "Wide", null, [Pin("a", 100)]),
+            new("b", "Peer", null, [Pin("b", 200)]), new("block", "Block", null, [])],
+            [new("wire", "a", "a", "b", "b", MapServer.Unknown)], 0);
+        var drawing = CommunicationRoutes.Route(graph,
+            new Dictionary<string, (int, int)> { ["a"] = (1, 2), ["b"] = (0, 0), ["block"] = (1, 1) },
+            boundary: 900, positions: new Dictionary<string, MapPoint>
+            {
+                ["a"] = new(250, 370), ["b"] = new(120, 80), ["block"] = new(270, 210)
+            }, sizes: new Dictionary<string, MapBoxSize> { ["a"] = new(400, 60) }, straightOnly: true);
+
+        var box = drawing.Boxes["a"];
+        var pin = box.Pins["a"];
+        Assert.Equal((250, 370, 400), (box.X, box.Y, box.Width));
+        Assert.Equal(MapPinSide.Left, pin.Side);
+        Assert.Equal(new[] { pin.Point, drawing.Boxes["b"].Pins["b"].Point }, drawing.Routes["wire"]);
+    }
+
     private static MapPin Pin(string key, int port, string protocol = "TCP") =>
         new(key, new IPEndPoint(IPAddress.Loopback, port), protocol, "");
 

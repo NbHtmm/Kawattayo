@@ -61,7 +61,11 @@ internal static partial class CommunicationRoutes
         {
             var (manual, split, width, height) = ArrangeManualPins(graph, boxes, grid, boundary,
                 positions ?? new Dictionary<string, MapPoint>());
-            if (straightOnly) return new(manual, StraightRoutes(graph, manual), width, height, split);
+            if (straightOnly)
+            {
+                ImproveStraightPins(graph, manual);
+                return new(manual, StraightRoutes(graph, manual), width, height, split);
+            }
             var manualRoutes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
             var laid = new List<Segment[]>();
             foreach (var edge in graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal))
@@ -74,7 +78,11 @@ internal static partial class CommunicationRoutes
             }
             return new(manual, manualRoutes, width, height, split);
         }
-        if (straightOnly) return new(boxes, StraightRoutes(graph, boxes), grid.Width, grid.Height, grid.ExternalZoneStart);
+        if (straightOnly)
+        {
+            ImproveStraightPins(graph, boxes);
+            return new(boxes, StraightRoutes(graph, boxes), grid.Width, grid.Height, grid.ExternalZoneStart);
+        }
         var routes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
         var occupied = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
         var edges = graph.Edges.OrderByDescending(e => Math.Abs(places[e.LeftNode].Lane - places[e.RightNode].Lane))
@@ -137,8 +145,7 @@ internal static partial class CommunicationRoutes
                     peers.Average(p => p.Slot - (p.Slot == slot ? .2 * Math.Abs(p.Lane - lane) : 0));
                 int bias = peers.Length == 0 ? 0 : Math.Sign(rank - (vertical ? lane : slot));
                 // 並行線では両端が同じ順に並ぶよう、一方の箱のピンを共通の基準にする。
-                string order = links.Length == 1 && string.CompareOrdinal(node.Key, links[0].Peer) > 0
-                    ? links[0].Peer + "/" + links[0].PeerPin : node.Key + "/" + pin.Key;
+                string order = PinOrder(node.Key, pin.Key, links);
                 return new RankedPin(pin, side, rank, order, bias);
             }).OrderBy(p => p.Rank).ThenBy(p => p.Order, StringComparer.Ordinal)
                 .ThenBy(p => p.Pin.Endpoint.Port).ThenBy(p => p.Pin.Key, StringComparer.Ordinal).ToLookup(p => p.Side);
@@ -173,6 +180,11 @@ internal static partial class CommunicationRoutes
         }
         return (boxes, grid);
     }
+
+    private static string PinOrder(string node, string pin,
+        (string Node, string Pin, string Peer, string PeerPin)[] links) =>
+        links.Length == 1 && string.CompareOrdinal(node, links[0].Peer) > 0
+            ? links[0].Peer + "/" + links[0].PeerPin : node + "/" + pin;
 
     /// @brief 縮小しても現在のピン同士の間隔とタイトルの寸法は確保する。
     internal static MapBoxSize Resize(MapBox box, int deltaX, int deltaY)
