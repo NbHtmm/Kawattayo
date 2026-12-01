@@ -15,6 +15,7 @@ internal sealed record MapSetLayout
     public Dictionary<string, MapBoxSize> Sizes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     internal static string Key(string path, int instance) => instance + "|" + path;
+    internal static string MemberOf(string placementKey) => placementKey[(placementKey.IndexOf('|') + 1)..];
     internal static string MissingKey(string placementKey) => "missing:" + placementKey.ToUpperInvariant();
     internal static MapPoint Clamp(MapPoint point) =>
         new(Math.Clamp(point.X, 24, MaxCoordinate), Math.Clamp(point.Y, 24, MaxCoordinate));

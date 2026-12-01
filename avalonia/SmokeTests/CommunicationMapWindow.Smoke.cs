@@ -157,6 +157,7 @@ internal sealed partial class CommunicationMapWindow
 
     private async Task VerifyMovableMapPeersForSmoke(MapProcess peer, string group)
     {
+        var snapshot = _snapshot!;
         string host = _graph!.Nodes.Single(IsExternal).Key;
         Select(host);
         if (!_details.Children.OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "MapRenameHost"))
@@ -183,14 +184,34 @@ internal sealed partial class CommunicationMapWindow
         if (movedPeer.Y < box.Y + 390)
             throw new InvalidOperationException("セット未登録の通信相手をドラッグできません。");
 
+        Select(host);
+        var add = _details.Children.OfType<Button>().Single(b => Equals(b.Content, "表示セットに追加"));
+        add.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         _preferences = CommunicationMapSettings.Load(OrganizationPath);
+        if (!_preferences.Groups[group].Contains(host) ||
+            _preferences.SetLayouts[group].Positions.ContainsKey(MapSetLayout.Key(peer.Path!, 0)))
+            throw new InvalidOperationException("セット外の配置が保存されたか、外部ホストの登録が保存されません。");
         ReloadGroups(null);
         ReloadGroups(group);
         Render(true, reset: true);
         if (_preferences.HostNames[host] != "試験用ホスト" ||
             _lastDrawing!.Boxes[host].X != movedHost.X || _lastDrawing.Boxes[host].Y != movedHost.Y ||
-            _lastDrawing.Boxes[peer.Key].Y != movedPeer.Y)
-            throw new InvalidOperationException("保存したホストや通信相手の配置を復元できません。");
+            _lastDrawing.Boxes[peer.Key].Y == movedPeer.Y)
+            throw new InvalidOperationException("登録したホストの配置だけを復元できません。");
+
+        _snapshot = snapshot with { Sockets = [], Processes = new Dictionary<int, MapProcess>() };
+        FillProcesses();
+        Render(true);
+        if (_graph!.Nodes.Single(n => n.Key == host).MissingPath != host)
+            throw new InvalidOperationException("通信がない登録済み外部ホストが未検出表示になりません。");
+        Select(host);
+        var remove = _details.Children.OfType<Button>().Single(b => Equals(b.Content, "表示セットから外す"));
+        remove.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if (_graph!.Nodes.Any(n => n.Key == host) || _preferences.SetLayouts[group].Positions.ContainsKey(host))
+            throw new InvalidOperationException("登録を外した外部ホストまたは保存済みの配置が残っています。");
+        _snapshot = snapshot;
+        FillProcesses();
+        Render(true);
     }
 
     private void VerifySameExecutableSlotsForSmoke(MapProcess first, string group)

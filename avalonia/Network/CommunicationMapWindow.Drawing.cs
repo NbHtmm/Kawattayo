@@ -13,7 +13,11 @@ internal sealed partial class CommunicationMapWindow
     private void DrawGraph(MapGraph graph, bool reset)
     {
         var arrangement = CurrentSetLayout;
-        if (reset) _boundaryPositions.Clear();
+        if (reset)
+        {
+            _temporaryPositions.Clear();
+            _temporarySizes.Clear();
+        }
         var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
         var sizes = new Dictionary<string, MapBoxSize>(StringComparer.Ordinal);
         if (arrangement is not null)
@@ -25,7 +29,10 @@ internal sealed partial class CommunicationMapWindow
                 if (nodeByPlacement.TryGetValue(key, out var node)) sizes[node] = size;
         }
         foreach (var node in graph.Nodes)
-            if (_boundaryPositions.TryGetValue(node.Key, out var shifted)) positions.TryAdd(node.Key, shifted);
+        {
+            if (_temporaryPositions.TryGetValue(node.Key, out var shifted)) positions.TryAdd(node.Key, shifted);
+            if (_temporarySizes.TryGetValue(node.Key, out var resized)) sizes.TryAdd(node.Key, resized);
+        }
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks,
             arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);
@@ -80,7 +87,8 @@ internal sealed partial class CommunicationMapWindow
         UpdateTraceOverlay();
     }
 
-    private static bool IsExternal(MapNode node) => node.Key.StartsWith("remote:", StringComparison.Ordinal);
+    private static bool IsExternalKey(string key) => key.StartsWith("remote:", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExternal(MapNode node) => IsExternalKey(node.Key);
 
     private static string NodeScope(MapNode node) => node.MissingPath is not null ? "未検出・表示セットに登録済み" :
         node.Historical ? "以前に検出・現在は未確認" : IsExternal(node) ? "別ホスト" :
@@ -227,21 +235,21 @@ internal sealed partial class CommunicationMapWindow
             name.Foreground = MapBrush(Muted);
             label += "（以前に検出）";
         }
-        bool movable = !_preferencesBlocked && _placementKeys.ContainsKey(node.Key);
+        bool movable = !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
-        ToolTip.SetTip(button, movable ? label + "\nドラッグして配置を変更" : label);
+        ToolTip.SetTip(button, movable ? label + (_placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動") : label);
         button.Click += (_, _) => Select(node.Key);
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
-        var path = node.Process?.Path;
-        if (movable || path is not null)
+        var member = IsExternal(node) ? node.Key : node.Process?.Path;
+        if (movable || member is not null)
         {
             button.AddHandler(PointerPressedEvent, async (_, e) =>
             {
-                if ((e.KeyModifiers & KeyModifiers.Control) != 0 && path is not null &&
+                if ((e.KeyModifiers & KeyModifiers.Control) != 0 && member is not null &&
                     e.GetCurrentPoint(button).Properties.IsLeftButtonPressed)
                 {
                     e.Handled = true;
-                    await DragProcess(e, path);
+                    await DragProcess(e, member);
                 }
                 else if (movable)
                 {
@@ -354,7 +362,7 @@ internal sealed partial class CommunicationMapWindow
         _details.Children.Add(SectionTitle(NodeDisplayName(node)));
         if (node.MissingPath is { } missing)
         {
-            _details.Children.Add(new SelectableTextBlock { Text = missing, TextWrapping = TextWrapping.Wrap });
+            _details.Children.Add(new SelectableTextBlock { Text = IsExternal(node) ? node.Name : missing, TextWrapping = TextWrapping.Wrap });
             _details.Children.Add(ActionButton("表示セットから外す", () => UpdateGroup(missing, remove: true)));
             return;
         }
@@ -367,6 +375,11 @@ internal sealed partial class CommunicationMapWindow
                 AutomationProperties.SetAutomationId(rename, "MapRenameHost");
                 rename.Click += async (_, _) => await EditHostName(node);
                 _details.Children.Add(rename);
+            }
+            if (SelectedGroup is { } hostGroup)
+            {
+                bool member = _preferences.Groups[hostGroup].Contains(node.Key, StringComparer.OrdinalIgnoreCase);
+                _details.Children.Add(ActionButton(member ? "表示セットから外す" : "表示セットに追加", () => UpdateGroup(node.Key, member)));
             }
         }
         _details.Children.Add(Hint($"ポート数: {node.Pins.Length}"));

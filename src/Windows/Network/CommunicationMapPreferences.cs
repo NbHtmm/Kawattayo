@@ -83,9 +83,21 @@ internal static class CommunicationMapSettings
         {
             throw new IOException("通信マップ設定が不正です。");
         }
-        foreach (var layout in prefs.SetLayouts.Values)
+        foreach (string group in prefs.SetLayouts.Keys.ToArray())
         {
+            if (!prefs.Groups.TryGetValue(group, out var entries))
+            {
+                prefs.SetLayouts.Remove(group);
+                continue;
+            }
+            var layout = prefs.SetLayouts[group];
             layout.Sizes ??= new(StringComparer.OrdinalIgnoreCase);
+            var members = entries.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // 古い設定に残る未登録箱の位置とサイズを復元しない。
+            foreach (string key in layout.Positions.Keys.Where(key => !members.Contains(MapSetLayout.MemberOf(key))).ToArray())
+                layout.Positions.Remove(key);
+            foreach (string key in layout.Sizes.Keys.Where(key => !members.Contains(MapSetLayout.MemberOf(key))).ToArray())
+                layout.Sizes.Remove(key);
             foreach (var key in layout.Sizes.Keys.ToArray())
                 layout.Sizes[key] = layout.Sizes[key].Normalize();
             foreach (var key in layout.Positions.Keys.ToArray())

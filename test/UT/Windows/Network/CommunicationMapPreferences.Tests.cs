@@ -109,6 +109,28 @@ public sealed class CommunicationMapPreferencesTests
         Assert.Equal(new MapBoxSize(340, 160), actual.SetLayouts["B"].Sizes[MapSetLayout.Key(path, 0)]);
     }
 
+    [Fact]
+    public void Load_RestoresOnlyRegisteredLocalAndExternalLayouts()
+    {
+        using var temporary = new SettingsFixture();
+        const string host = "remote:192.0.2.20", other = "remote:192.0.2.21";
+        const string app = "sample.exe";
+        string appSlot = MapSetLayout.Key(app, 1);
+        var preferences = new CommunicationMapPreferences { Groups = new() { ["A"] = [app, host] } };
+        preferences.SetLayouts[""] = new() { Positions = new() { [other] = new(610, 60) } };
+        preferences.SetLayouts["A"] = new()
+        {
+            Positions = new() { [appSlot] = new(60, 60), [host] = new(620, 80), [other] = new(620, 180) },
+            Sizes = new() { [host] = new(150, 90), [other] = new(150, 90) }
+        };
+        CommunicationMapSettings.Save(preferences, temporary.Path);
+        var saved = Assert.Single(CommunicationMapSettings.Load(temporary.Path).SetLayouts).Value;
+        Assert.Equal(2, saved.Positions.Count);
+        Assert.Equal(new MapPoint(60, 60), saved.Positions[appSlot]);
+        Assert.Equal(new MapPoint(620, 80), saved.Positions[host]);
+        Assert.Equal(host, Assert.Single(saved.Sizes).Key);
+    }
+
     private sealed class SettingsFixture : IDisposable
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("Kawattayo-MapSettings-");

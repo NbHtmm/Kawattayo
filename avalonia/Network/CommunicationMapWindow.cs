@@ -161,7 +161,7 @@ internal sealed partial class CommunicationMapWindow : Window
         {
             // 表示セットを切り替えても、通信口を持たない登録済みプロセスの配置番号を維持する。
             var registered = _preferences.Groups.Values.SelectMany(members => members)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                .Where(member => !IsExternalKey(member)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var data = await Task.Run(() => WindowsMapSnapshot.Read(registered));
             if (_closed)
             {
@@ -240,7 +240,9 @@ internal sealed partial class CommunicationMapWindow : Window
             focus.Add(selected.Pid);
             _lastProcessHistoryScope = selected.Key;
         }
-        var graph = CommunicationMap.Build(data, focus, 42, _recentTraffic);
+        var externalMembers = _externalToggle.IsChecked == true
+            ? paths.Where(IsExternalKey).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        var graph = CommunicationMap.Build(data, focus, 42, _recentTraffic, externalMembers);
         var active = (_processList.SelectedItem as MapProcessItem)?.Process;
         bool outsideSet = active is not null && (active.Path is null || !paths.Contains(active.Path, StringComparer.OrdinalIgnoreCase));
         string? historyScope = SelectedGroup is { } groupName

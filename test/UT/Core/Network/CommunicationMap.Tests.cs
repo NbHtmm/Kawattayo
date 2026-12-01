@@ -5,6 +5,24 @@ namespace ShareFileWatch.Tests;
 
 public sealed class CommunicationMapTests
 {
+    [Fact]
+    public void Build_ExternalSetMemberIncludesOnlyItsTrafficWithoutSelectedLocalProcess()
+    {
+        var local = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 40000);
+        var host = new IPEndPoint(IPAddress.Parse("198.51.100.5"), 443);
+        var other = new IPEndPoint(IPAddress.Parse("198.51.100.6"), 443);
+        var process = new MapProcess(15, "fixture", null, 1);
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = new MapSnapshot(now, [new(15, "TCP", local, host, 5), new(15, "TCP", local, other, 5)],
+            new Dictionary<int, MapProcess> { [15] = process }, [], false);
+        MapTraffic[] events = [new(now, 15, "UDP", local, host, true, 8), new(now, 15, "UDP", local, other, true, 8)];
+        var graph = CommunicationMap.Build(snapshot, new HashSet<int>(), traffic: events,
+            externalMembers: new HashSet<string> { "remote:198.51.100.5" });
+        Assert.Equal(2, graph.Edges.Length);
+        Assert.All(graph.Edges, edge => Assert.Equal("remote:198.51.100.5", edge.RightNode));
+        Assert.DoesNotContain(graph.Nodes, node => node.Key == "remote:198.51.100.6");
+    }
+
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
     private static readonly IPEndPoint Client = IPEndPoint.Parse("127.0.0.1:53001");
     private static readonly IPEndPoint Server = IPEndPoint.Parse("127.0.0.1:5000");

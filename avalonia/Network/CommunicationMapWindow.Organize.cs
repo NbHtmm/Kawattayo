@@ -15,7 +15,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly TextBlock _dropTarget = Label("Ctrl＋箱をドラッグして表示セットへ追加");
     private static readonly DataFormat<string> GroupDrag = DataFormat.CreateStringApplicationFormat("kawattayo-map-group");
     private CommunicationMapPreferences _preferences = new();
-    private string? _draggedPath, _dragToken;
+    private string? _draggedMember, _dragToken;
     private bool _preferencesBlocked;
     private string _preferencesNotice = "";
 
@@ -59,13 +59,13 @@ internal sealed partial class CommunicationMapWindow
         {
             if (CanGroupDrop(e))
             {
-                UpdateGroup(_draggedPath!);
+                UpdateGroup(_draggedMember!);
             }
             e.Handled = true;
         });
     }
 
-    private bool CanGroupDrop(DragEventArgs e) => SelectedGroup is not null && _draggedPath is not null &&
+    private bool CanGroupDrop(DragEventArgs e) => SelectedGroup is not null && _draggedMember is not null &&
         _dragToken is not null && e.DataTransfer.TryGetValue(GroupDrag) == _dragToken;
 
     private void ReloadGroups(string? selected)
@@ -91,7 +91,7 @@ internal sealed partial class CommunicationMapWindow
         _groupName.Text = "";
     }
 
-    private void UpdateGroup(string path, bool remove = false)
+    private void UpdateGroup(string member, bool remove = false)
     {
         if (SelectedGroup is not { } name)
         {
@@ -99,23 +99,39 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         var members = _preferences.Groups[name].ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool changed = remove ? members.Remove(path) : members.Add(path);
+        bool changed = remove ? members.Remove(member) : members.Add(member);
         if (changed)
         {
             var previous = _preferences.Groups[name];
             _preferences.Groups[name] = members.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-            var layout = _preferences.SetLayouts.GetValueOrDefault(name);
-            bool BelongsToPath(string key) => remove && key.AsSpan(key.IndexOf('|') + 1)
-                .Equals(path.AsSpan(), StringComparison.OrdinalIgnoreCase);
-            var removed = layout?.Positions.Where(pair => BelongsToPath(pair.Key)).ToArray() ?? [];
-            var removedSizes = layout?.Sizes.Where(pair => BelongsToPath(pair.Key)).ToArray() ?? [];
-            foreach (var position in removed) layout!.Positions.Remove(position.Key);
-            foreach (var size in removedSizes) layout!.Sizes.Remove(size.Key);
+            var layout = CurrentSetLayout;
+            bool Keep(string key) => members.Contains(MapSetLayout.MemberOf(key));
+            var next = new MapSetLayout
+            {
+                Boundary = layout?.Boundary,
+                Positions = (layout?.Positions ?? []).Where(pair => Keep(pair.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase),
+                Sizes = (layout?.Sizes ?? []).Where(pair => Keep(pair.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)
+            };
+            if (!remove && _lastDrawing is { } drawing && _graph is { } graph)
+            {
+                foreach (var node in graph.Nodes.Where(n => n.Key == member ||
+                             string.Equals(n.Process?.Path, member, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (node.Historical || !drawing.Boxes.TryGetValue(node.Key, out var box) ||
+                        !_temporaryPositions.ContainsKey(node.Key)) continue;
+                    string key = IsExternal(node) ? node.Key :
+                        MapSetLayout.Key(member, _instanceSlots.GetSlot(member, node.Process!));
+                    next.Boundary ??= drawing.ExternalZoneStart;
+                    next.Positions[key] = MapSetLayout.Clamp(new(box.X, box.Y));
+                    if (_temporarySizes.TryGetValue(node.Key, out var size)) next.Sizes[key] = size.Normalize();
+                }
+            }
+            if (layout is not null || next.Positions.Count != 0) _preferences.SetLayouts[name] = next;
             if (!PersistOrganization())
             {
                 _preferences.Groups[name] = previous;
-                foreach (var position in removed) layout!.Positions[position.Key] = position.Value;
-                foreach (var size in removedSizes) layout!.Sizes[size.Key] = size.Value;
+                if (layout is null) _preferences.SetLayouts.Remove(name);
+                else _preferences.SetLayouts[name] = layout;
             }
             else
             {
@@ -126,9 +142,9 @@ internal sealed partial class CommunicationMapWindow
         Render(true);
     }
 
-    private async Task DragProcess(PointerPressedEventArgs e, string path)
+    private async Task DragProcess(PointerPressedEventArgs e, string member)
     {
-        _draggedPath = path;
+        _draggedMember = member;
         _dragToken = Guid.NewGuid().ToString("N");
         try
         {
@@ -138,7 +154,7 @@ internal sealed partial class CommunicationMapWindow
         }
         finally
         {
-            _draggedPath = null;
+            _draggedMember = null;
             _dragToken = null;
         }
     }

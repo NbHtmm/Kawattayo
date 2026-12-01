@@ -41,7 +41,7 @@ internal static class CommunicationMap
 {
     internal static string PinKey(string protocol, IPEndPoint endpoint) => protocol + " " + endpoint;
 
-    internal static MapGraph Build(MapSnapshot snapshot, IReadOnlySet<int> focus, int maxFlows = 120, IReadOnlyList<MapTraffic>? traffic = null)
+    internal static MapGraph Build(MapSnapshot snapshot, IReadOnlySet<int> focus, int maxFlows = 120, IReadOnlyList<MapTraffic>? traffic = null, IReadOnlySet<string>? externalMembers = null)
     {
         var established = snapshot.Sockets.Where(s => s.Protocol == "TCP" && s.State == 5 && s.Remote is not null).Distinct().ToArray();
         var pairs = established.ToLookup(s => (s.Local, s.Remote));
@@ -51,7 +51,7 @@ internal static class CommunicationMap
         var edges = new Dictionary<string, MapEdge>(StringComparer.Ordinal);
         var related = focus.ToHashSet();
         int omitted = 0;
-        foreach (var source in established.Where(s => focus.Contains(s.Pid))
+        foreach (var source in established.Where(s => focus.Contains(s.Pid) || MatchesExternal(snapshot, s.Remote!.Address, externalMembers))
                      .OrderBy(s => s.Pid).ThenBy(s => s.Local.ToString(), StringComparer.Ordinal)
                      .ThenBy(s => s.Remote!.ToString(), StringComparer.Ordinal))
         {
@@ -78,6 +78,7 @@ internal static class CommunicationMap
                 omitted++;
                 continue;
             }
+            related.Add(source.Pid);
             if (peer is int pid)
             {
                 related.Add(pid);
@@ -90,7 +91,7 @@ internal static class CommunicationMap
             var server = leftListens == rightListens ? MapServer.Unknown : leftListens ? MapServer.Left : MapServer.Right;
             edges[key] = new(key, left.Key, a, right.Key, b, server);
         }
-        AddTraffic(snapshot, focus, traffic ?? [], established, maxFlows, nodes, pins, edges, related, ref omitted);
+        AddTraffic(snapshot, focus, externalMembers, traffic ?? [], established, maxFlows, nodes, pins, edges, related, ref omitted);
         // 選んだプロセスは、成立した接続がなくても箱を表示する。
         foreach (int pid in related.Order())
         {
@@ -108,14 +109,17 @@ internal static class CommunicationMap
         }).ToArray(), edges.Values.ToArray(), omitted);
     }
 
-    private static void AddTraffic(MapSnapshot snapshot, IReadOnlySet<int> focus, IReadOnlyList<MapTraffic> traffic,
+    private static void AddTraffic(MapSnapshot snapshot, IReadOnlySet<int> focus, IReadOnlySet<string>? externalMembers,
+        IReadOnlyList<MapTraffic> traffic,
         MapSocket[] established, int maxFlows, Dictionary<string, MapNode> nodes,
         Dictionary<string, Dictionary<string, MapPin>> pins, Dictionary<string, MapEdge> edges, HashSet<int> related, ref int omitted)
     {
         var known = edges.Values.ToLookup(e => (e.Protocol, e.LeftPin, e.RightPin));
         var tcpPeers = established.ToLookup(s => (s.Local, s.Remote));
         var udpPeers = snapshot.Sockets.Where(s => s.Protocol == "UDP").ToLookup(s => s.Local.Port);
-        foreach (var group in traffic.Where(m => focus.Contains(m.Pid) && snapshot.Processes.TryGetValue(m.Pid, out var p) &&
+        foreach (var group in traffic.Where(m => (focus.Contains(m.Pid) ||
+                         MatchesExternal(snapshot, (m.Send ? m.Destination : m.Source).Address, externalMembers)) &&
+                     snapshot.Processes.TryGetValue(m.Pid, out var p) &&
                      p.Started != 0 && m.Time.UtcTicks >= p.Started)
                      .GroupBy(m => (m.Pid, m.Protocol, m.Source, m.Destination, m.Send)))
         {
@@ -161,12 +165,16 @@ internal static class CommunicationMap
             edges[key] = edge with { Data = edge.Data | (m.Send == localIsLeft ? MapDataDirection.ToRight : MapDataDirection.ToLeft) };
             AddPin(nodes, pins, left, new(a, local, m.Protocol, "通信を観測"));
             AddPin(nodes, pins, right, new(b, remote, m.Protocol, peer is null && sameHost ? "相手のEXEは未特定" : "通信を観測"));
+            related.Add(m.Pid);
             if (peer is int other)
             {
                 related.Add(other);
             }
         }
     }
+
+    private static bool MatchesExternal(MapSnapshot snapshot, IPAddress address, IReadOnlySet<string>? members) =>
+        members is { Count: > 0 } && !IsSameHost(snapshot, address) && members.Contains("remote:" + address);
 
     /// @brief ループバックと自分のNICに割り当てられたアドレスをローカルとして扱う。
     private static bool IsSameHost(MapSnapshot snapshot, IPAddress address)
