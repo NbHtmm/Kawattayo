@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 
 namespace ShareFileWatch;
@@ -14,6 +15,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly Dictionary<string, string> _placementKeys = new(StringComparer.Ordinal);
     private double _zoom = 1;
     private ScrollViewer? _mapViewport;
+    private Border? _boundaryGrip;
     private MapDrag? _mapDrag;
     private MapDrawing? _lastDrawing;
     private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview,
@@ -28,6 +30,7 @@ internal sealed partial class CommunicationMapWindow
         _zoom = Math.Clamp(Math.Round(value, 2), .4, 2.5);
         _zoomLayer.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         _zoomLabel.Text = $"{_zoom:P0}";
+        UpdateBoundaryGrip();
         _scopeBackdrop?.InvalidateVisual();
     }
 
@@ -170,8 +173,19 @@ internal sealed partial class CommunicationMapWindow
             foreach (var (otherKey, otherPoint) in next.Positions) ordered.TryAdd(otherKey, otherPoint);
             next = next with { Positions = ordered };
         }
-        else if (drag.Node is null)
-            next.Boundary = point.X;
+        else if (drag.Node is null && _lastDrawing is { } currentDrawing)
+        {
+            int minBoundary = currentDrawing.Boxes.Where(pair => !pair.Key.StartsWith("remote:", StringComparison.Ordinal))
+                .Select(pair => pair.Value.Width + CommunicationRoutes.ManualGap + 24).DefaultIfEmpty(250).Max();
+            int boundary = Math.Clamp(point.X, Math.Max(250, minBoundary), MapSetLayout.MaxCoordinate);
+            foreach (var (nodeKey, placementKey) in _placementKeys)
+            {
+                if (!currentDrawing.Boxes.TryGetValue(nodeKey, out var box)) continue;
+                next.Positions[placementKey] = new(CommunicationRoutes.MoveInternalBoxWithBoundary(
+                    box.X, box.Width, currentDrawing.ExternalZoneStart, boundary), box.Y);
+            }
+            next.Boundary = boundary;
+        }
         else
             return;
         _preferences.SetLayouts[group] = next;
@@ -198,19 +212,41 @@ internal sealed partial class CommunicationMapWindow
         Render(true, reset: true);
     }
 
-    private void DrawBoundary(MapDrawing drawing)
+    private Border CreateBoundaryGrip()
     {
-        if (_externalToggle.IsChecked != true || _preferencesBlocked) return;
-        var grip = new Border { Width = 26, Height = 27, Background = Brushes.Transparent,
-            Cursor = new Cursor(StandardCursorType.SizeWestEast) };
+        var grip = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.SizeWestEast),
+            Child = new Border
+            {
+                Height = 19, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0),
+                CornerRadius = new CornerRadius(3), Background = MapBrush(CanvasSurface),
+                BorderBrush = MapBrush(RemoteScopeColor), BorderThickness = new Thickness(1),
+                IsHitTestVisible = false,
+                Child = new TextBlock { Text = "↔", FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center }
+            }
+        };
         AutomationProperties.SetName(grip, "内部・外部の境界");
-        ToolTip.SetTip(grip, "ドラッグして内部・外部の境界を移動");
-        grip.PointerPressed += (_, e) => StartMapDrag(e, null, new(drawing.ExternalZoneStart, 0), 2, drawing.Height);
-        AddAt(new(drawing.ExternalZoneStart - 13, 0), grip);
-        var handle = new Border { Width = 18, Height = 20, CornerRadius = new CornerRadius(3),
-            Background = MapBrush(CanvasSurface), BorderBrush = MapBrush(RemoteScopeColor), BorderThickness = new Thickness(1),
-            IsHitTestVisible = false, Child = Label("↔") };
-        AddAt(new(drawing.ExternalZoneStart - 9, 4), handle);
+        ToolTip.SetTip(grip, "境界線をドラッグして左右に移動");
+        grip.PointerPressed += (_, e) =>
+        {
+            if (_lastDrawing is { } drawing)
+                StartMapDrag(e, null, new(drawing.ExternalZoneStart, 0), 2,
+                    (int)Math.Ceiling(Math.Max(drawing.Height, _scopeBackdrop?.Bounds.Height ?? 0)));
+        };
+        return _boundaryGrip = grip;
+    }
+
+    private void UpdateBoundaryGrip()
+    {
+        if (_boundaryGrip is not { } grip) return;
+        grip.IsVisible = _externalToggle.IsChecked == true && !_preferencesBlocked && _externalZoneStart > 0;
+        // 倍率が変わってもクリック帯を必要以上に広げず、交差する通信線の操作を妨げない。
+        grip.Width = 12 / _zoom;
+        grip.Margin = new Thickness(Math.Max(0, _externalZoneStart + .5 - grip.Width / 2), 0, 0, 0);
     }
 
     private MapGraph IncludeSetMembers(MapGraph graph, MapSnapshot data, string[] paths, HashSet<int> focus)

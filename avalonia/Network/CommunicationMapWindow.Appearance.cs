@@ -169,6 +169,10 @@ internal sealed partial class CommunicationMapWindow
         _canvas.HorizontalAlignment = HorizontalAlignment.Left;
         _canvas.VerticalAlignment = VerticalAlignment.Top;
         SetRow(content, new Grid { Children = { backdrop, _canvas } }, 1);
+        var divider = CreateBoundaryGrip();
+        Grid.SetRowSpan(divider, 2);
+        content.Children.Add(divider);
+        UpdateBoundaryGrip();
         var view = new ScrollViewer
         {
             // スクロールバーが箱やハンドルに重なってクリックを奪わないよう、専用の領域を取る。
@@ -205,6 +209,7 @@ internal sealed partial class CommunicationMapWindow
         _externalZoneStart = boundary;
         _localScopeColumn.Width = _externalToggle.IsChecked == true ? new GridLength(boundary) : GridLength.Star;
         _scopeBackdrop?.InvalidateVisual();
+        UpdateBoundaryGrip();
     }
 
     private static Border MapScopeHeading(string title, string accent, string background)

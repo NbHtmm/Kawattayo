@@ -82,10 +82,29 @@ internal sealed partial class CommunicationMapWindow
         var original = _lastDrawing!.Boxes[controller.Key];
         var node = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
         DragForSmoke(node, new(original.X + 20, original.Y + 20), new(moved.X + 20, moved.Y + 20));
-        int boundary = _lastDrawing!.ExternalZoneStart;
-        var grip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "内部・外部の境界");
-        DragForSmoke(grip, new(boundary, 8), new(580, 8));
-        var beforeResize = _lastDrawing!.Boxes[controller.Key];
+        var beforeBoundary = _lastDrawing!;
+        int boundary = beforeBoundary.ExternalZoneStart;
+        var grip = _boundaryGrip!;
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        if (grip.Bounds.Height < 150)
+            throw new InvalidOperationException("境界線にドラッグ領域がありません。");
+        var hitPoint = new Point(grip.Bounds.Width / 2, 160);
+        for (int attempt = 0; attempt < 30; attempt++)
+        {
+            var pointer = this.PointToClient(grip.PointToScreen(hitPoint));
+            if (ReferenceEquals(this.InputHitTest(pointer), grip)) break;
+            if (attempt == 29) throw new InvalidOperationException("図中の境界線がポインター入力を受け取りません。");
+            await Task.Delay(35);
+        }
+        // ヘッダーではなく図の中央の境界からドラッグする。
+        DragForSmoke(grip, new(boundary, 140), new(580, 140));
+        var afterBoundary = _lastDrawing!;
+        var beforeResize = afterBoundary.Boxes[controller.Key];
+        var initial = beforeBoundary.Boxes[controller.Key];
+        string external = beforeBoundary.Boxes.Keys.Single(k => k.StartsWith("remote:", StringComparison.Ordinal));
+        if (afterBoundary.ExternalZoneStart != 580 || beforeResize.X == initial.X || beforeResize.Y != initial.Y ||
+            afterBoundary.Boxes[external].X - beforeBoundary.Boxes[external].X != 580 - boundary)
+            throw new InvalidOperationException("境界線の中央のドラッグに内外の箱が追従しません。");
         var resizeGrip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "箱のサイズ変更: Controller.exe");
         var corner = new Point(beforeResize.X + beforeResize.Width - 10, beforeResize.Y + beforeResize.Height - 10);
         DragForSmoke(resizeGrip, corner, corner + new Vector(36, 24));
@@ -100,7 +119,7 @@ internal sealed partial class CommunicationMapWindow
         Render(true, reset: true);
         var drawing = _lastDrawing!;
         var box = drawing.Boxes[controller.Key];
-        if (box.X != moved.X || box.Y != moved.Y || drawing.ExternalZoneStart != 580)
+        if (box.X != beforeResize.X || box.Y != beforeResize.Y || drawing.ExternalZoneStart != 580)
             throw new InvalidOperationException("保存したセットの座標または境界が復元されません。");
         if (box.Width != beforeResize.Width + 36 || box.Height != beforeResize.Height + 24)
             throw new InvalidOperationException("箱のサイズがドラッグ後に保存・復元されません。");

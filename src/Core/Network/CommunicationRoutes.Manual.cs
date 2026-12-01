@@ -20,7 +20,9 @@ internal static partial class CommunicationRoutes
             bool remote = IsRemote(node.Key);
             var position = positions.GetValueOrDefault(node.Key, new(box.X, box.Y));
             int x = remote ? Math.Max(boundary + ManualGap, position.X + boundary - grid.ExternalZoneStart)
-                : Math.Clamp(position.X, Margin, boundary - box.Width - ManualGap);
+                : positions.ContainsKey(node.Key)
+                    ? Math.Clamp(position.X, Margin, boundary - box.Width - ManualGap)
+                    : MoveInternalBoxWithBoundary(position.X, box.Width, grid.ExternalZoneStart, boundary);
             int y = Math.Max(Margin, position.Y);
             // 固定した箱を優先。後から出現した箱や、境界縮小でぶつかる箱だけ空き行へ送る。
             foreach (var other in result.Values.OrderBy(b => b.Y))
@@ -36,6 +38,15 @@ internal static partial class CommunicationRoutes
         return (result, boundary, Math.Max(boundary + BoxWidth + 110,
             result.Values.Select(b => b.X + b.Width + 80).DefaultIfEmpty(grid.Width).Max()),
             Math.Max(275, result.Values.Select(b => b.Y + b.Height + 36).DefaultIfEmpty().Max()));
+    }
+
+    /// @brief 箱が移動できる横幅の中で相対位置を維持する。箱の幅や縦位置は変えない。
+    internal static int MoveInternalBoxWithBoundary(int x, int width, int previous, int next)
+    {
+        int oldSpan = Math.Max(0, previous - width - ManualGap - Margin);
+        int newSpan = Math.Max(0, next - width - ManualGap - Margin);
+        int offset = Math.Clamp(x - Margin, 0, oldSpan);
+        return Margin + (oldSpan == 0 ? 0 : (int)Math.Round((double)offset * newSpan / oldSpan));
     }
 
     private static (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) ArrangeManualPins(

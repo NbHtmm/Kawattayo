@@ -40,7 +40,6 @@ internal sealed partial class CommunicationMapWindow
         if (graph.Nodes.Length == 0)
         {
             AddAt(new Point(25, 40), Label("左の一覧からプロセスを選択してください。"));
-            DrawBoundary(drawing);
             UpdateTraceOverlay();
             return;
         }
@@ -74,7 +73,6 @@ internal sealed partial class CommunicationMapWindow
         {
             DrawNode(node, drawing.Boxes[node.Key]);
         }
-        DrawBoundary(drawing);
         UpdateTraceOverlay();
     }
 

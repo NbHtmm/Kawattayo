@@ -45,6 +45,24 @@ public sealed class CommunicationRoutesTests
     }
 
     [Theory]
+    [InlineData(600, 350)]
+    [InlineData(350, 600)]
+    public void Route_BoundaryMovementReflowsInternalAndRemoteBoxes(int before, int after)
+    {
+        var nodes = new[] { new MapNode("local", "local", null, []), new MapNode("remote:192.0.2.1", "remote", null, []) };
+        var places = new Dictionary<string, (int, int)> { ["local"] = (1, 0), ["remote:192.0.2.1"] = (2, 0) };
+        var graph = new MapGraph(nodes, [], 0);
+        var first = CommunicationRoutes.Route(graph, places, boundary: before);
+        var second = CommunicationRoutes.Route(graph, places, boundary: after);
+        var a = first.Boxes["local"];
+        var b = second.Boxes["local"];
+        Assert.Equal(Math.Sign(after - before), Math.Sign(b.X - a.X));
+        Assert.Equal(a.Y, b.Y);
+        Assert.True(b.X + b.Width + CommunicationRoutes.ManualGap <= after);
+        Assert.Equal(after - before, second.Boxes["remote:192.0.2.1"].X - first.Boxes["remote:192.0.2.1"].X);
+    }
+
+    [Theory]
     [InlineData(440, 60, (int)MapPinSide.Left, (int)MapPinSide.Right, false)]
     [InlineData(240, 290, (int)MapPinSide.Top, (int)MapPinSide.Bottom, false)]
     [InlineData(440, 60, (int)MapPinSide.Left, (int)MapPinSide.Right, true)]
