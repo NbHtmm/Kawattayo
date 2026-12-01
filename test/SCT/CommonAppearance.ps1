@@ -67,6 +67,8 @@ function Invoke-SctCommonAppearance([string]$Package,[string]$Work) {
         Assert-SctAppearance $p.Id @($main) '#20242B'
     } finally { Stop-SctPreferenceFixture $p }
     # Copy only after the process has exited. Use the same packaged executable from the relocated path.
+    $mapConfig = Join-Path $app 'communication-map.json'
+    [IO.File]::WriteAllText($mapConfig,'{"Aliases":{},"Groups":{},"Display":{"ShowUdp":false,"TraceVisibleHosts":false}}')
     $relocated = Join-Path $Work 'relocated-app'
     Copy-Item -LiteralPath ([IO.Path]::GetDirectoryName($exe)) -Destination $relocated -Recurse
     $relocatedExe = Join-Path $relocated ([IO.Path]::GetFileName($exe))
@@ -74,8 +76,14 @@ function Invoke-SctCommonAppearance([string]$Package,[string]$Work) {
     try {
         $main = Wait-SctUi 'monitor in relocated folder' { Get-SctMonitorWindow $p }
         Assert-SctAppearance $p.Id @($main) '#20242B'
+        Invoke-SctUiButton $main 'ツール ▾'
+        Invoke-TrialMenuItem $p.Id '通信マップ'
+        $map = Wait-SctUi 'communication map in relocated folder' { Get-SctOwnedWindow $p.Id 'かわったよ | 通信マップ' }
+        $udp = (Get-SctUiLabel $map 'UDP').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($udp.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Relocated map did not read its portable settings.' }
+        $map.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         $relocatedLog = Join-Path $relocated 'logs/app.log'
-        $expected = ' ' + $p.Id + ' desktop.start'
+        $expected = ' pid=' + $p.Id + ' desktop.start'
         [void](Wait-SctUi 'relocated app log' {
             try { [IO.File]::ReadAllText($relocatedLog).Contains($expected) }
             catch { $false }
