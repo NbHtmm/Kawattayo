@@ -29,9 +29,12 @@ internal sealed partial class CommunicationMapWindow : Window
     private readonly CheckBox _externalToggle = new() { Content = "別ホスト", IsChecked = true };
     private Border? _historyPane;
 
-    internal CommunicationMapWindow(Func<Button> tools, Func<Window, Button> commonSettings)
+    internal CommunicationMapWindow(Func<Button>? tools = null, Func<Window, Button>? commonSettings = null,
+        MapObservationLaunch? observationLaunch = null)
     {
-        Title = "かわったよ | 通信マップ";
+        _observationLaunch = observationLaunch;
+        _elevatedMap = observationLaunch is not null;
+        Title = _elevatedMap ? "かわったよ | 通信マップ（管理者）" : "かわったよ | 通信マップ";
         AutomationProperties.SetAutomationId(this, "CommunicationMap");
         Width = 1440;
         Height = 790;
@@ -40,7 +43,14 @@ internal sealed partial class CommunicationMapWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         InstallMapAppearance();
         LoadOrganization();
-        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", MapSettingsButton(), commonSettings(this), tools());
+        if (observationLaunch is not null)
+        {
+            _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
+        }
+        var commands = new List<Button> { MapSettingsButton() };
+        if (commonSettings is not null) commands.Add(commonSettings(this));
+        if (tools is not null) commands.Add(tools());
+        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commands.ToArray());
         ApplyDisplayPreferences();
         UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
@@ -165,6 +175,8 @@ internal sealed partial class CommunicationMapWindow : Window
             }
             _snapshot = data;
             FillProcesses();
+            await ApplyElevatedSelection();
+            if (_closed) return;
             Render();
             ShowFlowEvents(batch);
             _ = QueueTrace();

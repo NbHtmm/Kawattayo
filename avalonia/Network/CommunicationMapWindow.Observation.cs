@@ -10,7 +10,9 @@ internal sealed partial class CommunicationMapWindow
     private DateTimeOffset _observeUntil;
     private string _observationNotice = "";
     private Button _observationButton = null!;
-    private bool _startingObservation;
+    private bool _startingObservation, _observationNeedsElevation, _requestingElevation;
+    private readonly bool _elevatedMap;
+    private MapObservationLaunch? _observationLaunch;
     private Dictionary<int, long> _observerIdentities = new();
     private int _anchorPid;
 
@@ -34,6 +36,11 @@ internal sealed partial class CommunicationMapWindow
             _observationLabel.Text = observer.Dropped == 0 ? caption : $"{caption} · キュー欠落 {observer.Dropped}";
             color = observer.Dropped == 0 ? ObserveActiveColor : ObserveWarningColor;
         }
+        else if (_requestingElevation)
+        {
+            _observationLabel.Text = "Windows の確認待ち…";
+            color = ObserveWarningColor;
+        }
         else if (_observationNotice.Length != 0)
         {
             _observationLabel.Text = _observationNotice;
@@ -53,8 +60,8 @@ internal sealed partial class CommunicationMapWindow
         _observationBadge.BorderBrush = MapBrush(color);
         _observationLabel.Foreground = MapBrush(color);
         _observationButton.Content = auto ? (_observer is null && _autoAttempted ? "観測を再試行" : "自動観測オン") :
-            (_observer is null ? "送受信を観測…" : "送受信の観測を終了");
-        _observationButton.IsEnabled = !_startingObservation && (!auto || _observer is null && _autoAttempted);
+            (_observer is null ? (_observationNeedsElevation ? "観測を再試行" : "送受信を観測…") : "送受信の観測を終了");
+        _observationButton.IsEnabled = !_startingObservation && !_requestingElevation && (!auto || _observer is null && _autoAttempted);
     }
 
     private Button ObservationButton()
@@ -64,12 +71,23 @@ internal sealed partial class CommunicationMapWindow
         _observationLabel.FontWeight = Avalonia.Media.FontWeight.SemiBold;
         Avalonia.Automation.AutomationProperties.SetAutomationId(_observationLabel, "MapObservationStatus");
         _observationButton = new Button { Content = "送受信を観測…" };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_observationButton, "MapObservationButton");
         _observationButton.Click += async (_, _) => await ToggleObservation();
         return _observationButton;
     }
 
     private async Task ToggleObservation()
     {
+        if (_requestingElevation || _startingObservation || _closed)
+        {
+            return;
+        }
+        if (_observationNeedsElevation && !_elevatedMap && !MapObservationLaunch.IsAdministrator())
+        {
+            await OpenElevatedObservation();
+            return;
+        }
+
         // 自動モードでは失敗後の再試行だけを受け付け、停止は設定から行う。
         if (_preferences.Display.AlwaysObserve)
         {
@@ -99,6 +117,59 @@ internal sealed partial class CommunicationMapWindow
         await StartObservation(scope, automatic: false, process.Pid);
     }
 
+    /// @brief UAC は失敗直後ではなく、利用者が再試行を押したときだけ要求する。
+    private async Task OpenElevatedObservation()
+    {
+        var selected = (_processList.SelectedItem as MapProcessItem)?.Process;
+        bool automatic = _preferences.Display.AlwaysObserve;
+        if (!automatic && selected is not { Started: > 0 })
+        {
+            _status.Text = "観測するプロセスを左の一覧から選んでください。";
+            return;
+        }
+        var request = new MapObservationLaunch(automatic, selected is { Started: > 0 } ? selected.Pid : 0,
+            selected is { Started: > 0 } ? selected.Started : 0,
+            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark);
+        _requestingElevation = true;
+        UpdateObservationStatus();
+        try
+        {
+            await Task.Run(request.RequestElevation);
+            if (!_closed) Close();
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == MapObservationLaunch.Cancelled)
+        {
+            _observationNotice = "未観測：管理者権限が承認されませんでした";
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            _observationNotice = "未観測：管理者として通信マップを開けません";
+            AppLog.Warning("map.etw.elevated_launch_failed", e);
+        }
+        finally
+        {
+            _requestingElevation = false;
+            if (!_closed) UpdateObservationStatus();
+        }
+    }
+
+    private async Task ApplyElevatedSelection()
+    {
+        if (_observationLaunch is not { } request) return;
+        _observationLaunch = null;
+        if (_processList.ItemsSource is MapProcessItem[] items &&
+            items.FirstOrDefault(p => p.Process.Pid == request.Pid && p.Process.Started == request.Started) is { } selected)
+        {
+            _processList.SelectedItem = selected;
+            if (!request.Automatic) await ToggleObservation();
+        }
+        else if (!request.Automatic)
+        {
+            _observationNotice = "未観測：対象が終了しました。選び直してください";
+            UpdateObservationStatus();
+        }
+    }
+
     /// @brief 初回一覧の取得直後に開始。権限エラーを周期ごとに繰り返さない。
     private async Task EnsureAutomaticObservation(MapSnapshot snapshot)
     {
@@ -122,6 +193,7 @@ internal sealed partial class CommunicationMapWindow
         }
         int generation = _observationGeneration;
         _startingObservation = true;
+        _observationNeedsElevation = false;
         _observationNotice = "";
         UpdateObservationStatus();
         try
@@ -145,7 +217,8 @@ internal sealed partial class CommunicationMapWindow
         {
             if (!_closed && generation == _observationGeneration)
             {
-                _observationNotice = e is Win32Exception { NativeErrorCode: 5 or 1314 }
+                _observationNeedsElevation = e is Win32Exception { NativeErrorCode: 5 or 1314 };
+                _observationNotice = _observationNeedsElevation
                     ? "未観測：権限不足" : "未観測：開始できません";
             }
             AppLog.Warning("map.etw.start_failed", e);
@@ -219,6 +292,7 @@ internal sealed partial class CommunicationMapWindow
         ClearPulses();
         observer?.Dispose();
         _autoSession = false;
+        _observationNeedsElevation = false;
         _observationNotice = "";
         _recentTraffic.Clear();
         UpdateObservationStatus();

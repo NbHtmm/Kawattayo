@@ -25,6 +25,16 @@ internal static class DesktopEntry
             catch (Exception error) { File.WriteAllText(DesktopApp.SmokeReport, error.ToString()); return 1; }
         }
 #endif
+        if (args.FirstOrDefault() == MapObservationLaunch.Switch)
+        {
+            // 専用ウィンドウは本体のミューテックス、設定DB、通知、フックに触れない。
+            if (!MapObservationLaunch.TryParse(args, out var mapLaunch) || mapLaunch is null ||
+                !MapObservationLaunch.IsAdministrator()) return 1;
+            DesktopApp.ObservationLaunch = mapLaunch;
+            try { return Run([]); }
+            catch (Exception error) { WinDesktop.Message(error.Message); return 1; }
+        }
+
         // 旧版と同じ保存先のデータを二つのプロセスが同時に操作しない。
         using var mutex = new Mutex(false, @"Local\ShareFileWatch-v1");
         bool owner;
@@ -60,6 +70,7 @@ internal static class DesktopEntry
 
 internal sealed class DesktopApp : Application
 {
+    internal static MapObservationLaunch? ObservationLaunch;
 #if KAWATTAYO_SMOKE
     internal static string? SmokeFolder, SmokeReport;
 #endif
@@ -87,6 +98,12 @@ internal sealed class DesktopApp : Application
             }
             else
 #endif
+            if (ObservationLaunch is { } launch)
+            {
+                RequestedThemeVariant = launch.Dark ? Avalonia.Styling.ThemeVariant.Dark : Avalonia.Styling.ThemeVariant.Light;
+                desktop.MainWindow = new CommunicationMapWindow(observationLaunch: launch);
+            }
+            else
             {
                 var window = new DesktopWindow(CreateMonitor(AppContext.BaseDirectory), new WindowsAppPaths(AppContext.BaseDirectory).CreateCheckpoints());
                 desktop.MainWindow = window;
