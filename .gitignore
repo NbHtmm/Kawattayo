@@ -14,7 +14,8 @@ cache.sqlite3*
 *.pubxml*
 .env*
 *.pfx
-*.pem/bin-single/
+*.pem
+/bin-single/
 
 trial-workspace.sqlite3*
 trial-evidence/
