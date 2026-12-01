@@ -9,29 +9,13 @@ namespace ShareFileWatch;
 internal static class AppLog
 {
     private static AppLogWriter? _writer;
-    internal static string? DirectoryPath { get; } = ResolveDirectory();
-
-    private static string? ResolveDirectory()
-    {
-        try
-        {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return string.IsNullOrEmpty(local) ? null : Path.Combine(local, "Kawattayo", "logs");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return null;
-        }
-    }
+    internal const string DirectoryName = "logs";
 
     internal static IDisposable? Initialize()
     {
         try
         {
-            if (DirectoryPath is not { } directory)
-            {
-                return null;
-            }
+            string directory = Path.Combine(AppContext.BaseDirectory, DirectoryName);
             var writer = new AppLogWriter(Path.Combine(directory, "app.log"));
             if (Interlocked.CompareExchange(ref _writer, writer, null) is not null)
             {

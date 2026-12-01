@@ -18,6 +18,7 @@ internal sealed partial class TrialJson : JsonSerializerContext;
 internal sealed class TestWorkspaceStore(string directory)
 {
     // 共通設定と旧形式の試験票を読む。新規の実施記録は試験票ごとのDBに出す。
+    internal string PacketWorkDirectory => Path.Combine(directory, AppOwnedFiles.TrialPacketWorkDirectory);
     private string Database => Path.Combine(directory, AppOwnedFiles.TrialDatabase);
 
     internal TrialPreferences Preferences()

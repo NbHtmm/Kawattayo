@@ -4,11 +4,12 @@ internal sealed class AppOwnedFiles(string file, string database)
 {
     internal const string TrialDatabase = "trial-workspace.sqlite3";
     internal const string TrialEvidenceDirectory = "trial-evidence";
-    private readonly string _trialEvidence = Path.Combine(Path.GetDirectoryName(database)!, TrialEvidenceDirectory) + Path.DirectorySeparatorChar;
-    private readonly string _trialRestore = Path.Combine(Path.GetDirectoryName(database)!, RestoreCheckpoint.DirectoryName) + Path.DirectorySeparatorChar;
+    internal const string TrialPacketWorkDirectory = "trial-packet-work";
+    private readonly string[] _internalDirectories = [.. new[] { TrialEvidenceDirectory, RestoreCheckpoint.DirectoryName,
+        TrialPacketWorkDirectory, AppLog.DirectoryName }.Select(name => Path.Combine(Path.GetDirectoryName(database)!, name))];
+    private readonly string[] _atomicFiles = [Path.Combine(Path.GetDirectoryName(database)!, CommunicationMapSettings.FileName),
+        Path.Combine(Path.GetDirectoryName(database)!, UpdateHooks.FileName)];
     private readonly HashSet<string> __internalFiles = InternalFiles(file, database);
-    private static readonly string? LogDirectory = AppLog.DirectoryPath;
-    private static readonly string? LogPrefix = LogDirectory is null ? null : LogDirectory + Path.DirectorySeparatorChar;
 
     private static HashSet<string> InternalFiles(string file, string db)
     {
@@ -31,15 +32,18 @@ internal sealed class AppOwnedFiles(string file, string database)
     {
         var name = Path.GetFullPath(path);
         // 診断ログ自身を監視や収集に含めると、通知やフックを再発火させる可能性がある。
-        if (LogDirectory is not null && (string.Equals(Path.TrimEndingDirectorySeparator(name), LogDirectory, StringComparison.OrdinalIgnoreCase) ||
-            name.StartsWith(LogPrefix!, StringComparison.OrdinalIgnoreCase)))
-        {
-            return true;
-        }
-        if (__internalFiles.Contains(name) || name.StartsWith(_trialEvidence, StringComparison.OrdinalIgnoreCase) ||
-            name.StartsWith(_trialRestore, StringComparison.OrdinalIgnoreCase)) return true;
+        if (__internalFiles.Contains(name) || _internalDirectories.Any(directory =>
+            string.Equals(Path.TrimEndingDirectorySeparator(name), directory, StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) ||
+            _atomicFiles.Any(path => IsAtomicFile(name, path))) return true;
         string prefix = file + ".broken-";
         return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
             Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
     }
+
+    private static bool IsAtomicFile(string name, string path) =>
+        name.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+        (name.Length == path.Length + 37 && name.StartsWith(path + ".", StringComparison.OrdinalIgnoreCase) &&
+         name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+         Guid.TryParseExact(name.AsSpan(path.Length + 1, 32), "N", out _));
 }

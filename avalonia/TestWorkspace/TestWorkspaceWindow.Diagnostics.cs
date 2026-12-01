@@ -118,7 +118,7 @@ internal sealed partial class TestWorkspaceWindow
         _packetError = null;
         try
         {
-            var temporary = Path.GetFullPath(Path.GetTempPath());
+            var temporary = Path.GetFullPath(_store.PacketWorkDirectory);
             var stagingDisk = new DriveInfo(Path.GetPathRoot(temporary)!);
             if (stagingDisk.DriveType is not (DriveType.Fixed or DriveType.Ram))
             {
@@ -128,6 +128,11 @@ internal sealed partial class TestWorkspaceWindow
             if (stagingDisk.AvailableFreeSpace < options.RequiredFreeSpace)
             {
                 throw new IOException($"一時フォルダのドライブに {options.RequiredFreeSpace / PacketCaptureOptions.MiB} MiB以上の空きが必要です。");
+            }
+            for (string? part = temporary; part is not null; part = Path.GetDirectoryName(part))
+            {
+                if (Directory.Exists(part) && File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("リンクを経由するフォルダにはパケットを保存しません。");
             }
             var directory = Path.Combine(temporary, "Kawattayo-packets-" + Guid.NewGuid().ToString("N"));
             _packetCapture = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, directory, _lifetime.Token, options);

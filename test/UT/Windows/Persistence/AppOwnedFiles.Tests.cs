@@ -8,6 +8,11 @@ public sealed class AppOwnedFilesTests
     [InlineData("settings.json.bak")]
     [InlineData("settings.json.tmp")]
     [InlineData("cache.sqlite3")]
+    [InlineData("hooks.json")]
+    [InlineData("hooks.json.0123456789abcdef0123456789abcdef.tmp")]
+    [InlineData("communication-map.json")]
+    [InlineData("communication-map.json.0123456789abcdef0123456789abcdef.tmp")]
+    [InlineData("trial-packet-work/session/packets.etl")]
     [InlineData("cache.sqlite3-journal")]
     [InlineData("cache.sqlite3-WAL")]
     [InlineData("cache.sqlite3-shm")]
@@ -39,7 +44,7 @@ public sealed class AppOwnedFilesTests
     {
         var root = Path.GetFullPath("test-distribution");
         var files = new AppOwnedFiles(Path.Combine(root, "settings.json"), Path.Combine(root, "cache.sqlite3"));
-        var logs = Assert.IsType<string>(AppLog.DirectoryPath);
+        var logs = Path.Combine(root, AppLog.DirectoryName);
         Assert.True(files.Contains(logs));
         Assert.True(files.Contains(Path.Combine(logs, "app.log")));
         Assert.True(files.Contains(Path.Combine(logs, "app.log.1")));

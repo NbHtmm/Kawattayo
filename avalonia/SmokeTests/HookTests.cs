@@ -29,6 +29,15 @@ internal static class HookTests
         if (File.Exists(output)) throw new InvalidOperationException("A stale update launched a hook.");
         using var loaded = new UpdateHooks(folder, config);
         if (loaded.Get(id, folder)?.Arguments.Length != 2) throw new InvalidOperationException("Hook rules did not persist.");
+        var moved = Directory.CreateDirectory(Path.Combine(folder, "moved")).FullName;
+        string movedConfig = Path.Combine(moved, "hooks.json");
+        File.Copy(config, movedConfig);
+        using var relocated = new UpdateHooks(moved, movedConfig);
+        if (relocated.Draft(id, folder)?.Arguments.Length != 2 || relocated.Get(id, folder) is not null)
+            throw new InvalidOperationException("A copied profile must keep the draft without carrying automatic execution.");
+        relocated.Set(id, rule);
+        using var approved = new UpdateHooks(moved, movedConfig);
+        if (approved.Get(id, folder) is null) throw new InvalidOperationException("Explicit approval did not persist in the new folder.");
         VerifyInvalidLocalStorage(folder);
         service.Set(id, null);
         if (service.Get(id, folder) is not null) throw new InvalidOperationException("Hook was not disabled.");

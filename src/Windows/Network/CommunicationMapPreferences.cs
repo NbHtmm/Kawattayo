@@ -53,8 +53,8 @@ internal partial class MapPreferencesJson : JsonSerializerContext;
 /// @brief 表示オプション・表示名・グループをローカルに保存する。接続一覧やデータ本文は記録しない。
 internal static class CommunicationMapSettings
 {
-    private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Kawattayo", "communication-map.json");
+    internal const string FileName = "communication-map.json";
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, FileName);
 
     internal static CommunicationMapPreferences Load(string? path = null)
     {

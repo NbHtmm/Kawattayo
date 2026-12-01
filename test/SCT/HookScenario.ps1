@@ -111,10 +111,7 @@ function Invoke-SctUpdateHook([string]$Package,[string]$Work,[switch]$Negative,[
 }
 
 function Get-SctHookRulePath([string]$Profile) {
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Profile).ToUpperInvariant()))).Replace('-','') }
-    finally { $sha.Dispose() }
-    Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) "Kawattayo/Hooks/$key.json"
+    Join-Path $Profile "hooks.json"
 }
 
 function Open-SctHookDialog($Settings,$Process) {

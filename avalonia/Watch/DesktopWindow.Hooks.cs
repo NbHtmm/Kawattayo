@@ -9,8 +9,8 @@ internal sealed partial class DesktopWindow
 {
     private async Task ConfigureHook(WatchItem target, Window? owner = null)
     {
-        var rule = __monitor.Hooks.Get(target.Id, target.Path);
-        var use = new CheckBox { Content = "追加・更新時に実行する", IsChecked = rule is not null };
+        var rule = __monitor.Hooks.Draft(target.Id, target.Path);
+        var use = new CheckBox { Content = "追加・更新時に実行する", IsChecked = __monitor.Hooks.Get(target.Id, target.Path) is not null };
         var exe = new TextBox { Text = rule?.Executable, PlaceholderText = @"C:\Tools\Analyze.exe" };
         var args = new TextBox { Text = rule is null ? "" : string.Join(Environment.NewLine, rule.Arguments),
             AcceptsReturn = true, Height = 72, PlaceholderText = "固定引数を1行に1個（省略可）" };

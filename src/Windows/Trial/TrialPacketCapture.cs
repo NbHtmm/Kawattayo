@@ -310,8 +310,8 @@ internal sealed class TrialPacketCapture
 
     private static async Task<string> Run(ICommandRunner commands, string directory, string[] args, CancellationToken stop, TimeSpan? timeout = null)
     {
-        // 所有ディレクトリがまだない状態ではシステムの一時ディレクトリから照会する。
-        string cwd = Directory.Exists(directory) ? directory : Path.GetTempPath();
+        // 所有ディレクトリがまだない状態では Windows のシステムディレクトリから照会する。
+        string cwd = Directory.Exists(directory) ? directory : Environment.SystemDirectory;
         var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"), args, cwd);
         var result = await commands.RunAsync(command, timeout ?? TimeSpan.FromSeconds(10), stop,
             maxOutputCharacters: 32 * 1024).ConfigureAwait(false);

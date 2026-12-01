@@ -11,12 +11,17 @@ namespace ShareFileWatch;
 
 internal sealed record HookRule(string Target, string Executable, string[] Arguments, int WaitSeconds);
 
+internal sealed record HookSettings(Dictionary<Guid, HookRule> Rules, Dictionary<Guid, byte[]> Approvals);
+
 [JsonSerializable(typeof(Dictionary<Guid, HookRule>))]
+[JsonSerializable(typeof(HookRule))]
+[JsonSerializable(typeof(HookSettings))]
 internal sealed partial class HookJsonContext : JsonSerializerContext;
 
 internal interface IUpdateHooks : IDisposable
 {
     HookRule? Get(Guid id, string target);
+    HookRule? Draft(Guid id, string target) => Get(id, target);
     string Status(Guid id);
     void Set(Guid id, HookRule? rule);
     void Disable(Guid id);
@@ -25,7 +30,10 @@ internal interface IUpdateHooks : IDisposable
 
 internal sealed class UpdateHooks : IUpdateHooks
 {
+    internal const string FileName = "hooks.json";
     private readonly string file;
+    private readonly Dictionary<Guid, HookRule> drafts = [];
+    private readonly Dictionary<Guid, byte[]> approvals = [];
     private readonly ConcurrentDictionary<Guid, HookRule> rules;
     private readonly ConcurrentDictionary<Guid, string> results = new();
     private readonly CancellationTokenSource stop = new();
@@ -36,36 +44,100 @@ internal sealed class UpdateHooks : IUpdateHooks
 
     internal UpdateHooks(string profile, string? storage = null)
     {
-        // 共有や配布フォルダ内の settings.json を読み込むだけでは自動実行を有効にしない。
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(profile).ToUpperInvariant())));
-        file = storage ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Kawattayo", "Hooks", key + ".json");
+        file = Path.GetFullPath(storage ?? Path.Combine(profile, FileName));
+        rules = new();
         try
         {
-            using var input = File.OpenRead(file);
-            rules = new(JsonSerializer.Deserialize(input, HookJsonContext.Default.DictionaryGuidHookRule) ?? []);
+            var settings = Load(file, storage is null ? LegacyPath(profile) : null);
+            foreach (var entry in settings.Rules)
+            {
+                if (entry.Value is not { Arguments: not null, Executable: not null, Target: not null, WaitSeconds: >= 0 and <= 300 })
+                    continue;
+                drafts[entry.Key] = entry.Value;
+                if (settings.Approvals.TryGetValue(entry.Key, out var token) && token is { Length: > 0 and <= 4096 } &&
+                    HookApproval.Matches(file, entry.Key, entry.Value, token))
+                {
+                    rules[entry.Key] = entry.Value;
+                    approvals[entry.Key] = token;
+                }
+            }
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { rules = new(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        { rules = new(); loadError = "フック設定を読めません：" + error.Message; }
+        { loadError = "フック設定を読めません：" + error.Message; }
         runner = Task.Run(() => Run(stop.Token));
     }
 
+    private static string? LegacyPath(string profile)
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(local)) return null;
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(profile).ToUpperInvariant())));
+        return Path.Combine(local, "Kawattayo", "Hooks", key + ".json");
+    }
+
+    private static HookSettings Load(string file, string? legacy)
+    {
+        try
+        {
+            using var input = File.OpenRead(file);
+            if (input.Length > 4 * 1024 * 1024) throw new IOException("フック設定が大きすぎます。");
+            var settings = JsonSerializer.Deserialize(input, HookJsonContext.Default.HookSettings);
+            return settings is { Rules: not null, Approvals: not null } ? settings :
+                throw new IOException("フック設定の形式が不正です。");
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (legacy is null) return new([], []);
+            try
+            {
+                using var input = File.OpenRead(legacy);
+                if (input.Length > 4 * 1024 * 1024) throw new IOException("旧フック設定が大きすぎます。");
+                return new(JsonSerializer.Deserialize(input, HookJsonContext.Default.DictionaryGuidHookRule) ?? [], []);
+            }
+            catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException) { return new([], []); }
+        }
+    }
+
+    public HookRule? Draft(Guid id, string target) =>
+        drafts.TryGetValue(id, out var rule) && string.Equals(rule.Target, target, StringComparison.OrdinalIgnoreCase) ? rule : null;
+
     public HookRule? Get(Guid id, string target) =>
         rules.TryGetValue(id, out var rule) && string.Equals(rule.Target, target, StringComparison.OrdinalIgnoreCase) ? rule : null;
-    public string Status(Guid id) => results.GetValueOrDefault(id) ?? loadError ?? "実行履歴はありません。";
+    public string Status(Guid id) => results.GetValueOrDefault(id) ?? loadError ??
+        (drafts.ContainsKey(id) && !rules.ContainsKey(id) ? "未承認です。設定を確認し、有効にして保存してください。" : "実行履歴はありません。");
 
     public void Set(Guid id, HookRule? rule)
     {
         if (loadError is not null) throw new IOException(loadError);
         if (rule is not null) ValidateExecutable(rule.Executable);
-        var next = rules.ToDictionary(x => x.Key, x => x.Value);
-        if (rule is null) next.Remove(id); else next[id] = rule;
+        var next = new Dictionary<Guid, HookRule>(drafts);
+        var nextApprovals = new Dictionary<Guid, byte[]>(approvals);
+        if (rule is null)
+        {
+            next.Remove(id);
+            nextApprovals.Remove(id);
+        }
+        else
+        {
+            next[id] = rule;
+            nextApprovals[id] = HookApproval.Create(file, id, rule);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        DurableFile.Publish(file, DurableFile.WriteMode.Overwrite,
-            output => JsonSerializer.Serialize(output, next, HookJsonContext.Default.DictionaryGuidHookRule));
+        DurableFile.Publish(file, DurableFile.WriteMode.Overwrite, output =>
+            JsonSerializer.Serialize(output, new HookSettings(next, nextApprovals), HookJsonContext.Default.HookSettings));
 
-        if (rule is null) rules.TryRemove(id, out _); else rules[id] = rule;
+        if (rule is null)
+        {
+            drafts.Remove(id);
+            approvals.Remove(id);
+            rules.TryRemove(id, out _);
+        }
+        else
+        {
+            drafts[id] = rule;
+            approvals[id] = nextApprovals[id];
+            rules[id] = rule;
+        }
         results.TryRemove(id, out _);
     }
 

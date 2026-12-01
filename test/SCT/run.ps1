@@ -1,4 +1,4 @@
-﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
@@ -105,7 +105,7 @@ try {
         if ('かわったよ.exe' -cnotin $entryNames -or 'Kawattayo-cli.exe' -cnotin $entryNames) {
             throw 'Package is missing the GUI or CLI executable.'
         }
-        $stateNames = @('settings.json','settings.json.bak','cache.json','cache.sqlite3','cache.sqlite3-wal','cache.sqlite3-shm')
+        $stateNames = @('settings.json','settings.json.bak','communication-map.json','hooks.json','cache.json','cache.sqlite3','cache.sqlite3-wal','cache.sqlite3-shm')
         if (@($entryNames | Where-Object { $_ -in $stateNames }).Count -gt 0) {
             throw 'The package contains application state and cannot be used as a clean fixture.'
         }

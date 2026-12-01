@@ -66,7 +66,24 @@ function Invoke-SctCommonAppearance([string]$Package,[string]$Work) {
         $main = Wait-SctUi 'monitor after restart' { Get-SctMonitorWindow $p }
         Assert-SctAppearance $p.Id @($main) '#20242B'
     } finally { Stop-SctPreferenceFixture $p }
-    [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS common appearance in nine open windows, a newly opened settings dialog and after restart.')
+    # Copy only after the process has exited. Use the same packaged executable from the relocated path.
+    $relocated = Join-Path $Work 'relocated-app'
+    Copy-Item -LiteralPath ([IO.Path]::GetDirectoryName($exe)) -Destination $relocated -Recurse
+    $relocatedExe = Join-Path $relocated ([IO.Path]::GetFileName($exe))
+    $p = Start-SctUnreadApp $relocatedExe
+    try {
+        $main = Wait-SctUi 'monitor in relocated folder' { Get-SctMonitorWindow $p }
+        Assert-SctAppearance $p.Id @($main) '#20242B'
+        $relocatedLog = Join-Path $relocated 'logs/app.log'
+        $expected = ' ' + $p.Id + ' desktop.start'
+        [void](Wait-SctUi 'relocated app log' {
+            try { [IO.File]::ReadAllText($relocatedLog).Contains($expected) }
+            catch { $false }
+        })
+        Invoke-SctUiButton $main '閉じる'
+        if (!$p.WaitForExit(7000) -or $p.ExitCode -ne 0) { throw 'Cannot close relocated fixture.' }
+    } finally { Stop-SctPreferenceFixture $p }
+    [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),'PASS common appearance in nine open windows, after restart, and after relocation; new logs also stay in the relocated folder.')
 }
 
 function Assert-SctAppearance([int]$ProcessId,$Windows,[string]$Color) {
