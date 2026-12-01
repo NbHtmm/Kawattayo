@@ -74,6 +74,7 @@ internal sealed partial class CommunicationMapWindow
         VerifySameExecutableSlotsForSmoke(demo[1], group);
         await VerifyMovableMapPeersForSmoke(demo[0], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
+        await VerifyRoutingMatrixForSmoke(System.IO.Path.GetDirectoryName(screenshot)!);
     }
 
     private async Task VerifySelfHoverForSmoke(MapNode node)
