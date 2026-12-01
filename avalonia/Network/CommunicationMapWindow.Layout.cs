@@ -41,11 +41,13 @@ internal sealed partial class CommunicationMapWindow
         _zoomLabel.Text = $"{_zoom:P0}";
         UpdateBoundaryGrip();
         _scopeBackdrop?.InvalidateVisual();
+        Avalonia.Threading.Dispatcher.UIThread.Post(UpdateSelfHover, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     private void InstallMapInteractions(ScrollViewer view)
     {
         _mapViewport = view;
+        InstallSelfHover(view);
         view.ScrollChanged += (_, _) => _scopeBackdrop?.InvalidateVisual();
         view.AddHandler(PointerWheelChangedEvent, (_, e) =>
         {
@@ -148,6 +150,7 @@ internal sealed partial class CommunicationMapWindow
             IsHitTestVisible = false, IsVisible = node is not null, Opacity = .8 };
         _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview, resizeBox, boundaryEdge);
         AddAt(new Point(origin.X, origin.Y), preview);
+        UpdateSelfHover();
         e.Pointer.Capture(_canvas);
         e.Handled = true;
     }

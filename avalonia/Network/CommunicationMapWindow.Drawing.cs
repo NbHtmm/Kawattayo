@@ -33,7 +33,8 @@ internal sealed partial class CommunicationMapWindow
             if (_temporaryPositions.TryGetValue(node.Key, out var shifted)) positions.TryAdd(node.Key, shifted);
             if (_temporarySizes.TryGetValue(node.Key, out var resized)) sizes.TryAdd(node.Key, resized);
         }
-        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks,
+        var normal = WithoutSelfLinks(graph);
+        var drawing = CommunicationRoutes.Route(normal, _layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
             arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);
     }
@@ -45,6 +46,8 @@ internal sealed partial class CommunicationMapWindow
         _canvas.Children.Clear();
         _displayRoutes.Clear();
         _edgeHits.Clear();
+        _selfPins.Clear();
+        if (graph.Nodes.Length == 0) _selfOverlay.Children.Clear();
         UpdateScopeLayout(drawing.ExternalZoneStart);
         _canvas.Width = drawing.Width;
         _canvas.Height = drawing.Height;
@@ -54,13 +57,14 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
-        bool edgeSelected = graph.Edges.Any(e => e.Key == _selected);
+        bool edgeSelected = graph.Edges.Any(e => e.Key == _selected && e.LeftNode != e.RightNode);
         var routes = _preferences.Display.StraightOnly
             ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
             : MapLineBridges.Decorate(drawing);
-        var orderedEdges = graph.Edges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => e.Key == _selected).ToArray();
-        if (orderedEdges.Length < graph.Edges.Length)
-            AddAt(new Point(25, drawing.Height - 26), Hint($"配線できない接続: {graph.Edges.Length - orderedEdges.Length} 件"));
+        var normalEdges = graph.Edges.Where(e => e.LeftNode != e.RightNode).ToArray();
+        var orderedEdges = normalEdges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => e.Key == _selected).ToArray();
+        if (orderedEdges.Length < normalEdges.Length)
+            AddAt(new Point(25, drawing.Height - 26), Hint($"配線できない接続: {normalEdges.Length - orderedEdges.Length} 件"));
         foreach (var edge in orderedEdges)
         {
             var path = routes[edge.Key];
@@ -80,10 +84,13 @@ internal sealed partial class CommunicationMapWindow
                 AddEdgeHit(graph, edge, curve);
             }
         }
+        BuildSelfPinGeometry(graph, drawing);
+        _canvas.Children.Add(_selfOverlay);
         foreach (var node in graph.Nodes)
         {
             DrawNode(node, drawing.Boxes[node.Key]);
         }
+        RefreshSelfWireActivity(graph);
         UpdateTraceOverlay();
     }
 
@@ -264,13 +271,14 @@ internal sealed partial class CommunicationMapWindow
             var position = box.Pins[pin.Key];
             string key = PinSelection(node, pin);
             IBrush color = ProtocolBrush(pin.Protocol);
+            bool self = _selfPins.ContainsKey(key);
             var dot = new Button
             {
                 Width = 12, Height = 12, Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(self ? 1 : 6), BorderThickness = new Thickness(2),
                 BorderBrush = color, Background = MapBrush(_selected == key ? SelectionColor : CanvasSurface)
             };
-            ToolTip.SetTip(dot, $"{PinText(node, pin)} · {pin.Status}");
+            ToolTip.SetTip(dot, $"{PinText(node, pin)} · {pin.Status}" + (self ? " · 自プロセス内の通信" : ""));
             if (node.Pins.Length <= 8 && AliasKey(node, pin) is { } aliasKey &&
                 _preferences.Aliases.TryGetValue(aliasKey, out var alias))
             {
@@ -295,6 +303,7 @@ internal sealed partial class CommunicationMapWindow
                 AddAt(new Point(position.Point.X, position.Point.Y) + offset, caption);
             }
             AutomationProperties.SetName(dot, PinText(node, pin));
+            if (self) AutomationProperties.SetHelpText(dot, "自プロセス内の通信");
             dot.Click += (_, _) => Select(key);
             AddAt(new Point(position.Point.X - 6, position.Point.Y - 6), dot);
         }

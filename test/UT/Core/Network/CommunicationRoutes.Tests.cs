@@ -55,6 +55,29 @@ public sealed class CommunicationRoutesTests
     }
 
     [Fact]
+    public void SelfLinkRoute_RunsOutsideTheBoxBetweenOppositeSidesAndLoopsOnASinglePin()
+    {
+        var right = new MapPinPlacement(new(238, 130), MapPinSide.Right);
+        var left = new MapPinPlacement(new(100, 130), MapPinSide.Left);
+        var box = new MapBox(100, 100, 138, 60, new Dictionary<string, MapPinPlacement> { ["r"] = right, ["l"] = left });
+        var opposite = CommunicationRoutes.SelfLinkRoute(box, "r", "l");
+        Assert.Equal(right.Point, opposite[0]);
+        Assert.Equal(left.Point, opposite[^1]);
+        Assert.All(opposite.Zip(opposite.Skip(1)), segment =>
+        {
+            var a = segment.First;
+            var b = segment.Second;
+            Assert.True(Math.Max(a.X, b.X) <= box.X || Math.Min(a.X, b.X) >= box.X + box.Width ||
+                Math.Max(a.Y, b.Y) <= box.Y || Math.Min(a.Y, b.Y) >= box.Y + box.Height);
+        });
+
+        var loop = CommunicationRoutes.SelfLinkRoute(box, "r", "r");
+        Assert.Equal(right.Point, loop[0]);
+        Assert.Equal(right.Point, loop[^1]);
+        Assert.All(loop.Skip(1).SkipLast(1), point => Assert.True(point.X > box.X + box.Width));
+    }
+
+    [Fact]
     public void Route_SavedExternalPositionIsAbsoluteAndIsClampedToExternalArea()
     {
         const string host = "remote:192.0.2.30";

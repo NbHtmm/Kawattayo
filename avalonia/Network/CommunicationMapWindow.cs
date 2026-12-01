@@ -266,9 +266,13 @@ internal sealed partial class CommunicationMapWindow : Window
         _status.Text = (data.Incomplete ? "一部取得不可" : $"更新 {data.Observed:HH:mm:ss}") +
             (graph.Omitted == 0 ? "" : $" · 省略 {graph.Omitted} 件") + _preferencesNotice;
         _gateways.Text = data.Gateways.Length == 0 ? "OSのゲートウェイ：未取得" : "OSのゲートウェイ（経路の参考）: " + string.Join("  /  ", data.Gateways);
-        string signature = string.Join("|", graph.Nodes.Select(n => n.Key + ":" + n.Historical + ":" + string.Join(',', n.Pins.Select(p => p.Key + p.Status)))) +
-            ";" + string.Join("|", graph.Edges.Select(e => e.Key + ":" + e.Server + ":" + e.Data + ":" + e.IsIdle + ":" + e.IsHistorical + ":" +
+        string signature = string.Join("|", graph.Nodes.OrderBy(n => n.Key, StringComparer.Ordinal).Select(n =>
+                n.Key + ":" + n.Historical + ":" + n.MissingPath + ":" + string.Join(',',
+                    n.Pins.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + p.Status)))) +
+            ";" + string.Join("|", graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e =>
+                e.Key + ":" + (e.LeftNode == e.RightNode ? "" : $"{e.Server}:{e.Data}:{e.IsIdle}:{e.IsHistorical}:") +
                 string.Join(',', _bundles.Members(e).Select(m => m.Key))));
+        var previousGraph = _graph;
         _graph = graph;
         _mapCount.Text = graph.Nodes.Length == 0 ? "プロセス未選択" :
             $"プロセス {graph.Nodes.Count(n => n.Process is not null && !n.Historical)}   /   通信線 {graph.Edges.Length}";
@@ -278,6 +282,13 @@ internal sealed partial class CommunicationMapWindow : Window
             _lastRender = signature;
             DrawGraph(graph, reset);
             ShowSelection();
+        }
+        else
+        {
+            RefreshSelfWireActivity(graph);
+            var selectedSelf = graph.Edges.FirstOrDefault(e => e.Key == _selected && e.LeftNode == e.RightNode);
+            if (selectedSelf is not null && selectedSelf != previousGraph?.Edges.FirstOrDefault(e => e.Key == _selected))
+                ShowSelection();
         }
     }
 
@@ -292,7 +303,7 @@ internal sealed partial class CommunicationMapWindow : Window
                 _processList.SelectedItem = item;
                 return _graph?.Edges.Any(e => e.Server != MapServer.Unknown &&
                     e.LeftNode == e.RightNode && e.LeftPin.Contains("127.0.0.1", StringComparison.Ordinal)) == true &&
-                    _canvas.Children.OfType<Avalonia.Controls.Shapes.Polyline>().Any();
+                    _selfPins.Count > 0 && _selfOverlay.Children.Count == 0;
             }
             await Task.Delay(100);
         }

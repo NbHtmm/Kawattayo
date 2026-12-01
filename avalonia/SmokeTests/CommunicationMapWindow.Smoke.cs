@@ -19,7 +19,8 @@ internal sealed partial class CommunicationMapWindow
     {
         var graph = _graph ?? throw new InvalidOperationException("通信マップを描画できませんでした。");
         var node = graph.Nodes.Single(n => n.Process?.Pid == pid);
-        var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph));
+        await VerifySelfHoverForSmoke(node);
+        var drawing = CommunicationRoutes.Route(WithoutSelfLinks(graph), _layout.Place(WithoutSelfLinks(graph)));
         var box = drawing.Boxes[node.Key];
         var pins = node.Pins.Where(pin => listenerPorts.Contains(pin.Endpoint.Port)).ToArray();
         if (pins.Length != listenerPorts.Length)
@@ -73,6 +74,50 @@ internal sealed partial class CommunicationMapWindow
         VerifySameExecutableSlotsForSmoke(demo[1], group);
         await VerifyMovableMapPeersForSmoke(demo[0], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
+    }
+
+    private async Task VerifySelfHoverForSmoke(MapNode node)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var edge = _graph!.Edges.First(e => e.LeftNode == node.Key && e.RightNode == node.Key);
+        var key = node.Key + "/" + edge.LeftPin;
+        var dot = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) ==
+            PinText(node, node.Pins.Single(p => p.Key == edge.LeftPin)));
+        if (dot.CornerRadius.TopLeft >= 6 || _selfOverlay.Children.Count != 0)
+            throw new InvalidOperationException("自プロセスのピンの形または通常時の線の表示が正しくありません。");
+
+        var center = _selfPins[key].Center;
+        var pointer = new Pointer(44, PointerType.Mouse, true);
+        Move(dot, new(center.X, center.Y));
+        var line = _selfOverlay.Children.OfType<Polyline>().FirstOrDefault();
+        if (line is null || line.IsHitTestVisible)
+            throw new InvalidOperationException("自プロセスのピンにマウスを重ねても線が表示されません。");
+
+        var source = node.Pins.Single(p => p.Key == edge.LeftPin).Endpoint;
+        var destination = node.Pins.Single(p => p.Key == edge.RightPin).Endpoint;
+        var traffic = new MapTraffic(DateTimeOffset.UtcNow, node.Process!.Pid, edge.Protocol, source, destination, true, 8);
+        _recentTraffic.Add(traffic);
+        try
+        {
+            Render();
+            if (_graph!.Edges.Single(e => e.Key == edge.Key).Data == edge.Data || !_canvas.Children.Contains(dot))
+                throw new InvalidOperationException("自己通信の状態変化だけでピンが描き直されたか、状態が反映されません。");
+        }
+        finally
+        {
+            _recentTraffic.Remove(traffic);
+        }
+
+        Render(true);
+        if (!ReferenceEquals(line, _selfOverlay.Children.FirstOrDefault()))
+            throw new InvalidOperationException("監視更新でホバー中の通信線が消えるか描き直されます。");
+
+        Move(_canvas, new(3, 3));
+        if (_selfOverlay.Children.Count != 0)
+            throw new InvalidOperationException("ピンから離れても自プロセスの通信線が残っています。");
+
+        void Move(Control target, Point canvasPosition) => target.RaiseEvent(new PointerEventArgs(PointerMovedEvent,
+            target, pointer, this, _canvas.TranslatePoint(canvasPosition, this)!.Value, 1, new PointerPointProperties(), KeyModifiers.None));
     }
 
     /// @brief 保存操作の中核を実画面で呼び、セット切替・未検出・配線集約・ズームをまとめて確認する。
