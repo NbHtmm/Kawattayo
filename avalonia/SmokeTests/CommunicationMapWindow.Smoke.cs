@@ -256,7 +256,26 @@ internal sealed partial class CommunicationMapWindow
             throw new InvalidOperationException("登録を外した外部ホストまたは保存済みの配置が残っています。");
         _snapshot = snapshot;
         FillProcesses();
-        Render(true);
+        Render(true, reset: true);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+
+        var baseDrawing = _lastDrawing!;
+        var baseBox = baseDrawing.Boxes[peer.Key];
+        var resize = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == $"箱のサイズ変更: {peer.Name}");
+        if (Canvas.GetLeft(resize) + resize.Width > baseBox.X + baseBox.Width - 6 ||
+            Canvas.GetTop(resize) + resize.Height > baseBox.Y + baseBox.Height - 6)
+            throw new InvalidOperationException("箱のサイズ変更つまみがピンに重なっています。");
+        var gripPoint = new Point(Canvas.GetLeft(resize) + 10, Canvas.GetTop(resize) + 10);
+        int extraWidth = baseDrawing.ExternalZoneStart - baseBox.X - baseBox.Width + 80;
+        var savedBoundary = CurrentSetLayout!.Boundary;
+        DragForSmoke(resize, gripPoint, gripPoint + new Vector(extraWidth, 0));
+        var expanded = _lastDrawing!.Boxes[peer.Key];
+        if (expanded.X != baseBox.X || expanded.Width != baseBox.Width + extraWidth ||
+            _lastDrawing.ExternalZoneStart <= baseDrawing.ExternalZoneStart || CurrentSetLayout!.Boundary != savedBoundary)
+            throw new InvalidOperationException("未登録箱の拡大で箱の左端が動くか、境界幅を保存してしまいます。");
+        Render(true, reset: true);
+        if (_lastDrawing!.Boxes[peer.Key].Width != baseBox.Width)
+            throw new InvalidOperationException("表示を切り替えても一時的な箱のサイズが残ります。");
     }
 
     private void VerifySameExecutableSlotsForSmoke(MapProcess first, string group)

@@ -29,6 +29,7 @@ internal static partial class CommunicationRoutes
 {
     private const int Margin = 24, BoxWidth = 138, BoxHeight = 60, ColumnGap = 119, RowGap = 46;
     private const int PinInset = 12, PinPitch = 20;
+    private const int CrossingPenalty = 950, ManualRerouteLimit = 12;
     private static readonly int[] TrackOffsets = [20, 37, 54, 71];
 
     // 同じレーン・行の最大の箱に合わせ、サイズが変わっても通路の余白を保つ。
@@ -67,16 +68,26 @@ internal static partial class CommunicationRoutes
                 return new(manual, StraightRoutes(graph, manual), width, height, split);
             }
             var manualRoutes = new Dictionary<string, MapPoint[]>(StringComparer.Ordinal);
-            var laid = new List<Segment[]>();
-            foreach (var edge in graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal))
+            var laid = new Dictionary<string, Segment[]>(StringComparer.Ordinal);
+            var ordered = graph.Edges.OrderBy(e => e.Key, StringComparer.Ordinal).ToArray();
+            foreach (var edge in ordered)
             {
-                if (FindManualRoute(edge, manual, split, preferStraight, laid) is { } route)
-                {
-                    manualRoutes.Add(edge.Key, route);
-                    laid.Add(Segments(route));
-                }
+                if (FindManualRoute(edge, manual, split, preferStraight, laid.Values) is not { } route) continue;
+                manualRoutes.Add(edge.Key, route);
+                laid.Add(edge.Key, Segments(route));
             }
-            return new(manual, manualRoutes, width, height, split);
+            // 手動配置にも再配線を適用する。先に引いた線は、後の線との衝突が大きいものから見直す。
+            var worst = ordered.Where(e => laid.ContainsKey(e.Key))
+                .Select(e => (Edge: e, Cost: ConflictCost(laid[e.Key], laid.Where(p => p.Key != e.Key).Select(p => p.Value))))
+                .Where(item => item.Cost >= CrossingPenalty).OrderByDescending(item => item.Cost).Take(ManualRerouteLimit).ToArray();
+            foreach (var (edge, _) in worst)
+            {
+                laid.Remove(edge.Key);
+                var revised = FindManualRoute(edge, manual, split, preferStraight, laid.Values, manualRoutes[edge.Key])!;
+                manualRoutes[edge.Key] = revised;
+                laid[edge.Key] = Segments(revised);
+            }
+            return FitDrawing(manual, manualRoutes, width, height, split);
         }
         if (straightOnly)
         {
@@ -104,8 +115,23 @@ internal static partial class CommunicationRoutes
                 occupied.Add(edge.Key, current);
             }
         }
-        return new(boxes, routes, grid.Width, grid.Height, grid.ExternalZoneStart);
+        return FitDrawing(boxes, routes, grid.Width, grid.Height, grid.ExternalZoneStart);
     }
+
+    private static MapDrawing FitDrawing(Dictionary<string, MapBox> boxes, Dictionary<string, MapPoint[]> routes,
+        int width, int height, int boundary)
+    {
+        // 迂回レーンが箱の描画範囲をはみ出しても、線とその当たり判定を切らない。
+        foreach (var p in routes.Values.SelectMany(path => path))
+        {
+            width = Math.Max(width, p.X + Margin);
+            height = Math.Max(height, p.Y + Margin);
+        }
+        return new(boxes, routes, width, height, boundary);
+    }
+
+    private static bool LeavesFromPins(MapPoint[] path, MapPinPlacement a, MapPinPlacement b) =>
+        path.Length >= 2 && a.Faces(path[1]) && b.Faces(path[^2]);
 
     /// @brief 障害物や交差の検査をせず、2つのピンを1区間で結ぶ。
     private static Dictionary<string, MapPoint[]> StraightRoutes(MapGraph graph, Dictionary<string, MapBox> boxes)
@@ -259,8 +285,8 @@ internal static partial class CommunicationRoutes
         int bestCost = keep is null ? int.MaxValue : RouteCost(bestSegments, occupied.Values);
         foreach (var path in Candidates(a, b, grid, places[edge.LeftNode], places[edge.RightNode], preferStraight))
         {
-            // 同じ通信口に戻る候補が一点に縮んだ場合は、折り返す別候補を選ぶ。
-            if (path.Length < 2)
+            // 簡略化で線が潰れたり、ピンの面に沿って出入りしたりする候補は除く。
+            if (!LeavesFromPins(path, a, b))
             {
                 continue;
             }
@@ -449,7 +475,7 @@ internal static partial class CommunicationRoutes
             {
                 var v = Vertical ? this : other;
                 var h = Vertical ? other : this;
-                return v.A.X >= h.A.X && v.A.X <= h.B.X && h.A.Y >= v.A.Y && h.A.Y <= v.B.Y ? 950 : 0;
+                return v.A.X >= h.A.X && v.A.X <= h.B.X && h.A.Y >= v.A.Y && h.A.Y <= v.B.Y ? CrossingPenalty : 0;
             }
             if (Vertical && A.X == other.A.X)
             {
@@ -491,7 +517,7 @@ internal static partial class CommunicationRoutes
                 return 0;
             }
             long near = Cross(other.A, other.B, A), far = Cross(other.A, other.B, B);
-            return Math.Sign(start) * Math.Sign(end) <= 0 && Math.Sign(near) * Math.Sign(far) <= 0 ? 950 : 0;
+            return Math.Sign(start) * Math.Sign(end) <= 0 && Math.Sign(near) * Math.Sign(far) <= 0 ? CrossingPenalty : 0;
         }
 
         internal bool HitsAny(MapBox[] boxes)

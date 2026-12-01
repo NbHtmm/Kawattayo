@@ -77,6 +77,39 @@ public sealed class CommunicationRoutesTests
         Assert.All(loop.Skip(1).SkipLast(1), point => Assert.True(point.X > box.X + box.Width));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_ManualDenseRoutesLeaveAndEnterTheirPinFacesAndFitWithinCanvas(bool hybrid)
+    {
+        const string host = "remote:192.0.2.25";
+        var pins = Enumerable.Range(0, 8).Select(i => Pin($"p{i}", 1000 + i)).ToArray();
+        MapNode[] nodes = [new("a", "A", null, pins), new("b", "B", null, pins), new("c", "C", null, pins),
+            new(host, "Host", null, pins)];
+        MapEdge[] edges = [.. Enumerable.Range(0, 8).Select(i => new MapEdge($"e{i}", "a", pins[i].Key,
+            i < 4 ? "b" : "c", pins[7 - i].Key, MapServer.Unknown)), new("outside", "b", "p0", host, "p0", MapServer.Unknown)];
+        var graph = new MapGraph(nodes, edges, 0);
+        var drawing = CommunicationRoutes.Route(graph, new CommunicationMapLayout().Place(graph), hybrid, 630,
+            new Dictionary<string, MapPoint> { ["a"] = new(265, 250), ["b"] = new(65, 300), ["c"] = new(300, 60), [host] = new(710, 315) });
+        Assert.Equal(edges.Length, drawing.Routes.Count);
+        foreach (var edge in edges)
+        {
+            var path = drawing.Routes[edge.Key];
+            var left = drawing.Boxes[edge.LeftNode].Pins[edge.LeftPin];
+            var right = drawing.Boxes[edge.RightNode].Pins[edge.RightPin];
+            Assert.Equal(left.Point, path[0]);
+            Assert.Equal(right.Point, path[^1]);
+            Assert.True(left.Faces(path[1]));
+            Assert.True(right.Faces(path[^2]));
+            Assert.All(path, p =>
+            {
+                Assert.InRange(p.X, 0, drawing.Width - 1);
+                Assert.InRange(p.Y, 0, drawing.Height - 1);
+                if (edge.RightNode != host) Assert.True(p.X < drawing.ExternalZoneStart);
+            });
+        }
+    }
+
     [Fact]
     public void Route_SavedExternalPositionIsAbsoluteAndIsClampedToExternalArea()
     {

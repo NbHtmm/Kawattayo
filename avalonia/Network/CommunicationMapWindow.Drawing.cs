@@ -17,6 +17,7 @@ internal sealed partial class CommunicationMapWindow
         {
             _temporaryPositions.Clear();
             _temporarySizes.Clear();
+            _temporaryBoundary = null;
         }
         var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
         var sizes = new Dictionary<string, MapBoxSize>(StringComparer.Ordinal);
@@ -33,9 +34,11 @@ internal sealed partial class CommunicationMapWindow
             if (_temporaryPositions.TryGetValue(node.Key, out var shifted)) positions.TryAdd(node.Key, shifted);
             if (_temporarySizes.TryGetValue(node.Key, out var resized)) sizes.TryAdd(node.Key, resized);
         }
+        int? boundary = arrangement?.Boundary ?? _preferences.MapBoundary;
+        if (_temporaryBoundary is int expanded) boundary = Math.Max(boundary ?? _lastDrawing?.ExternalZoneStart ?? 0, expanded);
         var normal = WithoutSelfLinks(graph);
         var drawing = CommunicationRoutes.Route(normal, _layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
-            arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly, sizes);
+            boundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);
     }
 
@@ -340,9 +343,10 @@ internal sealed partial class CommunicationMapWindow
     {
         _selected = key;
         RefreshTimeline();
-        if (_graph is { } graph)
+        if (_graph is { } graph && _lastDrawing is { } drawing)
         {
-            DrawGraph(graph, false);
+            // 選択色の変更では、箱の配置やピン・経路を再計算しない。
+            DrawMapDrawing(graph, drawing);
         }
         ShowSelection();
     }

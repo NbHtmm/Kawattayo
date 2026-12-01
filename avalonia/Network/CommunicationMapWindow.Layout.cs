@@ -22,6 +22,7 @@ internal sealed partial class CommunicationMapWindow
     private Border? _boundaryGrip;
     private Dictionary<string, MapPoint> _temporaryPositions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MapBoxSize> _temporarySizes = new(StringComparer.Ordinal);
+    private int? _temporaryBoundary;
     private MapDrag? _mapDrag;
     private MapDrawing? _lastDrawing;
     private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview,
@@ -137,7 +138,8 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(grip, "右下の角をドラッグして箱のサイズを変更");
         grip.PointerPressed += (_, e) =>
             StartMapDrag(e, node.Key, new(box.X, box.Y), box.Width, box.Height, box);
-        AddAt(new(box.X + box.Width - 22, box.Y + box.Height - 22), grip);
+        // ピンの当たり判定が枠の内側に 6 DIP 入る。つまみは内側へさらに離す。
+        AddAt(new(box.X + box.Width - 28, box.Y + box.Height - 28), grip);
     }
 
     private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height, MapBox? resizeBox = null,
@@ -170,7 +172,17 @@ internal sealed partial class CommunicationMapWindow
         if (drag.Node is { } temporary && !_placementKeys.ContainsKey(temporary))
         {
             _temporaryPositions[temporary] = drag.ResizeBox is { } oldBox ? new(oldBox.X, oldBox.Y) : point;
-            if (drag.ResizeBox is { } resized) _temporarySizes[temporary] = GetDragSize(resized, current - drag.Start);
+            if (drag.ResizeBox is { } resized)
+            {
+                var size = GetDragSize(resized, current - drag.Start);
+                _temporarySizes[temporary] = size;
+                if (!IsExternalKey(temporary))
+                {
+                    // 未登録の箱を広げても左上を動かさず、必要な境界幅だけ一時的に確保する。
+                    _temporaryBoundary = Math.Min(MapSetLayout.MaxCoordinate,
+                        Math.Max(_temporaryBoundary ?? 0, resized.X + size.Width + CommunicationRoutes.ManualGap));
+                }
+            }
             return;
         }
         Dictionary<string, MapPoint>? shifted = null;
@@ -197,7 +209,7 @@ internal sealed partial class CommunicationMapWindow
         var previousLayout = CurrentSetLayout;
         var next = new MapSetLayout
         {
-            Boundary = previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
+            Boundary = previousLayout?.Boundary ?? (_temporaryBoundary is null ? _lastDrawing?.ExternalZoneStart : _preferences.MapBoundary),
             Positions = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Positions, StringComparer.OrdinalIgnoreCase),
             Sizes = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Sizes, StringComparer.OrdinalIgnoreCase)
         };
@@ -265,6 +277,7 @@ internal sealed partial class CommunicationMapWindow
         foreach (var (key, box) in previous.Boxes)
             if (IsExternalKey(key)) shifted[key] = new(box.X + delta, box.Y);
         _temporaryPositions = shifted;
+        _temporaryBoundary = null;
     }
 
     private void ResetMapArrangement()

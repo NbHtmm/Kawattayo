@@ -121,7 +121,7 @@ internal sealed partial class CommunicationMapWindow
                         !_temporaryPositions.ContainsKey(node.Key)) continue;
                     string key = IsExternal(node) ? node.Key :
                         MapSetLayout.Key(member, _instanceSlots.GetSlot(member, node.Process!));
-                    next.Boundary ??= drawing.ExternalZoneStart;
+                    next.Boundary ??= _temporaryBoundary is null ? drawing.ExternalZoneStart : _preferences.MapBoundary;
                     next.Positions[key] = MapSetLayout.Clamp(new(box.X, box.Y));
                     if (_temporarySizes.TryGetValue(node.Key, out var size)) next.Sizes[key] = size.Normalize();
                 }

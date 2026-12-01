@@ -132,7 +132,7 @@ internal static partial class CommunicationRoutes
     private static bool IsRemote(string key) => key.StartsWith("remote:", StringComparison.Ordinal);
 
     private static MapPoint[]? FindManualRoute(MapEdge edge, Dictionary<string, MapBox> boxes, int boundary, bool straight,
-        IEnumerable<Segment[]> occupied)
+        IEnumerable<Segment[]> occupied, MapPoint[]? keep = null)
     {
         var a = boxes[edge.LeftNode].Pins[edge.LeftPin];
         var b = boxes[edge.RightNode].Pins[edge.RightPin];
@@ -142,12 +142,12 @@ internal static partial class CommunicationRoutes
         var obstacles = boxes.Values.ToArray();
         bool Open(MapPoint p, MapPoint q) => p.X <= maxX && q.X <= maxX && !(p.X < q.X || (p.X == q.X && p.Y < q.Y)
                 ? new Segment(p, q, false, false) : new Segment(q, p, false, false)).HitsAny(obstacles);
-        MapPoint[]? best = null;
-        int bestCost = int.MaxValue;
+        MapPoint[]? best = keep;
+        int bestCost = keep is null ? int.MaxValue : RouteCost(Segments(keep), occupied);
         void TryPath(MapPoint[] path)
         {
             path = Simplify(path);
-            if (path.Length < 2 || path.Any(p => p.X > maxX)) return;
+            if (!LeavesFromPins(path, a, b) || path.Any(p => p.X > maxX)) return;
             var segments = Segments(path);
             if (segments.Any(s => s.HitsAny(obstacles))) return;
             int cost = RouteCost(segments, occupied);
@@ -195,7 +195,8 @@ internal static partial class CommunicationRoutes
                 }
                 path.Add(a.Point);
                 path.Reverse();
-                return Simplify(path.ToArray());
+                TryPath(path.ToArray());
+                return best;
             }
             foreach (var direction in directions)
             {
