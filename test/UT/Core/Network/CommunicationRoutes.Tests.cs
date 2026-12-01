@@ -31,6 +31,13 @@ public sealed class CommunicationRoutesTests
         Assert.All(local.Zip(local.Skip(1)), part =>
             Assert.True(part.First.X == part.Second.X || part.First.Y == part.Second.Y));
         Assert.Contains(layout.Routes["outside"], point => point.X > 560);
+        var resized = CommunicationRoutes.Route(new(nodes, edges, 0), before, false, 560, positions,
+            sizes: new Dictionary<string, MapBoxSize> { ["a"] = new(164, 99) });
+        var bigger = resized.Boxes["a"];
+        Assert.Equal(164, bigger.Width);
+        Assert.Equal(99, bigger.Height);
+        Assert.Equal(bigger.Pins["p"].Point, resized.Routes["local"][0]);
+        Assert.Equal(new MapBoxSize(138, 60), CommunicationRoutes.Resize(bigger, -1000, -1000));
         var straight = CommunicationRoutes.Route(new(nodes, edges, 0), before, false, 560, positions, straightOnly: true);
         Assert.All(straight.Routes.Values, route => Assert.Equal(2, route.Length));
         Assert.Equal(straight.Boxes["a"].Pins["p"].Point, straight.Routes["local"][0]);

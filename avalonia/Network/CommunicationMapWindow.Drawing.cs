@@ -14,14 +14,17 @@ internal sealed partial class CommunicationMapWindow
     {
         var arrangement = CurrentSetLayout;
         var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
+        var sizes = new Dictionary<string, MapBoxSize>(StringComparer.Ordinal);
         if (arrangement is not null)
         {
             var nodeByPlacement = _placementKeys.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
             foreach (var (key, position) in arrangement.Positions)
                 if (nodeByPlacement.TryGetValue(key, out var node)) positions.Add(node, position);
+            foreach (var (key, size) in arrangement.Sizes)
+                if (nodeByPlacement.TryGetValue(key, out var node)) sizes[node] = size;
         }
         var drawing = CommunicationRoutes.Route(graph, _layout.Place(graph, reset), _preferences.Display.PreferStraightLinks,
-            arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly);
+            arrangement?.Boundary ?? _preferences.MapBoundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);
     }
 
@@ -244,6 +247,7 @@ internal sealed partial class CommunicationMapWindow
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }
         AddAt(new Point(box.X, box.Y), button);
+        if (movable) DrawResizeGrip(node, box);
         foreach (var pin in node.Pins)
         {
             var position = box.Pins[pin.Key];

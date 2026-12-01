@@ -85,6 +85,10 @@ internal sealed partial class CommunicationMapWindow
         int boundary = _lastDrawing!.ExternalZoneStart;
         var grip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "内部・外部の境界");
         DragForSmoke(grip, new(boundary, 8), new(580, 8));
+        var beforeResize = _lastDrawing!.Boxes[controller.Key];
+        var resizeGrip = _canvas.Children.OfType<Border>().Single(b => AutomationProperties.GetName(b) == "箱のサイズ変更: Controller.exe");
+        var corner = new Point(beforeResize.X + beforeResize.Width - 10, beforeResize.Y + beforeResize.Height - 10);
+        DragForSmoke(resizeGrip, corner, corner + new Vector(36, 24));
         _preferences = CommunicationMapSettings.Load(OrganizationPath);
 
         ReloadGroups(null);
@@ -98,6 +102,8 @@ internal sealed partial class CommunicationMapWindow
         var box = drawing.Boxes[controller.Key];
         if (box.X != moved.X || box.Y != moved.Y || drawing.ExternalZoneStart != 580)
             throw new InvalidOperationException("保存したセットの座標または境界が復元されません。");
+        if (box.Width != beforeResize.Width + 36 || box.Height != beforeResize.Height + 24)
+            throw new InvalidOperationException("箱のサイズがドラッグ後に保存・復元されません。");
         if (!_graph!.Nodes.Any(n => n.MissingPath == demo[3].Path) ||
             !_canvas.Children.OfType<Button>().Any(b => AutomationProperties.GetName(b)?.Contains("未検出") == true))
             throw new InvalidOperationException("未検出の登録済みEXEが表示されません。");

@@ -95,6 +95,7 @@ public sealed class CommunicationMapPreferencesTests
             preferences.Groups[group] = [path];
             preferences.SetLayouts[group] = new() { Boundary = boundary };
             preferences.SetLayouts[group].Positions.Add(MapSetLayout.Key(path, 0), new(x, y));
+            preferences.SetLayouts[group].Sizes.Add(MapSetLayout.Key(path, 0), new(x + 100, y));
         }
         CommunicationMapSettings.Save(preferences, temporary.Path);
         var actual = CommunicationMapSettings.Load(temporary.Path);
@@ -104,6 +105,8 @@ public sealed class CommunicationMapPreferencesTests
         Assert.Equal(650, actual.SetLayouts["B"].Boundary);
         Assert.Equal(new MapPoint(120, 80), actual.SetLayouts["A"].Positions[MapSetLayout.Key(path, 0)]);
         Assert.Equal(new MapPoint(240, 160), actual.SetLayouts["B"].Positions[MapSetLayout.Key(path, 0)]);
+        Assert.Equal(new MapBoxSize(220, 80), actual.SetLayouts["A"].Sizes[MapSetLayout.Key(path, 0)]);
+        Assert.Equal(new MapBoxSize(340, 160), actual.SetLayouts["B"].Sizes[MapSetLayout.Key(path, 0)]);
     }
 
     private sealed class SettingsFixture : IDisposable

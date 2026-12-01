@@ -3,7 +3,7 @@ namespace ShareFileWatch;
 internal static partial class CommunicationRoutes
 {
     // 余白を確保しておけば、左右の区画内で箱を避けて引き直せる。
-    private const int ManualGap = 28;
+    internal const int ManualGap = 28;
 
     private static (Dictionary<string, MapBox> Boxes, int Boundary, int Width, int Height) ArrangeManual(
         MapGraph graph, Dictionary<string, MapBox> automatic, Grid grid, int? requestedBoundary,

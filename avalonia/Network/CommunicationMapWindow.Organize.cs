@@ -104,13 +104,17 @@ internal sealed partial class CommunicationMapWindow
             var previous = _preferences.Groups[name];
             _preferences.Groups[name] = members.Order(StringComparer.OrdinalIgnoreCase).ToArray();
             var layout = _preferences.SetLayouts.GetValueOrDefault(name);
-            var removed = layout?.Positions.Where(pair => remove && pair.Key.AsSpan(pair.Key.IndexOf('|') + 1)
-                .Equals(path.AsSpan(), StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+            bool BelongsToPath(string key) => remove && key.AsSpan(key.IndexOf('|') + 1)
+                .Equals(path.AsSpan(), StringComparison.OrdinalIgnoreCase);
+            var removed = layout?.Positions.Where(pair => BelongsToPath(pair.Key)).ToArray() ?? [];
+            var removedSizes = layout?.Sizes.Where(pair => BelongsToPath(pair.Key)).ToArray() ?? [];
             foreach (var position in removed) layout!.Positions.Remove(position.Key);
+            foreach (var size in removedSizes) layout!.Sizes.Remove(size.Key);
             if (!PersistOrganization())
             {
                 _preferences.Groups[name] = previous;
                 foreach (var position in removed) layout!.Positions[position.Key] = position.Value;
+                foreach (var size in removedSizes) layout!.Sizes[size.Key] = size.Value;
             }
             else
             {

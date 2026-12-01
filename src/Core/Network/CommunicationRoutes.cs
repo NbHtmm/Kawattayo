@@ -54,9 +54,9 @@ internal static partial class CommunicationRoutes
 
     internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places,
         bool preferStraight = true, int? boundary = null, IReadOnlyDictionary<string, MapPoint>? positions = null,
-        bool straightOnly = false)
+        bool straightOnly = false, IReadOnlyDictionary<string, MapBoxSize>? sizes = null)
     {
-        var (boxes, grid) = BuildBoxes(graph, places);
+        var (boxes, grid) = BuildBoxes(graph, places, sizes);
         if (boundary.HasValue || positions is { Count: > 0 })
         {
             var (manual, split, width, height) = ArrangeManual(graph, boxes, grid, boundary,
@@ -115,7 +115,8 @@ internal static partial class CommunicationRoutes
 
     /// @brief 接続相手を基準にピンの向きを決め、面ごとの必要寸法から箱と通路を作る。
     private static (Dictionary<string, MapBox> Boxes, Grid Grid) BuildBoxes(
-        MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places)
+        MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places,
+        IReadOnlyDictionary<string, MapBoxSize>? sizes)
     {
         var ends = graph.Edges.SelectMany(e => new[] { (Node: e.LeftNode, Pin: e.LeftPin, Peer: e.RightNode, PeerPin: e.RightPin),
             (Node: e.RightNode, Pin: e.RightPin, Peer: e.LeftNode, PeerPin: e.LeftPin) }).ToLookup(e => (e.Node, e.Pin));
@@ -145,6 +146,12 @@ internal static partial class CommunicationRoutes
             int PinsOn(MapPinSide side) => sides[(int)side].Length;
             int width = SpanForPins(BoxWidth, Math.Max(PinsOn(MapPinSide.Top), PinsOn(MapPinSide.Bottom)));
             int height = SpanForPins(BoxHeight, Math.Max(PinsOn(MapPinSide.Left), PinsOn(MapPinSide.Right)));
+            if (sizes?.TryGetValue(node.Key, out var requested) == true)
+            {
+                requested = requested.Normalize();
+                width = Math.Max(width, requested.Width);
+                height = Math.Max(height, requested.Height);
+            }
             widths[lane] = Math.Max(widths[lane], width);
             heights[slot] = Math.Max(heights[slot], height);
             plans.Add(node.Key, (width, height, sides));
@@ -165,6 +172,16 @@ internal static partial class CommunicationRoutes
             boxes.Add(node.Key, box);
         }
         return (boxes, grid);
+    }
+
+    /// @brief 縮小しても現在のピン同士の間隔とタイトルの寸法は確保する。
+    internal static MapBoxSize Resize(MapBox box, int deltaX, int deltaY)
+    {
+        var sides = box.Pins.Values.ToLookup(pin => pin.Side);
+        int minWidth = SpanForPins(BoxWidth, Math.Max(sides[MapPinSide.Top].Count(), sides[MapPinSide.Bottom].Count()));
+        int minHeight = SpanForPins(BoxHeight, Math.Max(sides[MapPinSide.Left].Count(), sides[MapPinSide.Right].Count()));
+        var requested = new MapBoxSize(box.Width + deltaX, box.Height + deltaY).Normalize();
+        return new(Math.Max(requested.Width, minWidth), Math.Max(requested.Height, minHeight));
     }
 
     private static int SpanForPins(int minimum, int count) =>

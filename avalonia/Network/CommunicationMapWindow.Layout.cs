@@ -16,7 +16,8 @@ internal sealed partial class CommunicationMapWindow
     private ScrollViewer? _mapViewport;
     private MapDrag? _mapDrag;
     private MapDrawing? _lastDrawing;
-    private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview);
+    private sealed record MapDrag(IPointer Pointer, string? Group, string? Node, MapPoint Origin, Point Start, Border Preview,
+        MapBox? ResizeBox);
 
     private MapSetLayout? CurrentSetLayout =>
         SelectedGroup is { } group ? _preferences.SetLayouts.GetValueOrDefault(group) : null;
@@ -43,9 +44,19 @@ internal sealed partial class CommunicationMapWindow
         _canvas.PointerMoved += (_, e) =>
         {
             if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
-            var point = DragPosition(drag, e.GetPosition(_canvas));
-            Canvas.SetLeft(drag.Preview, point.X);
-            if (drag.Node is not null) Canvas.SetTop(drag.Preview, point.Y);
+            var current = e.GetPosition(_canvas);
+            if (drag.ResizeBox is { } box)
+            {
+                var size = GetDragSize(box, current - drag.Start);
+                drag.Preview.Width = size.Width;
+                drag.Preview.Height = size.Height;
+            }
+            else
+            {
+                var point = DragPosition(drag, current);
+                Canvas.SetLeft(drag.Preview, point.X);
+                if (drag.Node is not null) Canvas.SetTop(drag.Preview, point.Y);
+            }
             e.Handled = true;
         };
         _canvas.PointerReleased += (_, e) =>
@@ -60,7 +71,7 @@ internal sealed partial class CommunicationMapWindow
             }
             else if (SelectedGroup == drag.Group)
             {
-                SaveMapDrag(drag, DragPosition(drag, current));
+                SaveMapDrag(drag, current);
             }
             Render(true);
             e.Handled = true;
@@ -79,14 +90,33 @@ internal sealed partial class CommunicationMapWindow
         return MapSetLayout.Clamp(new(drag.Origin.X + (int)Math.Round(delta.X), drag.Origin.Y + (int)Math.Round(delta.Y)));
     }
 
-    private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height)
+    private static MapBoxSize GetDragSize(MapBox box, Vector delta) =>
+        CommunicationRoutes.Resize(box, (int)Math.Round(delta.X), (int)Math.Round(delta.Y));
+
+    private void DrawResizeGrip(MapNode node, MapBox box)
+    {
+        var grip = new Border { Width = 20, Height = 20, Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.BottomRightCorner),
+            Child = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Geometry.Parse("M5,14 L14,5 M10,14 L14,10"),
+                Stroke = MapBrush(Muted), StrokeThickness = 1.5, IsHitTestVisible = false
+            } };
+        AutomationProperties.SetName(grip, $"箱のサイズ変更: {NodeDisplayName(node)}");
+        ToolTip.SetTip(grip, "右下の角をドラッグして箱のサイズを変更");
+        grip.PointerPressed += (_, e) =>
+            StartMapDrag(e, node.Key, new(box.X, box.Y), box.Width, box.Height, box);
+        AddAt(new(box.X + box.Width - 22, box.Y + box.Height - 22), grip);
+    }
+
+    private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height, MapBox? resizeBox = null)
     {
         if (_preferencesBlocked || _mapDrag is not null || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             return;
         var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
             IsHitTestVisible = false, Opacity = .8 };
-        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview);
+        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview, resizeBox);
         AddAt(new Point(origin.X, origin.Y), preview);
         e.Pointer.Capture(_canvas);
         e.Handled = true;
@@ -100,8 +130,9 @@ internal sealed partial class CommunicationMapWindow
         if (drag.Pointer.Captured == _canvas) drag.Pointer.Capture(null);
     }
 
-    private void SaveMapDrag(MapDrag drag, MapPoint point)
+    private void SaveMapDrag(MapDrag drag, Point current)
     {
+        var point = DragPosition(drag, current);
         if (drag.Group is not { } group)
         {
             if (drag.Node is not null) return;
@@ -112,8 +143,12 @@ internal sealed partial class CommunicationMapWindow
         }
 
         var previousLayout = CurrentSetLayout;
-        var next = new MapSetLayout { Boundary = previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
-            Positions = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Positions, StringComparer.OrdinalIgnoreCase) };
+        var next = new MapSetLayout
+        {
+            Boundary = previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
+            Positions = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Positions, StringComparer.OrdinalIgnoreCase),
+            Sizes = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Sizes, StringComparer.OrdinalIgnoreCase)
+        };
         if (_lastDrawing is { } drawing)
         {
             foreach (var (nodeKey, placementKey) in _placementKeys)
@@ -122,6 +157,15 @@ internal sealed partial class CommunicationMapWindow
         }
         if (drag.Node is { } node && _placementKeys.TryGetValue(node, out var key))
         {
+            if (drag.ResizeBox is { } box)
+            {
+                var size = GetDragSize(box, current - drag.Start);
+                next.Sizes[key] = size.Normalize();
+                point = new(box.X, box.Y);
+                // 拡大時は箱の左上を動かさず、必要な分だけ内部エリアを広げる。
+                next.Boundary = Math.Min(MapSetLayout.MaxCoordinate,
+                    Math.Max(next.Boundary ?? 0, box.X + size.Width + CommunicationRoutes.ManualGap));
+            }
             var ordered = new Dictionary<string, MapPoint>(StringComparer.OrdinalIgnoreCase) { [key] = point };
             foreach (var (otherKey, otherPoint) in next.Positions) ordered.TryAdd(otherKey, otherPoint);
             next = next with { Positions = ordered };

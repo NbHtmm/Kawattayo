@@ -78,6 +78,9 @@ internal static class CommunicationMapSettings
         }
         foreach (var layout in prefs.SetLayouts.Values)
         {
+            layout.Sizes ??= new(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in layout.Sizes.Keys.ToArray())
+                layout.Sizes[key] = layout.Sizes[key].Normalize();
             foreach (var key in layout.Positions.Keys.ToArray())
                 layout.Positions[key] = MapSetLayout.Clamp(layout.Positions[key]);
         }
