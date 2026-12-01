@@ -93,7 +93,7 @@ public sealed class TrialPacketCaptureTests
     }
 
     [Fact]
-    public async Task SelectedFlow_InstallsOneRuleAndRejectsConcurrentCapture()
+    public async Task SelectedFlows_InstallOneRulePerFlowAndRejectConcurrentCapture()
     {
         string root = Directory.CreateTempSubdirectory("trial-map-packet-").FullName;
         try
@@ -102,11 +102,15 @@ public sealed class TrialPacketCaptureTests
             var other = new FakeRunner();
             var flow = PacketCaptureFlow.Create(new(System.Net.IPAddress.Loopback, 51000),
                 new(System.Net.IPAddress.Loopback, 8080), "TCP")!;
-            var capture = await TrialPacketCapture.Start(runner, Path.Combine(root, "staging"), CancellationToken.None, flow: flow);
+            var otherFlow = PacketCaptureFlow.Create(new(System.Net.IPAddress.Loopback, 52000),
+                new(System.Net.IPAddress.Loopback, 9000), "UDP")!;
+            var capture = await TrialPacketCapture.Start(runner, Path.Combine(root, "staging"), CancellationToken.None, flows: [flow, otherFlow, flow]);
             try
             {
-                var args = Assert.Single(runner.Record, entry => entry[0] == "filter" && entry[1] == "add");
-                Assert.Equal(new[] { "-i", "127.0.0.1", "-p", "51000", "8080", "-t", "TCP" }, args.Skip(3));
+                var rules = runner.Record.Where(entry => entry[0] == "filter" && entry[1] == "add").ToArray();
+                Assert.Equal(2, rules.Length);
+                Assert.Equal(new[] { "-i", "127.0.0.1", "-p", "51000", "8080", "-t", "TCP" }, rules[0].Skip(3));
+                Assert.Equal(new[] { "-i", "127.0.0.1", "-p", "52000", "9000", "-t", "UDP" }, rules[1].Skip(3));
                 await Assert.ThrowsAsync<IOException>(() =>
                     TrialPacketCapture.Start(other, Path.Combine(root, "other"), CancellationToken.None));
                 Assert.Empty(other.Record);
@@ -119,6 +123,29 @@ public sealed class TrialPacketCaptureTests
             Assert.Single(runner.Record, entry => entry[0] == "filter" && entry[1] == "remove");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task Start_RejectsEmptyAndOversizedFlowSetsBeforeRunningCommands()
+    {
+        var runner = new FakeRunner();
+        var many = Enumerable.Range(1, TrialPacketCapture.MaxFlowFilters + 1).Select(i =>
+            PacketCaptureFlow.Create(new(System.Net.IPAddress.Loopback, 50000 + i),
+                new(System.Net.IPAddress.Loopback, 8080), "TCP")!).ToArray();
+        await Assert.ThrowsAsync<ArgumentException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None, flows: []));
+        await Assert.ThrowsAsync<ArgumentException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None, flows: many));
+        Assert.Empty(runner.Record);
+    }
+
+    [Fact]
+    public void OnlyOwnedFilters_AllowsPartialCleanupButNotForeignOrDuplicateRows()
+    {
+        const string one = "Packet Filters:\n # Name Port\n - ---- ----\n 1 first 443";
+        Assert.True(TrialPacketCapture.OnlyOwnedFilters(one + "\n 2 second 443", ["first", "second"]));
+        Assert.False(TrialPacketCapture.OnlyOwnedFilters(one, ["first", "second"]));
+        Assert.True(TrialPacketCapture.OnlyOwnedFilters(one, ["first", "second"], allowPartial: true));
+        Assert.False(TrialPacketCapture.OnlyOwnedFilters(one + "\n 2 foreign 443", ["first", "second"], allowPartial: true));
+        Assert.False(TrialPacketCapture.OnlyOwnedFilters(one + "\n 2 first 443", ["first", "second"], allowPartial: true));
     }
 
     [Fact]
@@ -196,7 +223,7 @@ public sealed class TrialPacketCaptureTests
         internal bool ConversionFails { get; init; }
         internal string? FilterAfterStart { get; init; }
         internal string? Log { get; set; }
-        internal string? Owned { get; set; }
+        private readonly List<string> _owned = [];
         internal bool Stopped { get; set; }
         internal bool ForeignOnStop { get; init; }
 
@@ -220,14 +247,16 @@ public sealed class TrialPacketCaptureTests
 
         private string ReadFilters()
         {
-            if (Owned is null) { return Log is null ? FilterText : FilterAfterStart ?? FilterText; }
-            return $"Packet Filters:\n # Name Port\n - ---- ----\n 1 {Owned} 443" +
-                (Stopped && ForeignOnStop ? "\n 2 foreign 53" : "");
+            if (_owned.Count == 0) { return Log is null ? FilterText : FilterAfterStart ?? FilterText; }
+            var rows = _owned.Select((name, index) => $"\n {index + 1} {name} 443");
+            return "Packet Filters:\n # Name Port\n - ---- ----" + string.Concat(rows) +
+                (Stopped && ForeignOnStop ? $"\n {_owned.Count + 1} foreign 53" : "");
         }
 
         private CommandResult SetFilter(string? name)
         {
-            Owned = name;
+            if (name is null) _owned.Clear();
+            else _owned.Add(name);
             return new(0, "", "");
         }
 

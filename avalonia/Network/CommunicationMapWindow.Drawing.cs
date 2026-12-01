@@ -60,19 +60,19 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
-        bool edgeSelected = graph.Edges.Any(e => e.Key == _selected && e.LeftNode != e.RightNode);
+        bool edgeSelected = graph.Edges.Any(e => IsLineSelected(e.Key) && e.LeftNode != e.RightNode);
         var routes = _preferences.Display.StraightOnly
             ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
             : MapLineBridges.Decorate(drawing);
         var normalEdges = graph.Edges.Where(e => e.LeftNode != e.RightNode).ToArray();
-        var orderedEdges = normalEdges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => e.Key == _selected).ToArray();
+        var orderedEdges = normalEdges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => IsLineSelected(e.Key)).ToArray();
         if (orderedEdges.Length < normalEdges.Length)
             AddAt(new Point(25, drawing.Height - 26), Hint($"配線できない接続: {normalEdges.Length - orderedEdges.Length} 件"));
         foreach (var edge in orderedEdges)
         {
             var path = routes[edge.Key];
             _displayRoutes.Add(edge.Key, path.Points);
-            DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], edgeSelected && edge.Key != _selected);
+            DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], edgeSelected && !IsLineSelected(edge.Key));
         }
         // アーチが選択順で変化しないよう、すべての通常線を描いた後で重ねる。
         foreach (var edge in orderedEdges)
@@ -83,7 +83,7 @@ internal sealed partial class CommunicationMapWindow
                 string background = _externalToggle.IsChecked == true && bridge[0].X >= drawing.ExternalZoneStart
                     ? RemoteZone : LocalZone;
                 AddEdgeStroke(curve, MapBrush(background), 8);
-                DrawEdgeStroke(edge, curve, edgeSelected && edge.Key != _selected);
+                DrawEdgeStroke(edge, curve, edgeSelected && !IsLineSelected(edge.Key));
                 AddEdgeHit(graph, edge, curve);
             }
         }
@@ -117,7 +117,7 @@ internal sealed partial class CommunicationMapWindow
         {
             color = new SolidColorBrush(brush.Color, 0.72);
         }
-        bool selected = _selected == edge.Key;
+        bool selected = IsLineSelected(edge.Key);
         // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
         if (selected)
         {
@@ -135,7 +135,7 @@ internal sealed partial class CommunicationMapWindow
         {
             if (args.GetCurrentPoint(hit).Properties.IsLeftButtonPressed)
             {
-                Select(edge.Key);
+                Select(edge.Key, args.KeyModifiers.HasFlag(KeyModifiers.Control));
                 args.Handled = true;
             }
         };
@@ -339,9 +339,29 @@ internal sealed partial class CommunicationMapWindow
 
     private static string PinSelection(MapNode node, MapPin pin) => node.Key + "/" + pin.Key;
 
-    private void Select(string key)
+    private readonly HashSet<string> _selectedLines = new(StringComparer.Ordinal);
+
+    private bool IsLineSelected(string key) => _selected == key || _selectedLines.Contains(key);
+
+    private void Select(string key, bool extend = false)
     {
-        _selected = key;
+        if (extend && _graph?.Edges.Any(e => e.Key == key) == true)
+        {
+            if (_selected is { } primary && _graph.Edges.Any(e => e.Key == primary))
+                _selectedLines.Add(primary);
+            if (_selectedLines.Add(key))
+                _selected = key;
+            else
+            {
+                _selectedLines.Remove(key);
+                _selected = _selectedLines.LastOrDefault();
+            }
+        }
+        else
+        {
+            _selectedLines.Clear();
+            _selected = key;
+        }
         RefreshTimeline();
         if (_graph is { } graph && _lastDrawing is { } drawing)
         {
@@ -358,7 +378,17 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-        var edge = graph.Edges.FirstOrDefault(e => e.Key == _selected);
+        var lines = graph.Edges.Where(e => IsLineSelected(e.Key)).ToArray();
+        if (lines.Length > 1)
+        {
+            _details.Children.Add(SectionTitle($"通信線を {lines.Length} 本選択中"));
+            AddPacketCaptureAction(graph, lines);
+            _details.Children.Add(Hint("Ctrl＋クリックで追加・解除できます。"));
+            foreach (var line in lines)
+                _details.Children.Add(new SelectableTextBlock { Text = EdgeEndpoints(graph, line), TextWrapping = TextWrapping.Wrap });
+            return;
+        }
+        var edge = lines.FirstOrDefault();
         if (edge is not null)
         {
             ShowEdge(graph, edge);
@@ -368,7 +398,7 @@ internal sealed partial class CommunicationMapWindow
             _selected?.StartsWith(n.Key + "/", StringComparison.Ordinal) == true);
         if (node is null)
         {
-            _details.Children.Add(Hint("箱・ピン・線を選ぶと、接続先やポートの詳細が表示されます。"));
+            _details.Children.Add(Hint("箱・ピン・線を選ぶと詳細が表示されます。Ctrl＋クリックで線を複数選択できます。"));
             return;
         }
         _details.Children.Add(Hint(NodeScope(node)));
@@ -462,6 +492,6 @@ internal sealed partial class CommunicationMapWindow
         _details.Children.Add(Label(EdgeActivity(edge)));
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
             "矢印は観測した送受信の向きです。"));
-        AddPacketCaptureAction(graph, edge);
+        AddPacketCaptureAction(graph, [edge]);
     }
 }

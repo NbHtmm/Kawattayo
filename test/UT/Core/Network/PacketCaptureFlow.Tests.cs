@@ -27,6 +27,19 @@ public sealed class PacketCaptureFlowTests
         Assert.Equal("127.0.0.1", mapped.LeftAddress);
     }
 
+    [Fact]
+    public void Combine_UnionsTcpAndUdpWithoutDuplicatesOrMixingEndpointPorts()
+    {
+        var a = new IPEndPoint(IPAddress.Loopback, 8080);
+        var b = new IPEndPoint(IPAddress.Loopback, 50000);
+        var tcp = PacketCaptureFlow.Create(a, b, "TCP")!;
+        var reverse = PacketCaptureFlow.Create(b, a, "TCP")!;
+        var udp = PacketCaptureFlow.Create(a, b, "UDP")!;
+        Assert.Equal($"({tcp.CaptureFilter()}) or ({udp.CaptureFilter()})", PacketCaptureFlow.Combine([tcp, reverse, udp], live: true));
+        Assert.Equal($"({tcp.DisplayFilter()}) || ({udp.DisplayFilter()})", PacketCaptureFlow.Combine([tcp, reverse, udp], live: false));
+        Assert.Throws<ArgumentException>(() => PacketCaptureFlow.Combine([], live: true));
+    }
+
     [Theory]
     [InlineData("0.0.0.0", "127.0.0.1", 4000, "UDP")]
     [InlineData("::", "::1", 4000, "UDP")]

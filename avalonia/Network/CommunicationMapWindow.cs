@@ -63,6 +63,7 @@ internal sealed partial class CommunicationMapWindow : Window
             if (ReferenceEquals(args.Source, _canvas) && args.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             {
                 _selected = null;
+                _selectedLines.Clear();
                 Render(true);
             }
         };
@@ -274,6 +275,12 @@ internal sealed partial class CommunicationMapWindow : Window
                 string.Join(',', _bundles.Members(e).Select(m => m.Key))));
         var previousGraph = _graph;
         _graph = graph;
+        if (_selectedLines.Count != 0)
+        {
+            var keys = graph.Edges.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+            _selectedLines.IntersectWith(keys);
+            if (_selected is not null && !keys.Contains(_selected)) _selected = _selectedLines.LastOrDefault();
+        }
         _mapCount.Text = graph.Nodes.Length == 0 ? "プロセス未選択" :
             $"プロセス {graph.Nodes.Count(n => n.Process is not null && !n.Historical)}   /   通信線 {graph.Edges.Length}";
         RefreshTimeline();

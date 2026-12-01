@@ -181,7 +181,7 @@ internal sealed partial class CommunicationMapWindow
         if (!drawing.Routes.TryGetValue(bundle.Key, out var route) || route[0] != box.Pins[bundle.LeftPin].Point)
             throw new InvalidOperationException("集約した通信線が移動後のピンに接続されません。");
         Select(bundle.Key);
-        await VerifyCaptureDialogForSmoke();
+        await VerifyCaptureDialogForSmoke(bundle.Key);
         var wheelTarget = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
         VerifyWheelZoomForSmoke(wheelTarget);
         await VerifyMapHitTargetsForSmoke();
@@ -202,9 +202,20 @@ internal sealed partial class CommunicationMapWindow
         _preferences.Display = _preferences.Display with { StraightOnly = false };
     }
 
-    /// @brief 選択した集約線から実画面を開き、宛先の2ポートが別の選択肢になることを確かめる。
-    private async Task VerifyCaptureDialogForSmoke()
+    /// @brief Ctrl＋クリックで複数線を選び、集約内訳も含めた取得画面を確かめる。
+    private async Task VerifyCaptureDialogForSmoke(string bundled)
     {
+        var extra = _graph!.Edges.First(e => e.Key != bundled).Key;
+        CtrlClick(extra);
+        if (!_selectedLines.SetEquals([bundled, extra]))
+            throw new InvalidOperationException("Ctrl＋クリックで通信線を追加できません。");
+        CtrlClick(extra);
+        if (_selected != bundled || _selectedLines.Contains(extra))
+            throw new InvalidOperationException("Ctrl＋クリックで通信線を解除できません。");
+        CtrlClick(extra);
+        Render(true);
+        if (!_selectedLines.SetEquals([bundled, extra]))
+            throw new InvalidOperationException("再描画で選択した線が失われます。");
         var button = _details.Children.OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "MapCaptureSelectedLine");
         button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         var desktop = Application.Current!.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
@@ -213,13 +224,29 @@ internal sealed partial class CommunicationMapWindow
         {
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var form = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
-            var choices = form.Children.OfType<ComboBox>().Single(c => AutomationProperties.GetAutomationId(c) == "MapPacketCaptureFlow");
-            var values = choices.Items.OfType<string>().ToArray();
-            if (values.Length != 2 || !values.Any(value => value.EndsWith(":443", StringComparison.Ordinal)) ||
+            var targets = (StackPanel)form.Children.OfType<ScrollViewer>().Single().Content!;
+            var choices = targets.Children.OfType<CheckBox>().ToArray();
+            var values = choices.Select(c => c.Content?.ToString() ?? "").ToArray();
+            if (values.Length != 3 || choices.Any(c => c.IsChecked != true) ||
+                !values.Any(value => value.EndsWith(":443", StringComparison.Ordinal)) ||
                 !values.Any(value => value.EndsWith(":80", StringComparison.Ordinal)))
-                throw new InvalidOperationException("集約された通信線の取得対象を個別に選べません。");
+                throw new InvalidOperationException("複数線と集約内訳をまとめて取得対象にできません。");
+            foreach (var choice in choices) choice.IsChecked = false;
+            if (form.Children.OfType<Button>().Single(b => Equals(b.Content, "Wiresharkでライブ取得を設定")).IsEnabled)
+                throw new InvalidOperationException("取得対象なしでWiresharkを開始できてしまいます。");
         }
         finally { dialog.Close(); }
+        Select(bundled);
+        if (_selectedLines.Count != 0 || _selected != bundled)
+            throw new InvalidOperationException("通常選択で複数選択が解除されません。");
+
+        void CtrlClick(string key)
+        {
+            var hit = _edgeHits.First(pair => pair.Value == key).Key;
+            var pointer = new Pointer(46, PointerType.Mouse, true);
+            var pressed = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+            hit.RaiseEvent(new PointerPressedEventArgs(hit, pointer, this, new Point(10, 10), 0, pressed, KeyModifiers.Control));
+        }
     }
 
     private async Task VerifyMovableMapPeersForSmoke(MapProcess peer, string group)

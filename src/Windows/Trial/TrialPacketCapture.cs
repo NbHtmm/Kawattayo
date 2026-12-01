@@ -8,33 +8,34 @@ namespace ShareFileWatch;
 internal sealed class TrialPacketCapture
 {
     private const string Stem = "packets";
+    internal const int MaxFlowFilters = 32;
     private static readonly SemaphoreSlim SessionGate = new(1);
     private readonly PacketCaptureOptions _options;
-    private readonly string? _filterName;
+    private readonly string[] _filterNames;
     private readonly ICommandRunner _commands;
     private readonly string _directory;
     private readonly TaskCompletionSource _finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task<(string? Limit, string StopOutput)> _capture;
 
-    private TrialPacketCapture(ICommandRunner commands, string directory, PacketCaptureOptions options, string? filterName)
+    private TrialPacketCapture(ICommandRunner commands, string directory, PacketCaptureOptions options, string[] filterNames)
     {
         _commands = commands;
         _directory = directory;
         _options = options;
-        _filterName = filterName;
+        _filterNames = filterNames;
         _capture = MonitorWithGate();
     }
 
     /// @brief 他のPktmonセッションやフィルターは変更しない。状態を識別できない場合も開始しない。
     internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop,
-        PacketCaptureOptions? settings = null, PacketCaptureFlow? flow = null)
+        PacketCaptureOptions? settings = null, IReadOnlyList<PacketCaptureFlow>? flows = null)
     {
         // アプリ内の試験ワークスペースと通信マップが、同時にシステム共用設定を書かないようにする。
         if (!SessionGate.Wait(0, stop))
             throw new IOException("このアプリの別のパケット取得が動作中です。");
         try
         {
-            return await StartExclusive(commands, directory, stop, settings, flow).ConfigureAwait(false);
+            return await StartExclusive(commands, directory, stop, settings, flows).ConfigureAwait(false);
         }
         catch
         {
@@ -50,12 +51,16 @@ internal sealed class TrialPacketCapture
     }
 
     private static async Task<TrialPacketCapture> StartExclusive(ICommandRunner commands, string directory, CancellationToken stop,
-        PacketCaptureOptions? settings, PacketCaptureFlow? flow)
+        PacketCaptureOptions? settings, IReadOnlyList<PacketCaptureFlow>? flows)
     {
         var options = (settings ?? new()).Validate();
-        if (flow is not null && options.HasFilters)
+        if (flows is not null && options.HasFilters)
             throw new ArgumentException("通信線と任意のフィルターを同時には指定できません。");
-        string? filterName = options.HasFilters || flow is not null ? "kw" + Guid.NewGuid().ToString("N")[..10] : null;
+        var selected = flows?.DistinctBy(flow => flow.Key).ToArray();
+        if (selected is { Length: 0 or > MaxFlowFilters })
+            throw new ArgumentException($"取得対象は1～{MaxFlowFilters}件です。");
+        string[] names = Enumerable.Range(0, selected?.Length ?? (options.HasFilters ? 1 : 0))
+            .Select(_ => "kw" + Guid.NewGuid().ToString("N")[..10]).ToArray();
         var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
         if (!IsIdle(status))
         {
@@ -70,26 +75,25 @@ internal sealed class TrialPacketCapture
         Directory.CreateDirectory(directory);
         try
         {
-            if (filterName is not null)
+            for (int i = 0; i < names.Length; i++)
             {
-                var filterArgs = flow is null ? FilterArguments(filterName, options) : FlowFilterArguments(filterName, flow);
+                var filterArgs = selected is null ? FilterArguments(names[i], options) : FlowFilterArguments(names[i], selected[i]);
                 await Run(commands, directory, filterArgs, stop).ConfigureAwait(false);
-                if (!OnlyOwnedFilter(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false), filterName))
-                {
-                    throw new IOException("試験用フィルターだけが有効であることを確認できません。取得は開始しません。");
-                }
             }
+            if (names.Length > 0 &&
+                !OnlyOwnedFilters(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false), names))
+                throw new IOException("取得対象のフィルターだけが有効であることを確認できません。取得は開始しません。");
             await Run(commands, directory, StartArguments(Path.Combine(directory, Stem + ".etl")), stop).ConfigureAwait(false);
             // 開始前の照会からの競合を減らし、稼働中のログとフィルターをもう一度確認する。
             var current = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
             var actualFilters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
             if (!OwnsLog(current, directory) ||
-                !(filterName is null ? HasNoFilters(actualFilters) : OnlyOwnedFilter(actualFilters, filterName)))
+                !OnlyOwnedFilters(actualFilters, names))
             {
                 throw new IOException("開始したログまたは全体取得の状態を確認できません。");
             }
             AppLog.Info("trial.packet_capture.started");
-            return new(commands, directory, options, filterName);
+            return new(commands, directory, options, names);
         }
         catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or Win32Exception)
         {
@@ -97,10 +101,8 @@ internal sealed class TrialPacketCapture
             try
             {
                 await StopOwned(commands, directory).ConfigureAwait(false);
-                if (filterName is not null)
-                {
-                    await RemoveOwnedFilter(commands, directory, filterName).ConfigureAwait(false);
-                }
+                if (names.Length > 0)
+                    await RemoveOwnedFilter(commands, directory, names).ConfigureAwait(false);
             }
             catch (Exception cleanup)
             {
@@ -134,16 +136,24 @@ internal sealed class TrialPacketCapture
     }
 
     /// @brief 既知の一覧形式に行が一件だけあり、生成した名前と完全一致する場合だけ自分の設定とみなす。
-    internal static bool OnlyOwnedFilter(string text, string name)
+    internal static bool OnlyOwnedFilter(string text, string name) => OnlyOwnedFilters(text, [name]);
+
+    internal static bool OnlyOwnedFilters(string text, IReadOnlyList<string> names, bool allowPartial = false)
     {
+        if (HasNoFilters(text)) return allowPartial || names.Count == 0;
         string[] lines = Lines(text);
-        if (lines.Length != 4 || !FilterHeading(lines[0]) || !lines[1].StartsWith('#') ||
+        if (lines.Length < 4 || !FilterHeading(lines[0]) || !lines[1].StartsWith('#') ||
             !lines[2].All(c => c == '-' || char.IsWhiteSpace(c)))
-        {
             return false;
+
+        var remaining = names.ToHashSet(StringComparer.Ordinal);
+        for (int i = 3; i < lines.Length; i++)
+        {
+            string[] row = Regex.Split(lines[i], @"\s+");
+            if (row.Length < 3 || row[0] != (i - 2).ToString(CultureInfo.InvariantCulture) || !remaining.Remove(row[1]))
+                return false;
         }
-        string[] row = Regex.Split(lines[3], @"\s+");
-        return row.Length >= 3 && row[0] == "1" && row[1] == name;
+        return allowPartial || remaining.Count == 0;
     }
 
     internal static string[] FilterArguments(string name, PacketCaptureOptions options)
@@ -166,7 +176,7 @@ internal sealed class TrialPacketCapture
         return args.ToArray();
     }
 
-    private static async Task RemoveOwnedFilter(ICommandRunner commands, string directory, string name)
+    private static async Task RemoveOwnedFilter(ICommandRunner commands, string directory, string[] names)
     {
         // Windowsのremoveは全件削除のみ。空・外部との併用・未知の形式では実行しない。
         var status = await Run(commands, directory, ["status"], CancellationToken.None).ConfigureAwait(false);
@@ -179,7 +189,7 @@ internal sealed class TrialPacketCapture
         {
             return;
         }
-        if (!OnlyOwnedFilter(filters, name))
+        if (!OnlyOwnedFilters(filters, names, allowPartial: true))
         {
             throw new IOException("別のフィルターまたは不明な設定があるため、自動削除しません。");
         }
@@ -246,9 +256,9 @@ internal sealed class TrialPacketCapture
         finally
         {
             stopOutput = await StopOwned(_commands, _directory).ConfigureAwait(false);
-            if (_filterName is not null)
+            if (_filterNames.Length > 0)
             {
-                try { await RemoveOwnedFilter(_commands, _directory, _filterName).ConfigureAwait(false); }
+                try { await RemoveOwnedFilter(_commands, _directory, _filterNames).ConfigureAwait(false); }
                 catch (Exception e) when (e is IOException or TimeoutException or Win32Exception)
                 {
                     // 後片付けだけ失敗しても、取得済みの原本は保存できるようにする。

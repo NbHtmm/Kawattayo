@@ -58,5 +58,22 @@ internal sealed class PacketCaptureFlow
         $"((src host {LeftAddress} and src port {LeftPort} and dst host {RightAddress} and dst port {RightPort}) or " +
         $"(src host {RightAddress} and src port {RightPort} and dst host {LeftAddress} and dst port {LeftPort}))";
 
+    // 両方向を同じ接続とみなし、線や集約が異なっても同じ条件を重複登録しない。
+    internal string Key
+    {
+        get
+        {
+            string left = Format(LeftAddress, LeftPort), right = Format(RightAddress, RightPort);
+            return string.CompareOrdinal(left, right) <= 0 ? $"{Protocol}|{left}|{right}" : $"{Protocol}|{right}|{left}";
+        }
+    }
+
+    internal static string Combine(IReadOnlyList<PacketCaptureFlow> flows, bool live)
+    {
+        if (flows.Count == 0) throw new ArgumentException("取得する通信が選択されていません。", nameof(flows));
+        return string.Join(live ? " or " : " || ", flows.DistinctBy(f => f.Key)
+            .Select(f => $"({(live ? f.CaptureFilter() : f.DisplayFilter())})"));
+    }
+
     private string Format(string ip, string port) => IpField == "ip" ? $"{ip}:{port}" : $"[{ip}]:{port}";
 }

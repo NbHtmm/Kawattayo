@@ -11,24 +11,27 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    private void AddPacketCaptureAction(MapGraph graph, MapEdge edge)
+    private void AddPacketCaptureAction(MapGraph graph, MapEdge[] edges)
     {
         var nodes = graph.Nodes.ToDictionary(n => n.Key);
-        var flows = _bundles.Members(edge).Select(e =>
+        var candidates = edges.SelectMany(_bundles.Members).Select(e =>
         {
             var left = nodes[e.LeftNode].Pins.FirstOrDefault(p => p.Key == e.LeftPin);
             var right = nodes[e.RightNode].Pins.FirstOrDefault(p => p.Key == e.RightPin);
             return left is null || right is null ? null : PacketCaptureFlow.Create(left.Endpoint, right.Endpoint, e.Protocol);
-        }).OfType<PacketCaptureFlow>().DistinctBy(f => f.DisplayFilter()).ToArray();
+        }).ToArray();
+        var flows = candidates.OfType<PacketCaptureFlow>().DistinctBy(f => f.Key).ToArray();
         if (flows.Length == 0)
         {
             _details.Children.Add(Hint("通信の両端を特定できないため、パケット取得はできません。"));
             return;
         }
-        var button = new Button { Content = "この線のパケット取得…" };
+        var button = new Button { Content = edges.Length == 1 ? "この線のパケット取得…" : $"選択した{edges.Length}本を取得…" };
         AutomationProperties.SetAutomationId(button, "MapCaptureSelectedLine");
         button.Click += async (_, _) => await CreatePacketCaptureWindow(flows).ShowDialog(this);
         _details.Children.Add(button);
+        int unknown = candidates.Count(flow => flow is null);
+        if (unknown > 0) _details.Children.Add(Hint($"両端を特定できない通信 {unknown} 件は取得対象外です。"));
     }
 
     // 選択した時点の接続だけを対象にする。以後の地図更新で取得対象を変えない。
@@ -40,8 +43,12 @@ internal sealed partial class CommunicationMapWindow
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         AutomationProperties.SetAutomationId(dialog, "MapPacketCaptureWindow");
-        var flow = new ComboBox { ItemsSource = flows.Select(f => f.ToString()).ToArray(), SelectedIndex = 0 };
-        AutomationProperties.SetAutomationId(flow, "MapPacketCaptureFlow");
+        var targets = new StackPanel { Spacing = 4 };
+        AutomationProperties.SetAutomationId(targets, "MapPacketCaptureFlow");
+        var checks = flows.Select(f => new CheckBox { Content = f.ToString(), IsChecked = true }).ToArray();
+        foreach (var check in checks) targets.Children.Add(check);
+        var targetList = new ScrollViewer { Content = targets, MaxHeight = 150 };
+        var targetCount = Label("");
         var minutes = new TextBox { Text = "15", Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
         var size = new TextBox { Text = "512", Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
         var status = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
@@ -55,7 +62,7 @@ internal sealed partial class CommunicationMapWindow
         var folder = new Button { Content = "保存先を開く", IsEnabled = false };
         string[] results = [];
         string? savedTo = null;
-        PacketCaptureFlow? savedFlow = null;
+        string? savedFilter = null;
         TrialPacketCapture? active = null;
         bool busy = false;
 
@@ -74,15 +81,16 @@ internal sealed partial class CommunicationMapWindow
         };
         live.Click += (_, _) =>
         {
-            if (flow.SelectedIndex < 0) return;
+            var selected = CheckedFlows();
+            if (selected.Length == 0) return;
             // インターフェースを推測しない。WiresharkでNICまたはループバックを選んでから開始する。
-            LaunchWireshark(["-n", "-f", flows[flow.SelectedIndex].CaptureFilter()],
+            LaunchWireshark(["-n", "-f", PacketCaptureFlow.Combine(selected, live: true)],
                 "Wiresharkを開きました。対象インターフェースと取得フィルターを確認してから開始してください。");
         };
         open.Click += (_, _) =>
         {
-            if (savedFlow is not { } filter || files.SelectedIndex < 0) return;
-            LaunchWireshark(["-n", "-r", results[files.SelectedIndex], "-Y", filter.DisplayFilter()],
+            if (savedFilter is not { } filter || files.SelectedIndex < 0) return;
+            LaunchWireshark(["-n", "-r", results[files.SelectedIndex], "-Y", filter],
                 "選択した通信の表示フィルターでWiresharkを開きました。");
         };
         folder.Click += (_, _) =>
@@ -93,14 +101,15 @@ internal sealed partial class CommunicationMapWindow
         };
         start.Click += async (_, _) =>
         {
-            if (busy || flow.SelectedIndex < 0) return;
-            var selected = flows[flow.SelectedIndex];
+            var selected = CheckedFlows();
+            if (busy || selected.Length is 0 or > TrialPacketCapture.MaxFlowFilters) return;
             PacketCaptureOptions options;
             try { options = PacketCaptureOptions.Parse(minutes.Text ?? "", size.Text ?? "", "", "", ""); }
             catch (ArgumentException e) { status.Text = e.Message; return; }
 
             busy = true;
-            start.IsEnabled = live.IsEnabled = flow.IsEnabled = minutes.IsEnabled = size.IsEnabled = false;
+            targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = false;
+            UpdateTargetButtons();
             open.IsEnabled = folder.IsEnabled = files.IsEnabled = false;
             status.Text = "取得を開始しています…";
             string root = Path.Combine(AppContext.BaseDirectory, "captures");
@@ -121,7 +130,7 @@ internal sealed partial class CommunicationMapWindow
                 results = artifacts.Where(a => a.Status == "収集済み" && a.Relative.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase) &&
                         File.Exists(Path.Combine(savedTo, a.Relative)))
                     .Select(a => Path.Combine(savedTo, a.Relative)).ToArray();
-                savedFlow = selected;
+                savedFilter = PacketCaptureFlow.Combine(selected, live: false);
                 files.ItemsSource = results.Select(Path.GetFileName).ToArray();
                 files.SelectedIndex = results.Length == 0 ? -1 : 0;
                 files.IsEnabled = open.IsEnabled = results.Length != 0;
@@ -144,7 +153,8 @@ internal sealed partial class CommunicationMapWindow
             {
                 active = null;
                 busy = false;
-                start.IsEnabled = live.IsEnabled = flow.IsEnabled = minutes.IsEnabled = size.IsEnabled = true;
+                targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = true;
+                UpdateTargetButtons();
                 stop.IsEnabled = false;
             }
         };
@@ -167,8 +177,8 @@ internal sealed partial class CommunicationMapWindow
         };
         var body = new StackPanel { Margin = new Thickness(20), Spacing = 9, Children =
         {
-            SectionTitle("対象の通信"), flow,
-            Label("集約した線は対象を1件選択します。パケットには本文が含まれます。許可された環境で使用してください。"),
+            SectionTitle("取得する通信"), targetList, targetCount,
+            Label("集約線の内訳も選べます。パケットには本文が含まれます。許可された環境で使用してください。"),
             new Separator(), SectionTitle("Windows標準のPktmon（要管理者権限）"),
             Label("両端のIP・ポートとプロトコルで絞り、EXEの隣の captures に保存します。同じ値を使う別の通信が含まれる場合があります。"),
             Label("上限（空欄で指定なし）"), new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
@@ -181,12 +191,28 @@ internal sealed partial class CommunicationMapWindow
         } };
         DockPanel.SetDock(choose, Dock.Right);
         dialog.Content = new ScrollViewer { Content = body };
+        foreach (var check in checks) check.IsCheckedChanged += (_, _) => UpdateTargetButtons();
+        UpdateTargetButtons();
         return dialog;
+
+        PacketCaptureFlow[] CheckedFlows() => flows.Where((_, index) => checks[index].IsChecked == true).ToArray();
+
+        void UpdateTargetButtons()
+        {
+            int count = CheckedFlows().Length;
+            targetCount.Text = $"対象: {count} / {flows.Length} 件" +
+                (count > TrialPacketCapture.MaxFlowFilters ? $"（Pktmonは最大{TrialPacketCapture.MaxFlowFilters}件。対象を減らしてください）" : "");
+            start.IsEnabled = !busy && count is > 0 and <= TrialPacketCapture.MaxFlowFilters;
+            live.IsEnabled = !busy && count > 0;
+        }
 
         void LaunchWireshark(string[] arguments, string message)
         {
             try
             {
+                // Windowsのコマンドライン長を超える場合は対象を減らし、条件なしで起動しない。
+                if (arguments.Sum(a => a.Length) > 27000)
+                    throw new IOException("Wiresharkに渡すフィルターが長すぎます。取得対象を減らしてください。");
                 string? executable = wireshark.Text?.Trim();
                 if (string.IsNullOrEmpty(executable) || !Path.IsPathFullyQualified(executable) ||
                     !string.Equals(Path.GetFileName(executable), "Wireshark.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(executable))

@@ -92,7 +92,7 @@ internal sealed partial class CommunicationMapWindow
                     SaveMapDrag(drag, current);
                 else if (SelectedGroup == drag.Group && !drag.BoundaryDragStarted && Math.Abs(delta.Y * _zoom) < BoundaryDragThreshold &&
                     drag.BoundaryEdge is { } edge && _graph?.Edges.Any(item => item.Key == edge) == true)
-                    Select(edge);
+                    Select(edge, e.KeyModifiers.HasFlag(KeyModifiers.Control));
             }
             else if (Math.Abs(delta.X) < 4 && Math.Abs(delta.Y) < 4)
             {
