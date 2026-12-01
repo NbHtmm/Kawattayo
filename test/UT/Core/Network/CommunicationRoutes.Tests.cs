@@ -54,6 +54,21 @@ public sealed class CommunicationRoutesTests
         Assert.Equal((498, -20), CommunicationRoutes.AdjustInternalBoundary(boxes, 550, 200));
     }
 
+    [Fact]
+    public void Route_SavedExternalPositionIsAbsoluteAndIsClampedToExternalArea()
+    {
+        const string host = "remote:192.0.2.30";
+        var graph = new MapGraph([new("a", "Local", null, []), new(host, "External", null, [])], [], 0);
+        var places = new Dictionary<string, (int, int)> { ["a"] = (0, 0), [host] = (2, 0) };
+        var positions = new Dictionary<string, MapPoint> { [host] = new(760, 180) };
+        var drawing = CommunicationRoutes.Route(graph, places, boundary: 650, positions: positions);
+        Assert.Equal((760, 180), (drawing.Boxes[host].X, drawing.Boxes[host].Y));
+
+        positions[host] = new(500, 180);
+        drawing = CommunicationRoutes.Route(graph, places, boundary: 650, positions: positions);
+        Assert.Equal((650 + CommunicationRoutes.ManualGap, 180), (drawing.Boxes[host].X, drawing.Boxes[host].Y));
+    }
+
     [Theory]
     [InlineData(600, 350)]
     [InlineData(350, 600)]

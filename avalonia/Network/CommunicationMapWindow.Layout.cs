@@ -17,6 +17,7 @@ internal sealed partial class CommunicationMapWindow
     private const double BoundaryDragThreshold = 4;
     private const string BoundaryTip = "境界線をドラッグして左右に移動";
     private readonly Dictionary<string, string> _placementKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _registeredPlacementNodes = new(StringComparer.Ordinal);
     private double _zoom = 1;
     private ScrollViewer? _mapViewport;
     private Border? _boundaryGrip;
@@ -30,7 +31,7 @@ internal sealed partial class CommunicationMapWindow
     }
 
     private MapSetLayout? CurrentSetLayout =>
-        SelectedGroup is { } group ? _preferences.SetLayouts.GetValueOrDefault(group) : null;
+        _preferences.SetLayouts.GetValueOrDefault(SelectedGroup ?? "");
 
     private void SetZoom(double value)
     {
@@ -109,10 +110,13 @@ internal sealed partial class CommunicationMapWindow
         };
     }
 
-    private static MapPoint DragPosition(MapDrag drag, Point current)
+    private MapPoint DragPosition(MapDrag drag, Point current)
     {
         Vector delta = current - drag.Start;
-        return MapSetLayout.Clamp(new(drag.Origin.X + (int)Math.Round(delta.X), drag.Origin.Y + (int)Math.Round(delta.Y)));
+        var point = MapSetLayout.Clamp(new(drag.Origin.X + (int)Math.Round(delta.X), drag.Origin.Y + (int)Math.Round(delta.Y)));
+        if (drag.Node is { } node && node.StartsWith("remote:", StringComparison.Ordinal) && _lastDrawing is { } drawing)
+            point = point with { X = Math.Max(point.X, drawing.ExternalZoneStart + CommunicationRoutes.ManualGap) };
+        return point;
     }
 
     private static MapBoxSize GetDragSize(MapBox box, Vector delta) =>
@@ -171,27 +175,20 @@ internal sealed partial class CommunicationMapWindow
             shifted = internalBoxes.ToDictionary(pair => pair.Key,
                 pair => new MapPoint(pair.Value.X + adjustment.Offset, pair.Value.Y), StringComparer.Ordinal);
         }
-        if (drag.Group is not { } group)
-        {
-            if (drag.Node is not null) return;
-            int? previous = _preferences.MapBoundary;
-            _preferences.MapBoundary = point.X;
-            if (!PersistOrganization()) _preferences.MapBoundary = previous;
-            else if (shifted is not null) _boundaryPositions = shifted;
-            return;
-        }
-
+        string group = drag.Group ?? "";
+        int? previousBoundary = _preferences.MapBoundary;
         var previousLayout = CurrentSetLayout;
         var next = new MapSetLayout
         {
-            Boundary = previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
+            Boundary = drag.Group is null ? null : previousLayout?.Boundary ?? _lastDrawing?.ExternalZoneStart,
             Positions = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Positions, StringComparer.OrdinalIgnoreCase),
             Sizes = previousLayout is null ? new(StringComparer.OrdinalIgnoreCase) : new(previousLayout.Sizes, StringComparer.OrdinalIgnoreCase)
         };
         if (_lastDrawing is { } drawing)
         {
-            foreach (var (nodeKey, placementKey) in _placementKeys)
-                if (drawing.Boxes.TryGetValue(nodeKey, out var box))
+            // 既定の位置を固定するのは登録した箱だけ。ほかの箱はドラッグされたときに保存する。
+            foreach (var nodeKey in _registeredPlacementNodes)
+                if (_placementKeys.TryGetValue(nodeKey, out var placementKey) && drawing.Boxes.TryGetValue(nodeKey, out var box))
                     next.Positions.TryAdd(placementKey, MapSetLayout.Clamp(new(box.X, box.Y)));
         }
         if (drag.Node is { } node && _placementKeys.TryGetValue(node, out var key))
@@ -202,8 +199,9 @@ internal sealed partial class CommunicationMapWindow
                 next.Sizes[key] = size.Normalize();
                 point = new(box.X, box.Y);
                 // 拡大時は箱の左上を動かさず、必要な分だけ内部エリアを広げる。
-                next.Boundary = Math.Min(MapSetLayout.MaxCoordinate,
-                    Math.Max(next.Boundary ?? 0, box.X + size.Width + CommunicationRoutes.ManualGap));
+                if (!node.StartsWith("remote:", StringComparison.Ordinal))
+                    next.Boundary = Math.Min(MapSetLayout.MaxCoordinate,
+                        Math.Max(next.Boundary ?? 0, box.X + size.Width + CommunicationRoutes.ManualGap));
             }
             var ordered = new Dictionary<string, MapPoint>(StringComparer.OrdinalIgnoreCase) { [key] = point };
             foreach (var (otherKey, otherPoint) in next.Positions) ordered.TryAdd(otherKey, otherPoint);
@@ -213,13 +211,28 @@ internal sealed partial class CommunicationMapWindow
         {
             foreach (var (nodeKey, placementKey) in _placementKeys)
                 if (shifted.TryGetValue(nodeKey, out var position)) next.Positions[placementKey] = position;
-            next.Boundary = point.X;
+            int delta = point.X - _lastDrawing!.ExternalZoneStart;
+            foreach (string external in next.Positions.Keys.Where(k => k.StartsWith("remote:", StringComparison.Ordinal)).ToArray())
+            {
+                var prior = next.Positions[external];
+                next.Positions[external] = MapSetLayout.Clamp(prior with { X = prior.X + delta });
+            }
+            if (drag.Group is null) _preferences.MapBoundary = point.X;
+            else next.Boundary = point.X;
         }
         else
             return;
+        var visibleKeys = _placementKeys.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string stale in next.Positions.Keys.Concat(next.Sizes.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
+                     .Where(key => key.StartsWith("scene:process:", StringComparison.Ordinal) && !visibleKeys.Contains(key)).ToArray())
+        {
+            next.Positions.Remove(stale);
+            next.Sizes.Remove(stale);
+        }
         _preferences.SetLayouts[group] = next;
         if (!PersistOrganization())
         {
+            _preferences.MapBoundary = previousBoundary;
             if (previousLayout is null) _preferences.SetLayouts.Remove(group);
             else _preferences.SetLayouts[group] = previousLayout;
         }
@@ -237,10 +250,16 @@ internal sealed partial class CommunicationMapWindow
             if (_preferences.SetLayouts.Remove(group, out var old) && !PersistOrganization())
                 _preferences.SetLayouts[group] = old;
         }
-        else if (_preferences.MapBoundary is { } boundary)
+        else
         {
+            int? boundary = _preferences.MapBoundary;
             _preferences.MapBoundary = null;
-            if (!PersistOrganization()) _preferences.MapBoundary = boundary;
+            bool hadLayout = _preferences.SetLayouts.Remove("", out var layout);
+            if ((boundary is not null || hadLayout) && !PersistOrganization())
+            {
+                _preferences.MapBoundary = boundary;
+                if (hadLayout) _preferences.SetLayouts[""] = layout!;
+            }
         }
         Render(true, reset: true);
     }
@@ -299,9 +318,10 @@ internal sealed partial class CommunicationMapWindow
     private MapGraph IncludeSetMembers(MapGraph graph, MapSnapshot data, string[] paths)
     {
         _placementKeys.Clear();
-        // 別のセットを開いている間も、登録済みEXEの起動・終了を追跡する。
-        _instanceSlots.Update(_preferences.Groups.Values.SelectMany(members => members), data.Processes);
-        if (paths.Length == 0) return graph;
+        _registeredPlacementNodes.Clear();
+        // 直接の通信相手も、パスが分かれば登録済みEXEと同じ安定キーで移動できる。
+        _instanceSlots.Update(_preferences.Groups.Values.SelectMany(members => members)
+            .Concat(data.Processes.Values.Select(process => process.Path).OfType<string>()), data.Processes);
         var nodes = graph.Nodes.ToList();
         var present = data.Processes.Values.ToLookup(p => p.Path, StringComparer.OrdinalIgnoreCase);
         foreach (string path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -329,6 +349,27 @@ internal sealed partial class CommunicationMapWindow
                     _placementKeys.Add(key, placementKey);
                 }
             }
+        }
+        _registeredPlacementNodes.UnionWith(_placementKeys.Keys);
+        var namedExternalPins = _preferences.Aliases.Keys.Where(key => key.StartsWith("remote:", StringComparison.Ordinal))
+            .Select(key => key.Split('|', 2)[0]).ToHashSet(StringComparer.Ordinal);
+        foreach (var node in nodes)
+        {
+            if (_placementKeys.ContainsKey(node.Key)) continue;
+            if (IsExternal(node))
+            {
+                if (_preferences.HostNames.TryGetValue(node.Key, out var name) && !string.IsNullOrWhiteSpace(name) ||
+                    namedExternalPins.Contains(node.Key))
+                    _placementKeys.Add(node.Key, node.Key);
+                continue;
+            }
+            if (SelectedGroup is null) continue;
+            string placementKey = !node.Historical && node.Process is { Path: { } path } process &&
+                data.Processes.TryGetValue(process.Pid, out var latest) && latest.Key == process.Key &&
+                string.Equals(latest.Path, path, StringComparison.OrdinalIgnoreCase)
+                ? MapSetLayout.Key(path, _instanceSlots.GetSlot(path, process))
+                : "scene:" + node.Key;
+            _placementKeys.Add(node.Key, placementKey);
         }
         return graph with { Nodes = nodes.ToArray() };
     }

@@ -358,6 +358,17 @@ internal sealed partial class CommunicationMapWindow
             _details.Children.Add(ActionButton("表示セットから外す", () => UpdateGroup(missing, remove: true)));
             return;
         }
+        if (IsExternal(node))
+        {
+            _details.Children.Add(new SelectableTextBlock { Text = node.Name });
+            if (node.Key == _selected)
+            {
+                var rename = new Button { Content = "外部ホストの表示名を変更", IsEnabled = !_preferencesBlocked };
+                AutomationProperties.SetAutomationId(rename, "MapRenameHost");
+                rename.Click += async (_, _) => await EditHostName(node);
+                _details.Children.Add(rename);
+            }
+        }
         _details.Children.Add(Hint($"ポート数: {node.Pins.Length}"));
         if (node.Process is { } process)
         {

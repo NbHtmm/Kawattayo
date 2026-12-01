@@ -6,6 +6,13 @@ namespace ShareFileWatch;
 internal sealed class CommunicationMapPreferences
 {
     public Dictionary<string, string> Aliases { get; init; } = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _hostNames = new(StringComparer.Ordinal);
+    public Dictionary<string, string> HostNames
+    {
+        get => _hostNames;
+        init => _hostNames = value is null ? new(StringComparer.Ordinal) : new(value, StringComparer.Ordinal);
+    }
+
     private readonly Dictionary<string, string> _processNames = new(StringComparer.OrdinalIgnoreCase);
 
     // Windows の実行パスは大文字・小文字を区別せず、再起動しても同じ表示名を使う。

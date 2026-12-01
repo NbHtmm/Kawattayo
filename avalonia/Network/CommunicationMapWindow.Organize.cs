@@ -176,43 +176,51 @@ internal sealed partial class CommunicationMapWindow
     }
 
     private string NodeDisplayName(MapNode node) =>
-        node.Process is { } process ? _preferences.ProcessDisplayName(process) : node.Name;
+        node.Process is { } process ? _preferences.ProcessDisplayName(process) :
+        IsExternal(node) && _preferences.HostNames.TryGetValue(node.Key, out var name) && !string.IsNullOrWhiteSpace(name)
+            ? name : node.Name;
 
     /// @brief 監視更新で入力を失わないよう、インスペクターとは別のダイアログで編集する。
-    private async Task EditProcessName(MapProcess process)
+    private Task EditProcessName(MapProcess process) => process.Path is { } path
+        ? EditNodeName("EXE の表示名", path, process.Name, path, _preferences.ProcessNames,
+            "同じパスから起動したすべてのプロセスに適用します。空欄で元の名前に戻ります。")
+        : Task.CompletedTask;
+
+    private Task EditHostName(MapNode node) => EditNodeName("外部ホストの表示名", node.Key, node.Name, node.Name,
+        _preferences.HostNames, "同じIPに適用します。空欄にするとIP表示に戻ります。");
+
+    private async Task EditNodeName(string title, string key, string fallbackName, string identity,
+        Dictionary<string, string> names, string help)
     {
-        if (process.Path is not { } path || _preferencesBlocked)
-        {
-            return;
-        }
+        if (_preferencesBlocked) return;
         var dialog = new Window
         {
-            Title = "EXE の表示名", Width = 480, SizeToContent = SizeToContent.Height, CanResize = false,
+            Title = title, Width = 480, SizeToContent = SizeToContent.Height, CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        string? previous = _preferences.ProcessNames.GetValueOrDefault(path);
-        var input = new TextBox { Text = previous, PlaceholderText = process.Name, MaxLength = 80 };
+        string? previous = names.GetValueOrDefault(key);
+        var input = new TextBox { Text = previous, PlaceholderText = fallbackName, MaxLength = 80 };
         var notice = Label("");
         var save = ActionButton("保存", () =>
         {
             string name = input.Text?.Trim() ?? "";
             if (name.Length == 0)
             {
-                _preferences.ProcessNames.Remove(path);
+                names.Remove(key);
             }
             else
             {
-                _preferences.ProcessNames[path] = name;
+                names[key] = name;
             }
             if (!PersistOrganization())
             {
                 if (previous is null)
                 {
-                    _preferences.ProcessNames.Remove(path);
+                    names.Remove(key);
                 }
                 else
                 {
-                    _preferences.ProcessNames[path] = previous;
+                    names[key] = previous;
                 }
                 notice.Text = "表示名を保存できませんでした。";
                 return;
@@ -226,8 +234,8 @@ internal sealed partial class CommunicationMapWindow
         cancel.IsCancel = true;
         dialog.Content = new StackPanel { Spacing = 9, Margin = new Thickness(20), Children =
         {
-            new SelectableTextBlock { Text = path, TextWrapping = TextWrapping.Wrap },
-            Hint("同じパスから起動したすべてのプロセスに適用します。空欄で元の名前に戻ります。"),
+            new SelectableTextBlock { Text = identity, TextWrapping = TextWrapping.Wrap },
+            Hint(help),
             input, notice,
             new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
                 Spacing = 8, Children = { cancel, save } }

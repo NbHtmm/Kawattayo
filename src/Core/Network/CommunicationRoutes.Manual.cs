@@ -23,7 +23,8 @@ internal static partial class CommunicationRoutes
             var box = automatic[node.Key];
             bool remote = IsRemote(node.Key);
             var position = positions.GetValueOrDefault(node.Key, new(box.X, box.Y));
-            int x = remote ? Math.Max(boundary + ManualGap, position.X + boundary - grid.ExternalZoneStart)
+            int x = remote ? Math.Max(boundary + ManualGap,
+                    positions.ContainsKey(node.Key) ? position.X : position.X + boundary - grid.ExternalZoneStart)
                 : positions.ContainsKey(node.Key)
                     ? Math.Clamp(position.X, Margin, boundary - box.Width - ManualGap)
                     : Math.Clamp(position.X + autoShift.Offset, Margin, boundary - box.Width - ManualGap);

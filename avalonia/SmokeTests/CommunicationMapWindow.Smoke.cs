@@ -71,6 +71,7 @@ internal sealed partial class CommunicationMapWindow
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
         await VerifySetLayoutForSmoke(demo, group, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-set-layout.png"));
         VerifySameExecutableSlotsForSmoke(demo[1], group);
+        await VerifyMovableMapPeersForSmoke(demo[0], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
     }
 
@@ -152,6 +153,44 @@ internal sealed partial class CommunicationMapWindow
         if (_displayRoutes.Values.Any(points => points.Length != 2))
             throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
         _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    private async Task VerifyMovableMapPeersForSmoke(MapProcess peer, string group)
+    {
+        string host = _graph!.Nodes.Single(IsExternal).Key;
+        Select(host);
+        if (!_details.Children.OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "MapRenameHost"))
+            throw new InvalidOperationException("外部ホストの名前を編集するボタンがありません。");
+        _preferences.HostNames[host] = "試験用ホスト";
+        _preferences.Groups[group] = _preferences.Groups[group].Where(path => path != peer.Path).ToArray();
+        Render(true, reset: true);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+
+        var outside = _lastDrawing!.Boxes[host];
+        var hostButton = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "試験用ホスト");
+        var hostStart = new Point(outside.X + 20, outside.Y + 20);
+        DragForSmoke(hostButton, hostStart, hostStart + new Vector(70, 230));
+        var movedHost = _lastDrawing!.Boxes[host];
+        if (movedHost.X != outside.X + 70 || movedHost.Y != outside.Y + 230)
+            throw new InvalidOperationException("外部ホストがドロップした位置に移動しません。");
+
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var box = _lastDrawing.Boxes[peer.Key];
+        var button = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == $"{peer.Name} / PID {peer.Pid}");
+        var start = new Point(box.X + 20, box.Y + 20);
+        DragForSmoke(button, start, start + new Vector(0, 390));
+        var movedPeer = _lastDrawing!.Boxes[peer.Key];
+        if (movedPeer.Y < box.Y + 390)
+            throw new InvalidOperationException("セット未登録の通信相手をドラッグできません。");
+
+        _preferences = CommunicationMapSettings.Load(OrganizationPath);
+        ReloadGroups(null);
+        ReloadGroups(group);
+        Render(true, reset: true);
+        if (_preferences.HostNames[host] != "試験用ホスト" ||
+            _lastDrawing!.Boxes[host].X != movedHost.X || _lastDrawing.Boxes[host].Y != movedHost.Y ||
+            _lastDrawing.Boxes[peer.Key].Y != movedPeer.Y)
+            throw new InvalidOperationException("保存したホストや通信相手の配置を復元できません。");
     }
 
     private void VerifySameExecutableSlotsForSmoke(MapProcess first, string group)
