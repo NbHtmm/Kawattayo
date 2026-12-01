@@ -181,6 +181,7 @@ internal sealed partial class CommunicationMapWindow
         if (!drawing.Routes.TryGetValue(bundle.Key, out var route) || route[0] != box.Pins[bundle.LeftPin].Point)
             throw new InvalidOperationException("集約した通信線が移動後のピンに接続されません。");
         Select(bundle.Key);
+        await VerifyCaptureDialogForSmoke();
         var wheelTarget = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
         VerifyWheelZoomForSmoke(wheelTarget);
         await VerifyMapHitTargetsForSmoke();
@@ -199,6 +200,26 @@ internal sealed partial class CommunicationMapWindow
         if (_displayRoutes.Values.Any(points => points.Length != 2))
             throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
         _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    /// @brief 選択した集約線から実画面を開き、宛先の2ポートが別の選択肢になることを確かめる。
+    private async Task VerifyCaptureDialogForSmoke()
+    {
+        var button = _details.Children.OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "MapCaptureSelectedLine");
+        button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var desktop = Application.Current!.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+        var dialog = desktop!.Windows.Single(w => AutomationProperties.GetAutomationId(w) == "MapPacketCaptureWindow");
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var form = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+            var choices = form.Children.OfType<ComboBox>().Single(c => AutomationProperties.GetAutomationId(c) == "MapPacketCaptureFlow");
+            var values = choices.Items.OfType<string>().ToArray();
+            if (values.Length != 2 || !values.Any(value => value.EndsWith(":443", StringComparison.Ordinal)) ||
+                !values.Any(value => value.EndsWith(":80", StringComparison.Ordinal)))
+                throw new InvalidOperationException("集約された通信線の取得対象を個別に選べません。");
+        }
+        finally { dialog.Close(); }
     }
 
     private async Task VerifyMovableMapPeersForSmoke(MapProcess peer, string group)

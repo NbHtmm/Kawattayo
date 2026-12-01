@@ -8,6 +8,7 @@ namespace ShareFileWatch;
 internal sealed class TrialPacketCapture
 {
     private const string Stem = "packets";
+    private static readonly SemaphoreSlim SessionGate = new(1);
     private readonly PacketCaptureOptions _options;
     private readonly string? _filterName;
     private readonly ICommandRunner _commands;
@@ -21,15 +22,40 @@ internal sealed class TrialPacketCapture
         _directory = directory;
         _options = options;
         _filterName = filterName;
-        _capture = Monitor();
+        _capture = MonitorWithGate();
     }
 
     /// @brief 他のPktmonセッションやフィルターは変更しない。状態を識別できない場合も開始しない。
     internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop,
-        PacketCaptureOptions? settings = null)
+        PacketCaptureOptions? settings = null, PacketCaptureFlow? flow = null)
+    {
+        // アプリ内の試験ワークスペースと通信マップが、同時にシステム共用設定を書かないようにする。
+        if (!SessionGate.Wait(0, stop))
+            throw new IOException("このアプリの別のパケット取得が動作中です。");
+        try
+        {
+            return await StartExclusive(commands, directory, stop, settings, flow).ConfigureAwait(false);
+        }
+        catch
+        {
+            SessionGate.Release();
+            throw;
+        }
+    }
+
+    private async Task<(string? Limit, string StopOutput)> MonitorWithGate()
+    {
+        try { return await Monitor().ConfigureAwait(false); }
+        finally { SessionGate.Release(); }
+    }
+
+    private static async Task<TrialPacketCapture> StartExclusive(ICommandRunner commands, string directory, CancellationToken stop,
+        PacketCaptureOptions? settings, PacketCaptureFlow? flow)
     {
         var options = (settings ?? new()).Validate();
-        string? filterName = options.HasFilters ? "kw" + Guid.NewGuid().ToString("N")[..10] : null;
+        if (flow is not null && options.HasFilters)
+            throw new ArgumentException("通信線と任意のフィルターを同時には指定できません。");
+        string? filterName = options.HasFilters || flow is not null ? "kw" + Guid.NewGuid().ToString("N")[..10] : null;
         var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
         if (!IsIdle(status))
         {
@@ -46,7 +72,8 @@ internal sealed class TrialPacketCapture
         {
             if (filterName is not null)
             {
-                await Run(commands, directory, FilterArguments(filterName, options), stop).ConfigureAwait(false);
+                var filterArgs = flow is null ? FilterArguments(filterName, options) : FlowFilterArguments(filterName, flow);
+                await Run(commands, directory, filterArgs, stop).ConfigureAwait(false);
                 if (!OnlyOwnedFilter(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false), filterName))
                 {
                     throw new IOException("試験用フィルターだけが有効であることを確認できません。取得は開始しません。");
@@ -125,6 +152,17 @@ internal sealed class TrialPacketCapture
         if (options.Address.Length != 0) { args.AddRange(["-i", options.Address]); }
         if (options.Port is { } port) { args.AddRange(["-p", port.ToString(CultureInfo.InvariantCulture)]); }
         if (options.Protocol.Length != 0) { args.AddRange(["-t", options.Protocol]); }
+        return args.ToArray();
+    }
+
+    // Pktmonの両端フィルターは送受信を区別しない。同じ値は一度だけ指定する。
+    internal static string[] FlowFilterArguments(string name, PacketCaptureFlow flow)
+    {
+        List<string> args = ["filter", "add", name, "-i", flow.LeftAddress];
+        if (flow.LeftAddress != flow.RightAddress) args.Add(flow.RightAddress);
+        args.AddRange(["-p", flow.LeftPort]);
+        if (flow.LeftPort != flow.RightPort) args.Add(flow.RightPort);
+        args.AddRange(["-t", flow.Protocol]);
         return args.ToArray();
     }
 
@@ -238,10 +276,12 @@ internal sealed class TrialPacketCapture
         return await Run(commands, directory, ["stop"], CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// @brief 停止して生のETLを先に保全し、PCAPNG変換に失敗してもETLを残す。
+    /// @brief 手動・自動のいずれでも、停止と後片付けが終わるまで待てる。
+    internal Task Completion => _capture;
     internal void RequestStop() => _finish.TrySetResult();
     internal string RecoveryDirectory => _directory;
 
+    /// @brief 停止して生のETLを先に保全し、PCAPNG変換に失敗してもETLを残す。
     internal async Task<TrialArtifact[]> Save(string evidenceDirectory)
     {
         RequestStop();

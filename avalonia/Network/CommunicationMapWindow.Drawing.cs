@@ -462,6 +462,6 @@ internal sealed partial class CommunicationMapWindow
         _details.Children.Add(Label(EdgeActivity(edge)));
         _details.Children.Add(Label(edge.Data == MapDataDirection.None ? "データの送受信方向は未観測" :
             "矢印は観測した送受信の向きです。"));
-        _details.Children.Add(Hint("通信マップは経路の確認用です。パケットの詳細は試験ワークスペースで確認してください。"));
+        AddPacketCaptureAction(graph, edge);
     }
 }

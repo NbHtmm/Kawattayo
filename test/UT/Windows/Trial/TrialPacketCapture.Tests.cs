@@ -53,6 +53,18 @@ public sealed class TrialPacketCaptureTests
             TrialPacketCapture.FilterArguments("kwtest", options));
     }
 
+    [Theory]
+    [InlineData("192.0.2.20", 443, "192.0.2.10 192.0.2.20 -p 50000 443")]
+    [InlineData("192.0.2.10", 443, "192.0.2.10 -p 50000 443")]
+    [InlineData("192.0.2.20", 50000, "192.0.2.10 192.0.2.20 -p 50000")]
+    public void FlowFilterArguments_UsesOneConstrainedRuleAndAvoidsDuplicateTerms(string host, int port, string terms)
+    {
+        var flow = PacketCaptureFlow.Create(new(System.Net.IPAddress.Parse("192.0.2.10"), 50000),
+            new(System.Net.IPAddress.Parse(host), port), "UDP")!;
+        Assert.Equal("filter add kwtest -i " + terms + " -t UDP",
+            string.Join(" ", TrialPacketCapture.FlowFilterArguments("kwtest", flow)));
+    }
+
     [Fact]
     public void OnlyOwnedFilter_RejectsUnknownAndMixedSettings()
     {
@@ -76,6 +88,35 @@ public sealed class TrialPacketCaptureTests
             var artifacts = await capture.Save(Path.Combine(root, "out"));
             Assert.Equal(2, artifacts.Count(a => a.Name.EndsWith(".etl") && a.Status == "収集済み"));
             Assert.Equal(addForeignRule ? 0 : 1, runner.Record.Count(args => args[0] == "filter" && args[1] == "remove"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task SelectedFlow_InstallsOneRuleAndRejectsConcurrentCapture()
+    {
+        string root = Directory.CreateTempSubdirectory("trial-map-packet-").FullName;
+        try
+        {
+            var runner = new FakeRunner();
+            var other = new FakeRunner();
+            var flow = PacketCaptureFlow.Create(new(System.Net.IPAddress.Loopback, 51000),
+                new(System.Net.IPAddress.Loopback, 8080), "TCP")!;
+            var capture = await TrialPacketCapture.Start(runner, Path.Combine(root, "staging"), CancellationToken.None, flow: flow);
+            try
+            {
+                var args = Assert.Single(runner.Record, entry => entry[0] == "filter" && entry[1] == "add");
+                Assert.Equal(new[] { "-i", "127.0.0.1", "-p", "51000", "8080", "-t", "TCP" }, args.Skip(3));
+                await Assert.ThrowsAsync<IOException>(() =>
+                    TrialPacketCapture.Start(other, Path.Combine(root, "other"), CancellationToken.None));
+                Assert.Empty(other.Record);
+            }
+            finally
+            {
+                await capture.Save(Path.Combine(root, "saved"));
+            }
+            Assert.Single(runner.Record, entry => entry[0] == "stop");
+            Assert.Single(runner.Record, entry => entry[0] == "filter" && entry[1] == "remove");
         }
         finally { Directory.Delete(root, recursive: true); }
     }
