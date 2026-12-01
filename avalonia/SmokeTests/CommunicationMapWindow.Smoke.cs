@@ -105,6 +105,8 @@ internal sealed partial class CommunicationMapWindow
         if (!drawing.Routes.TryGetValue(bundle.Key, out var route) || route[0] != box.Pins[bundle.LeftPin].Point)
             throw new InvalidOperationException("集約した通信線が移動後のピンに接続されません。");
         Select(bundle.Key);
+        var wheelTarget = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Controller.exe / PID 4200");
+        VerifyWheelZoomForSmoke(wheelTarget);
         SetZoom(.8);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         if (_zoomLabel.Text != "80%" || _zoomLayer.LayoutTransform is not Avalonia.Media.ScaleTransform { ScaleX: .8 })
@@ -120,6 +122,30 @@ internal sealed partial class CommunicationMapWindow
         if (_displayRoutes.Values.Any(points => points.Length != 2))
             throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
         _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    /// @brief 図の背景や箱の上で Ctrl＋ホイールが効き、通常ホイールでは拡縮しないことを確認する。
+    private void VerifyWheelZoomForSmoke(Control node)
+    {
+        SetZoom(1);
+        var pointer = new Pointer(39, PointerType.Mouse, true);
+        RaiseWheel(_canvas, KeyModifiers.None, 1);
+        CheckZoom(1);
+        RaiseWheel(node, KeyModifiers.Control, 1);
+        CheckZoom(1.15);
+        RaiseWheel(_canvas, KeyModifiers.Control, -1);
+        CheckZoom(1);
+
+        void RaiseWheel(Control target, KeyModifiers modifiers, int delta) =>
+            target.RaiseEvent(new PointerWheelEventArgs(target, pointer, _canvas, new Point(50, 50), 0,
+                new PointerPointProperties(), modifiers, new Vector(0, delta)));
+
+        void CheckZoom(double scale)
+        {
+            if (_zoom != scale || _zoomLabel.Text != $"{scale:P0}" ||
+                _zoomLayer.LayoutTransform is not Avalonia.Media.ScaleTransform transform || transform.ScaleX != scale)
+                throw new InvalidOperationException("Ctrl＋ホイールの拡縮が通信マップに反映されません。");
+        }
     }
 
     /// @brief ポインターイベントは通常と同じ経路に流し、OSのマウスポインターを操作しない。
