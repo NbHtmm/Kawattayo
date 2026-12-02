@@ -222,8 +222,10 @@ internal sealed class MapPacketReplayView
     internal Task<bool> OpenSupport(MapReplayCaptureFolder[] folders, string? converter = null) =>
         LoadRecording(token => MapReplaySupportImport.Load(folders, converter, WindowsCommandRunner.Shared, token));
 
-    internal Task<bool> OpenSaved(string path) => LoadRecording(token => Task.FromResult(
-        MapReplaySession.Load(MapReplaySession.ExpandPath(path), token)));
+    internal Task<bool> OpenSaved(string path, ICommandRunner commands,
+        Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect) =>
+        LoadRecording(token => MapReplaySupportImport.Load(MapReplaySupportImport.Discover([path], token, inspect),
+            null, commands, token));
 
     internal void Close()
     {

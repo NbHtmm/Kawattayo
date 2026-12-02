@@ -46,6 +46,13 @@ public sealed class MapReplaySupportImportTests
             Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(pktmon));
             Assert.Equal(2, runner.Commands.Count);
             Assert.All(runner.Commands, command => Assert.False(File.Exists(command.Arguments[^1])));
+            Assert.All(groups, group => Assert.Single(Directory.GetFiles(Path.Combine(group.Path,
+                MapReplayCaptureCache.FolderName), "*.pcapng")));
+            Assert.False(MapReplaySupportImport.NeedsNetshConverter(groups));
+            var secondRunner = new Conversion();
+            var repeated = await MapReplaySupportImport.Load(groups, null, secondRunner, TestContext.Current.CancellationToken);
+            Assert.Equal(capture.Rows.Select(row => row.File), repeated.Rows.Select(row => row.File));
+            Assert.Empty(secondRunner.Commands);
         }
         finally { temp.Delete(recursive: true); }
     }

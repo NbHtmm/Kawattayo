@@ -27,3 +27,6 @@ trial-packet-work/
 
 traffic-definitions/
 *.tlcapture.json
+
+.kawattayo-cache/
+captures/

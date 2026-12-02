@@ -5,7 +5,7 @@ namespace ShareFileWatch;
 internal sealed record MapReplayCaptureFolder(string Path, string Machine, string Label,
     MapReplayPacketFile[] PacketFiles, MapReplayOwnerEvent[]? Owners, string[] Warnings);
 
-internal sealed record MapReplayPacketFile(string Path, MapReplayEtlOwners.PacketKind Kind);
+internal sealed record MapReplayPacketFile(string Path, MapReplayEtlOwners.PacketKind Kind, string? CachePath = null);
 
 /// @brief 採取元ごとにファイルを分類する。変換は新規一時領域にのみ行う。
 internal static class MapReplaySupportImport
@@ -30,7 +30,8 @@ internal static class MapReplaySupportImport
                 {
                     foreach (string child in Directory.EnumerateDirectories(path).Take(MaxFiles + 1))
                     {
-                        if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                        if (Path.GetFileName(child).Equals(MapReplayCaptureCache.FolderName, StringComparison.OrdinalIgnoreCase) ||
+                            (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
                         foreach (string file in Directory.EnumerateFiles(child).Where(IsCaptureFile).Take(MaxFiles + 1))
                         {
                             AddFile(groups, file);
@@ -89,7 +90,10 @@ internal static class MapReplaySupportImport
             try
             {
                 var data = inspect(path, token);
-                if (data.Packets != MapReplayEtlOwners.PacketKind.None) packets.Add(new(path, data.Packets));
+                if (data.Packets != MapReplayEtlOwners.PacketKind.None)
+                {
+                    packets.Add(new(path, data.Packets, MapReplayCaptureCache.GetPath(path, data.Packets, token)));
+                }
                 if (data.Warning || traffic.Count + processes.Count + data.Traffic.Length + data.Processes.Length > MaxOwnerItemsPerMachine)
                 {
                     // 不完全なプロセス寿命を使って PID の持ち主を断定しない。
@@ -122,7 +126,7 @@ internal static class MapReplaySupportImport
         if (traffic.Count == 0) return null;
         try
         {
-            processes.AddRange(MapReplayEtlOwners.ReadSnapshot(Path.Combine(folder, "processes-at-start.json")));
+            processes.AddRange(MapReplayEtlOwners.ReadSnapshot(Path.Combine(folder, MapReplayProcessSnapshot.FileName)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
         {
@@ -134,7 +138,7 @@ internal static class MapReplaySupportImport
 
     internal static bool NeedsNetshConverter(MapReplayCaptureFolder[] folders) =>
         folders.SelectMany(folder => folder.PacketFiles)
-            .Any(file => (file.Kind & MapReplayEtlOwners.PacketKind.Ndis) != 0);
+            .Any(file => (file.Kind & MapReplayEtlOwners.PacketKind.Ndis) != 0 && !MapReplayCaptureCache.IsUsable(file.CachePath));
 
     internal static async Task<MapReplayRecording> Load(MapReplayCaptureFolder[] folders, string? converter,
         ICommandRunner runner, CancellationToken token)
@@ -153,7 +157,11 @@ internal static class MapReplaySupportImport
                     token.ThrowIfCancellationRequested();
                     string path = file.Path;
                     string? opened = path;
-                    if (file.Kind != MapReplayEtlOwners.PacketKind.None)
+                    if (MapReplayCaptureCache.IsUsable(file.CachePath))
+                    {
+                        opened = file.CachePath;
+                    }
+                    else if (file.Kind != MapReplayEtlOwners.PacketKind.None)
                     {
                         temporary ??= Directory.CreateTempSubdirectory("kawattayo-replay-");
                         opened = await TryConvert(file, temporary.FullName, converter, runner, warnings, token).ConfigureAwait(false);
@@ -195,14 +203,22 @@ internal static class MapReplaySupportImport
                 var pktmon = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"),
                     ["etl2pcap", path, "--out", output], scratch);
                 var status = await runner.RunAsync(pktmon, TimeSpan.FromSeconds(60), token, maxOutputCharacters: 32768).ConfigureAwait(false);
-                if (status.ExitCode == 0 && File.Exists(output)) return output;
+                if (status.ExitCode == 0 && File.Exists(output))
+                {
+                    MapReplayCaptureCache.TryStore(file.CachePath, output);
+                    return output;
+                }
             }
             if (converter is not null && Path.IsPathFullyQualified(converter) &&
                 Path.GetFileName(converter).Equals("etl2pcapng.exe", StringComparison.OrdinalIgnoreCase))
             {
                 var command = new ProcessCommand(converter, [path, output], scratch);
                 var status = await runner.RunAsync(command, TimeSpan.FromSeconds(60), token, maxOutputCharacters: 32768).ConfigureAwait(false);
-                if (status.ExitCode == 0 && File.Exists(output)) return output;
+                if (status.ExitCode == 0 && File.Exists(output))
+                {
+                    MapReplayCaptureCache.TryStore(file.CachePath, output);
+                    return output;
+                }
             }
             warnings.Add($"{Path.GetFileName(path)}: パケットETLを変換できません。netsh の ETL には Microsoft の etl2pcapng が必要です。");
         }

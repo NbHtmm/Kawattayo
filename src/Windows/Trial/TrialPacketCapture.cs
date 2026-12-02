@@ -28,14 +28,14 @@ internal sealed class TrialPacketCapture
 
     /// @brief 他のPktmonセッションやフィルターは変更しない。状態を識別できない場合も開始しない。
     internal static async Task<TrialPacketCapture> Start(ICommandRunner commands, string directory, CancellationToken stop,
-        PacketCaptureOptions? settings = null, IReadOnlyList<PacketCaptureFlow>? flows = null)
+        PacketCaptureOptions? settings = null, IReadOnlyList<PacketCaptureFlow>? flows = null, bool recordOwners = false)
     {
         // アプリ内の試験ワークスペースと通信マップが、同時にシステム共用設定を書かないようにする。
         if (!SessionGate.Wait(0, stop))
             throw new IOException("このアプリの別のパケット取得が動作中です。");
         try
         {
-            return await StartExclusive(commands, directory, stop, settings, flows).ConfigureAwait(false);
+            return await StartExclusive(commands, directory, stop, settings, flows, recordOwners).ConfigureAwait(false);
         }
         catch
         {
@@ -51,7 +51,7 @@ internal sealed class TrialPacketCapture
     }
 
     private static async Task<TrialPacketCapture> StartExclusive(ICommandRunner commands, string directory, CancellationToken stop,
-        PacketCaptureOptions? settings, IReadOnlyList<PacketCaptureFlow>? flows)
+        PacketCaptureOptions? settings, IReadOnlyList<PacketCaptureFlow>? flows, bool recordOwners)
     {
         var options = (settings ?? new()).Validate();
         if (flows is not null && options.HasFilters)
@@ -83,7 +83,8 @@ internal sealed class TrialPacketCapture
             if (names.Length > 0 &&
                 !OnlyOwnedFilters(await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false), names))
                 throw new IOException("取得対象のフィルターだけが有効であることを確認できません。取得は開始しません。");
-            await Run(commands, directory, StartArguments(Path.Combine(directory, Stem + ".etl")), stop).ConfigureAwait(false);
+            if (recordOwners) MapReplayProcessSnapshot.TrySave(directory);
+            await Run(commands, directory, StartArguments(Path.Combine(directory, Stem + ".etl"), recordOwners), stop).ConfigureAwait(false);
             // 開始前の照会からの競合を減らし、稼働中のログとフィルターをもう一度確認する。
             var current = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
             var actualFilters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
@@ -113,9 +114,15 @@ internal sealed class TrialPacketCapture
         }
     }
 
-    internal static string[] StartArguments(string file) =>
-        ["start", "--capture", "--comp", "all", "--pkt-size", "0", "--file-name", file,
+    internal static string[] StartArguments(string file, bool recordOwners = false)
+    {
+        string[] capture = ["start", "--capture", "--comp", "all", "--pkt-size", "0", "--file-name", file,
             "--file-size", "64", "--log-mode", "multi-file"];
+        if (!recordOwners) return capture;
+        return [.. capture, "--trace",
+            "--provider", "Microsoft-Windows-Kernel-Network", "--keywords", "0x30", "--level", "4",
+            "--provider", "Microsoft-Windows-Kernel-Process", "--keywords", "0x10", "--level", "4"];
+    }
 
     internal static bool IsIdle(string text) => text.Trim().TrimEnd('.', '。') is
         "Packet Monitor is not running" or "パケット モニターが実行されていません";
@@ -292,7 +299,7 @@ internal sealed class TrialPacketCapture
     internal string RecoveryDirectory => _directory;
 
     /// @brief 停止して生のETLを先に保全し、PCAPNG変換に失敗してもETLを残す。
-    internal async Task<TrialArtifact[]> Save(string evidenceDirectory)
+    internal async Task<TrialArtifact[]> Save(string evidenceDirectory, bool convertToPcap = true)
     {
         RequestStop();
         var summary = await _capture.ConfigureAwait(false);
@@ -320,6 +327,7 @@ internal sealed class TrialPacketCapture
                 artifacts.Add(new(name, "", "収集失敗", $"{e.Message} 一時ファイル：{log}"));
                 continue;
             }
+            if (!convertToPcap) continue;
             string pcap = Path.ChangeExtension(output, ".pcapng");
             try
             {
@@ -334,10 +342,29 @@ internal sealed class TrialPacketCapture
                 artifacts.Add(new(Path.GetFileName(pcap), "", "収集失敗", e.Message));
             }
         }
+        ArchiveProcessSnapshot(evidenceDirectory, artifacts);
         WriteSummary(evidenceDirectory, summary, capturedBytes, artifacts);
         try { Directory.Delete(_directory, recursive: false); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return artifacts.ToArray();
+    }
+
+    private void ArchiveProcessSnapshot(string directory, List<TrialArtifact> artifacts)
+    {
+        const string name = MapReplayProcessSnapshot.FileName;
+        string source = Path.Combine(_directory, name);
+        if (!File.Exists(source)) return;
+        string output = Path.Combine(directory, name);
+        try
+        {
+            File.Move(source, output, overwrite: false);
+            artifacts.Add(new(name, name, "収集済み", null, Sha256: TrialEvidence.Digest(output)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warning("map.capture.snapshot_archive_failed", e);
+            artifacts.Add(new(name, "", "収集失敗", $"プロセス一覧を保存できません。一時ファイル：{source}"));
+        }
     }
 
     /// @brief 取りこぼし等の情報を、停止コマンドが返した範囲のまま添付する。

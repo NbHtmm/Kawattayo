@@ -151,7 +151,8 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private async Task StartFullCapture(ICommandRunner commands, string root)
+    private async Task StartFullCapture(ICommandRunner commands, string root,
+        Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect = null)
     {
         if (_captureStage != CaptureStage.Idle || _openingRecording)
         {
@@ -172,53 +173,43 @@ internal sealed partial class CommunicationMapWindow
         SetReplayVisible(false);
         SetCaptureState(CaptureStage.Starting);
         SetCaptureStatus("記録を開始しています…");
-        await RecordFullCapture(options, _captureOwners.IsChecked == true, commands, root);
+        await RecordFullCapture(options, _captureOwners.IsChecked == true, commands, root, inspect);
     }
 
     /// @brief 停止、時間・容量上限のいずれでも、保存が完了してから再生へ移る。
-    private async Task RecordFullCapture(PacketCaptureOptions options, bool recordOwners, ICommandRunner commands, string root)
+    private async Task RecordFullCapture(PacketCaptureOptions options, bool recordOwners, ICommandRunner commands, string root,
+        Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect)
     {
         string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
             + "-" + Guid.NewGuid().ToString("N")[..12];
         string pending = Path.Combine(root, ".pending-" + id);
         string saved = Path.Combine(root, id);
-        Task<string>? ownership = null;
         try
         {
             if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < options.RequiredFreeSpace)
             {
                 throw new IOException("記録用の空き容量が不足しています。");
             }
-            var active = await TrialPacketCapture.Start(commands, pending, CancellationToken.None, options);
+            var active = await TrialPacketCapture.Start(commands, pending, CancellationToken.None, options, recordOwners: recordOwners);
             _activeCapture = active;
-            if (recordOwners)
-            {
-                ownership = MapPacketOwnership.Record(pending, active.Completion);
-            }
             SetCaptureState(CaptureStage.Recording);
             SetCaptureStatus("このPCの通信を記録しています。");
             await active.Completion;
             SetCaptureState(CaptureStage.Finalizing);
-            SetCaptureStatus("ETLを保存してPCAPNGに変換しています…");
-            string metadata = ownership is null ? "EXE情報は記録していません。" : await ownership;
-            var artifacts = await active.Save(saved);
-            metadata = ArchiveCaptureOwnership(pending, saved, metadata);
-            bool hasPcap = artifacts.Any(a => a.Status == "収集済み" &&
-                a.Relative.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(saved, a.Relative)));
+            SetCaptureStatus("ETLを保存して、再生用に読み込んでいます…");
+            var artifacts = await active.Save(saved, convertToPcap: false);
+            bool hasEtl = artifacts.Any(a => a.Status == "収集済み" &&
+                a.Relative.EndsWith(".etl", StringComparison.OrdinalIgnoreCase));
             string summary = (artifacts.Any(a => a.Status == "収集失敗")
-                ? "一部を保存・変換できませんでした。" : "保存しました。") +
-                Environment.NewLine + saved + Environment.NewLine + metadata;
-            await FinishCaptureReplay(hasPcap ? saved : null, summary);
+                ? "一部の原本を保存できませんでした。" : "ETL 原本を保存しました。") +
+                Environment.NewLine + saved;
+            await FinishCaptureReplay(hasEtl ? saved : null, summary, commands, inspect);
         }
         catch (Exception e) when (IsCaptureError(e))
         {
             AppLog.Warning("map.full_capture.failed", e);
             // 収集の途中で失敗しても、起動済みセッションを残さない。
             _activeCapture?.RequestStop();
-            if (ownership is not null)
-            {
-                    await ownership;
-            }
             SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : ""));
         }
         finally
@@ -228,14 +219,15 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private async Task FinishCaptureReplay(string? saved, string summary)
+    private async Task FinishCaptureReplay(string? saved, string summary, ICommandRunner commands,
+        Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect)
     {
         SetCaptureStatus(summary);
         if (saved is null)
         {
             return;
         }
-        if (await _packetReplay.OpenSaved(saved))
+        if (await _packetReplay.OpenSaved(saved, commands, inspect))
         {
             SetReplayVisible(true);
         }
@@ -243,29 +235,6 @@ internal sealed partial class CommunicationMapWindow
         {
             SetCaptureStatus(summary + Environment.NewLine + _packetReplay.Status);
         }
-    }
-
-    private static string ArchiveCaptureOwnership(string pending, string saved, string metadata)
-    {
-        string ownerFile = Path.Combine(pending, MapPacketOwnership.FileName);
-        if (!File.Exists(ownerFile))
-        {
-            return metadata;
-        }
-        try
-        {
-            File.Move(ownerFile, Path.Combine(saved, MapPacketOwnership.FileName), overwrite: false);
-            if (!Directory.EnumerateFileSystemEntries(pending).Any())
-            {
-                Directory.Delete(pending, recursive: false);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            AppLog.Warning("map.full_capture.owner_archive_failed", e);
-            metadata += Environment.NewLine + "EXE情報の一時保存先：" + ownerFile;
-        }
-        return metadata;
     }
 
     private void RequestCaptureStop()

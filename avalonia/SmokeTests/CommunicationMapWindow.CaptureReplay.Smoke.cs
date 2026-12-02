@@ -22,7 +22,16 @@ internal sealed partial class CommunicationMapWindow
         const string testExe = @"C:\Demo\Sampler.exe";
         const string replaySet = "再生試験セット";
         _preferences.Groups.Add(replaySet, [testExe]);
-        var record = StartFullCapture(fake, root);
+        _captureOwners.IsChecked = true;
+        var record = StartFullCapture(fake, root, (_, _) =>
+        {
+            var stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1);
+            var traffic = new MapTraffic(stamp, 42, "UDP",
+                new(System.Net.IPAddress.Parse("192.0.2.1"), 1234),
+                new(System.Net.IPAddress.Parse("192.0.2.2"), 5678), true, 1);
+            return new(MapReplayEtlOwners.PacketKind.Pktmon, [traffic],
+                [new(42, stamp.UtcTicks - 1, null, "Sampler.exe", testExe)], false);
+        });
         try
         {
             CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled &&
@@ -35,6 +44,13 @@ internal sealed partial class CommunicationMapWindow
                 !_packetReplay.Toolbar.IsEnabled && _captureLiveBody.IsVisible, "保存中に再生が有効です。");
             fake.AllowConversion.TrySetResult();
             await record.WaitAsync(TimeSpan.FromSeconds(10));
+            string saved = Directory.EnumerateDirectories(root).Single();
+            CheckCaptureSmoke(Directory.EnumerateFiles(saved, "*.etl").Count() == 1 &&
+                !Directory.EnumerateFiles(saved, "*.pcapng").Any() &&
+                !Directory.EnumerateFiles(saved, "*.jsonl").Any() &&
+                File.Exists(Path.Combine(saved, MapReplayProcessSnapshot.FileName)) &&
+                Directory.EnumerateFiles(Path.Combine(saved, MapReplayCaptureCache.FolderName), "*.pcapng").Count() == 1,
+                "ETL原本・開始時一覧と再生成可能なキャッシュに分かれていません。");
 
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var list = FindReplayControl<ListBox>("MapReplayPacketList");
@@ -96,6 +112,7 @@ internal sealed partial class CommunicationMapWindow
             fake.AllowConversion.TrySetResult();
             await record;
             SetReplayVisible(false);
+            _captureOwners.IsChecked = false;
             _preferences.Groups.Remove(replaySet);
         }
     }
@@ -154,6 +171,10 @@ internal sealed partial class CommunicationMapWindow
                     message = "No packet filters are specified.";
                     break;
                 case "start":
+                    CheckCaptureSmoke(command.Arguments.Contains("--trace") &&
+                        command.Arguments.Contains("Microsoft-Windows-Kernel-Network") &&
+                        command.Arguments.Contains("Microsoft-Windows-Kernel-Process"),
+                        "プロセス照合用の ETW をパケットと同じ ETL に採取していません。");
                     _etl = command.Arguments[7];
                     File.WriteAllBytes(_etl, [1]);
                     break;
@@ -165,11 +186,6 @@ internal sealed partial class CommunicationMapWindow
                     await AllowConversion.Task.WaitAsync(timeout, stop);
                     string file = command.Arguments[3];
                     WriteReplayFixture(file);
-                    long stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1).UtcTicks;
-                    var owner = new MapReplayOwnerEvent(stamp, "UDP", "192.0.2.1", 1234, "192.0.2.2", 5678,
-                        true, 42, stamp - 1, "Sampler.exe", @"C:\Demo\Sampler.exe");
-                    File.WriteAllText(file + ".owners.jsonl",
-                        System.Text.Json.JsonSerializer.Serialize(owner, MapPacketOwnershipJson.Default.MapReplayOwnerEvent));
                     break;
                 default:
                     throw new InvalidOperationException("予期しないコマンドです。");
