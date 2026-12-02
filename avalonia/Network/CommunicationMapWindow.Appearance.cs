@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -56,6 +57,18 @@ internal sealed partial class CommunicationMapWindow
         {
             Setters = { new Setter(TextBlock.ForegroundProperty, DesktopAppearance.Resource(Muted)) }
         });
+        Styles.Add(new Style(s => s.Is<Button>().Class("map-mock-action"))
+        {
+            Setters = { new Setter(Button.BackgroundProperty, DesktopAppearance.Resource(Surface)),
+                new Setter(Button.ForegroundProperty, DesktopAppearance.Resource(Muted)) }
+        });
+        Styles.Add(new Style(s => s.Is<Button>().Class("map-mock-action").Class(":disabled")
+            .Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
+        {
+            Setters = { new Setter(ContentPresenter.BackgroundProperty, DesktopAppearance.Resource(CanvasSurface)),
+                new Setter(ContentPresenter.ForegroundProperty, DesktopAppearance.Resource(Muted)),
+                new Setter(ContentPresenter.OpacityProperty, 0.72) }
+        });
         Styles.Add(new Style(s => s.Is<Button>().Class("map-accent"))
         {
             Setters = { new Setter(Button.BackgroundProperty, DesktopAppearance.Resource(AccentSurface)),
@@ -76,6 +89,7 @@ internal sealed partial class CommunicationMapWindow
     /// @brief 意味別に色を持たせ、選択色とTCP・UDPの識別を分ける。
     private static ResourceDictionary MapPalette(bool dark) => new()
     {
+        ["Map.MockOutline"] = Brush.Parse(dark ? "#D1A5FF" : "#61369E"),
         [Surface] = Brush.Parse(dark ? "#1D2633" : "#FFFFFF"),
         [CanvasSurface] = Brush.Parse(dark ? "#11151C" : "#F7F8FA"),
         [Divider] = Brush.Parse(dark ? "#374557" : "#D6E0EC"),

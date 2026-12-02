@@ -40,6 +40,8 @@ internal sealed partial class MapPacketReplayView
     internal event Action? TopologyChanged;
     internal MapReplayTopology Topology => _topology;
     internal int PacketIndex => _index;
+    internal MapReplayRow[] MockRows => _filtered;
+    internal CaptureMessageCatalog? MockCatalog => _messageCatalog;
     internal string? CurrentFlow => _topology.FlowAt(_index);
     private readonly TextBlock _status = new() { Text = "ETL・PCAPNG・PCAP の記録を開いてください。", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _current = new() { Text = "未選択", Classes = { "map-muted" } };

@@ -226,7 +226,7 @@ internal sealed partial class CommunicationMapWindow
     }
 
     private static void WriteReplayFixture(string path, bool reverseSecond = false, byte[][]? payloads = null,
-        int[]? packetTimeMicros = null, byte sourceHost = 1, byte destinationHost = 2)
+        int[]? packetTimeMicros = null, byte sourceHost = 1, byte destinationHost = 2, ushort destinationPort = 5678)
     {
         using var output = new BinaryWriter(File.Create(path));
         output.Write(Convert.FromHexString("0A0D0D0A1C0000004D3C2B1A01000000FFFFFFFFFFFFFFFF1C000000"));
@@ -235,6 +235,7 @@ internal sealed partial class CommunicationMapWindow
         byte[] header = Convert.FromHexString("00000000000000000000000008004500001C0000000040110000C0000201C000020204D2162E00080000");
         header[29] = sourceHost;
         header[33] = destinationHost;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(36), destinationPort);
         payloads ??= [[0x41], [0x42]];
         for (int index = 0; index < payloads.Length; index++)
         {

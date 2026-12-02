@@ -31,6 +31,10 @@ internal static class DesktopEntry
             catch (Exception error) { File.WriteAllText(DesktopApp.SmokeReport, error.ToString()); return 1; }
         }
 #endif
+        if (args is [MapMockWorker.Switch])
+        {
+            return MapMockWorker.Run().GetAwaiter().GetResult();
+        }
         if (args.FirstOrDefault() == MapObservationLaunch.Switch)
         {
             // 専用ウィンドウは本体のミューテックス、設定DB、通知、フックに触れない。

@@ -15,7 +15,10 @@ public sealed record CaptureMessageValue(string Field, string Value)
 {
     public string JapaneseName { get; init; }
 }
-public sealed record CaptureMessageMatch(string Name, CaptureMessageValue[] Values);
+public sealed record CaptureMessageMatch(string Name, CaptureMessageValue[] Values)
+{
+    public string DefinitionKey { get; init; }
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record CaptureRegistration(string Format, int Version, JsonElement Definition, CaptureMessageRule[] Rules);
@@ -34,7 +37,7 @@ public sealed class CaptureMessageCatalog
     private const int MaxBytes = 768 * 1024;
     private const string FileFormat = "trafficlab-capture-registration";
 
-    private sealed record Entry(string Name, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields,
+    private sealed record Entry(string Name, string Key, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields,
         MessageCodec Codec, IReadOnlyDictionary<string, string> FieldNames);
     private readonly List<Entry> entries;
     public IReadOnlyList<string> Warnings { get; }
@@ -77,7 +80,7 @@ public sealed class CaptureMessageCatalog
                 stream.ReadExactly(data);
                 if (stream.ReadByte() != -1) throw new InvalidDataException("読み込み中に通信定義が更新されました。");
                 var registration = JsonSerializer.Deserialize(data, CaptureRegistrationJson.Default.CaptureRegistration);
-                compiled.AddRange(Compile(registration));
+                compiled.AddRange(Compile(registration).Select(entry => entry with { Key = Path.GetFileName(path) + ":" + entry.Key }));
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
             {
@@ -118,7 +121,7 @@ public sealed class CaptureMessageCatalog
             var fieldNames = format.Fields.Where(field => !string.IsNullOrWhiteSpace(field.Names?.Japanese))
                 .ToDictionary(field => field.Name, field => field.Names.Japanese, StringComparer.Ordinal);
             string title = FirstName(names, format.Name);
-            result.Add(new(title, rule.Protocol, rule.Port,
+            result.Add(new(title, rule.Message, rule.Protocol, rule.Port,
                 Convert.FromHexString(prefix), fields, new MessageCodec(format), fieldNames));
         }
         return result;
@@ -185,7 +188,7 @@ public sealed class CaptureMessageCatalog
                 match = new(item.Name, frame.Values.Select(field => new CaptureMessageValue(field.Key, field.Value)
                 {
                     JapaneseName = item.FieldNames.TryGetValue(field.Key, out string japanese) ? japanese : null
-                }).ToArray());
+                }).ToArray()) { DefinitionKey = item.Key };
             }
             catch (Exception e) when (e is IOException or InvalidDataException) { /* この候補は一致しない。 */ }
         }

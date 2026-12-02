@@ -94,7 +94,12 @@ internal sealed partial class CommunicationMapWindow
             EndMapDrag();
             SaveTopologyViewport();
         }
+        if (changing)
+        {
+            _mockSelection = null;
+        }
         _showingReplay = replay;
+        UpdateMockAction();
         if (!replay) _packetReplay.Pause();
         _packetReplay.Body.IsVisible = replay;
         _setReplayPanelLayout?.Invoke(replay);

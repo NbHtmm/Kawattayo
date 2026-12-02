@@ -54,7 +54,7 @@ internal sealed partial class CommunicationMapWindow : Window
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
-        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commands.ToArray());
+        Content = WindowCommandBar.Wrap(this, BuildMockShell(BuildBody()), "collector-caption.png", commands.ToArray());
         SetReplayVisible(false);
         ApplyDisplayPreferences();
         UpdateObservationStatus();
@@ -66,6 +66,8 @@ internal sealed partial class CommunicationMapWindow : Window
             if (ReferenceEquals(args.Source, _canvas) && args.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             {
                 Select(null);
+                _mockSelection = null;
+                UpdateMockAction();
             }
         };
         _mapViewport?.AddHandler(KeyDownEvent, (_, args) =>
@@ -83,6 +85,7 @@ internal sealed partial class CommunicationMapWindow : Window
             StopObservation();
             _traceWork?.Cancel();
             _packetReplay.Close();
+            _mockEditor?.Close();
         };
     }
 
@@ -294,6 +297,12 @@ internal sealed partial class CommunicationMapWindow : Window
             focus.Add(selected.Pid);
             _lastProcessHistoryScope = selected.Key;
         }
+        // 模擬を起動したら、表示セットの構成を変えずにその PID を図に加える。
+        if (_mockEditor?.Pid is int mockPid && data.Processes.TryGetValue(mockPid, out var mock) &&
+            _mockEditor.MockName(mock) is not null)
+        {
+            focus.Add(mockPid);
+        }
         var externalMembers = _externalToggle.IsChecked == true
             ? paths.Where(IsExternalKey).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         var graph = CommunicationMap.Build(data, focus, 42, _recentTraffic, externalMembers);
@@ -328,6 +337,7 @@ internal sealed partial class CommunicationMapWindow : Window
                 string.Join(',', _bundles.Members(e).Select(m => m.Key))));
         var previousGraph = _graph;
         _graph = graph;
+        UpdateMockAction();
         if (_selectedLines.Count != 0)
         {
             var keys = graph.Edges.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);

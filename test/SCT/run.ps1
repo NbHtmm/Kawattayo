@@ -1,4 +1,5 @@
-﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+. (Join-Path $PSScriptRoot 'MapMockWorker.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
@@ -111,6 +112,8 @@ try {
         }
     } finally { $zip.Dispose() }
 
+    Invoke-Case 'SCT-MAP-001' { Invoke-SctMapMockWorker $package (Join-Path $out 'SCT-MAP-001') }
+
     $desktop = Join-Path $out 'desktop'
     $desktopReady = $false
     try {
@@ -200,6 +203,10 @@ try {
 } finally {
     foreach ($result in $results) {
         $result.testCode = 'test/SCT/run.ps1'
+        if ($result.id -eq 'SCT-MAP-001') {
+            $result.testCode = 'test/SCT/MapMockWorker.ps1'
+            $result.evidence = @('SCT-MAP-001/observations.txt' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
+        }
         if ($result.id -like 'SCT-CLI-*') {
             $caseId = $result.id
             $result.specification = 'test/SCT/Features/Checkpoint.feature'

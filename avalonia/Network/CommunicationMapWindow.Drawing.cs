@@ -223,7 +223,8 @@ internal sealed partial class CommunicationMapWindow
     private void DrawNode(MapNode node, MapBox box, IEnumerable<MapPin> inactive, bool hasOmissions)
     {
         string displayName = _showingReplay ? node.Name : NodeDisplayName(node);
-        var name = SectionTitle(displayName);
+        string? mockName = !_showingReplay && node.Process is { } owner ? _mockEditor?.MockName(owner) : null;
+        var name = SectionTitle(mockName is null ? displayName : "模擬 · " + mockName);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.TextWrapping = TextWrapping.NoWrap;
         // 同じ EXE の複数起動を区別するため、PID は名前と別の行に表示する。
@@ -281,13 +282,21 @@ internal sealed partial class CommunicationMapWindow
             name.Foreground = MapBrush(Muted);
             label += "（以前に検出）";
         }
+        ApplyMockAppearance(button, node, name, ref label);
         bool movable = !_showingReplay && !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
         string tip = label;
         if (counts.Length != 0) tip += "\n" + summaryText;
         if (movable) tip += _placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動";
         ToolTip.SetTip(button, tip);
-        button.Click += (_, _) => Select(node.Key);
+        button.Click += (_, _) =>
+        {
+            if (!_showingReplay)
+            {
+                Select(node.Key);
+            }
+            SelectMockSource(node);
+        };
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
         var member = _showingReplay ? null : IsExternal(node) ? node.Key : node.Process?.Path;
         if (member is not null)
