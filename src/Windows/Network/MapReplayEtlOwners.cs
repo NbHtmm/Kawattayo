@@ -10,9 +10,18 @@ namespace ShareFileWatch;
 internal static unsafe partial class MapReplayEtlOwners
 {
     private const int MaxEvents = 250_000;
-    private const long MaxEtlSize = 256L * 1024 * 1024;
+    private const long MaxEtlSize = 512L * 1024 * 1024;
     private static readonly Guid Network = new("7dd42a49-5329-4832-8dfd-43d979153a88");
     private static readonly Guid Process = new("22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716");
+
+    private static readonly Guid Pktmon = new("4d4f80d9-c8bd-4d73-bb5b-19c90402c5ac");
+    private static readonly Guid Ndis = new("2ed6006e-4729-4609-b423-3ee7bcd678ef");
+    private static readonly Guid Wan = new("d84521f7-2235-4237-a7c0-14e3a9676286");
+
+    [Flags]
+    internal enum PacketKind { None = 0, Pktmon = 1, Ndis = 2 }
+
+    internal sealed record Inspection(PacketKind Packets, MapTraffic[] Traffic, Lifetime[] Processes, bool Warning);
 
     internal sealed record Lifetime(int Pid, long Started, long? Exited, string? Name, string? Path);
 
@@ -21,32 +30,31 @@ internal static unsafe partial class MapReplayEtlOwners
         internal readonly CancellationToken Token = token;
         internal readonly List<MapTraffic> Traffic = [];
         internal readonly List<Lifetime> Processes = [];
+        internal PacketKind Packets;
         internal bool Limited;
         internal bool Malformed;
     }
 
-    internal static (MapReplayOwnerEvent[] Events, bool Warning) Read(string path, string snapshot, CancellationToken token)
+    internal static Inspection Inspect(string path, CancellationToken token)
     {
         if (new FileInfo(path).Length > MaxEtlSize)
         {
-            return ([], true);
+            throw new InvalidDataException("ETL が読み込み上限を超えました。");
         }
         var state = new ReadState(token);
         ReadNative(path, state);
-        bool warning = state.Malformed;
-        if (state.Limited)
+        return new(state.Packets, state.Traffic.ToArray(), state.Processes.ToArray(), state.Malformed || state.Limited);
+    }
+
+    internal static PacketKind ClassifyPacket(Guid provider, int id)
+    {
+        // Pktmon の構成・統計イベントだけでは、パケット付き ETL と見なさない。
+        if (provider == Pktmon && id is 160 or 170 or 200 or 210 or 220 or 230 or 240)
         {
-            return ([], true);
+            return PacketKind.Pktmon;
         }
-        try
-        {
-            state.Processes.AddRange(ReadSnapshot(snapshot));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
-        {
-            warning = true;
-        }
-        return (MatchOwners(state.Traffic, state.Processes, token), warning || state.Traffic.Count == 0);
+        // NDIS と WAN のパケット断片。イベント番号の意味はプロバイダーごとに異なる。
+        return (provider == Ndis || provider == Wan) && id == 1001 ? PacketKind.Ndis : PacketKind.None;
     }
 
     private static void ReadNative(string path, ReadState state)
@@ -65,7 +73,7 @@ internal static unsafe partial class MapReplayEtlOwners
             {
                 uint status = ProcessTrace(&handle, 1, 0, 0);
                 state.Token.ThrowIfCancellationRequested();
-                if (status != 0 && !(status == 1223 && state.Limited))
+                if (status != 0)
                 {
                     throw new Win32Exception((int)status);
                 }
@@ -79,7 +87,7 @@ internal static unsafe partial class MapReplayEtlOwners
     private static int ContinueBuffer(nint buffer, uint size, nint info, nint context)
     {
         var state = (ReadState?)GCHandle.FromIntPtr(context).Target;
-        return state is not null && !state.Token.IsCancellationRequested && !state.Limited ? 1 : 0;
+        return state is not null && !state.Token.IsCancellationRequested ? 1 : 0;
     }
 
     [UnmanagedCallersOnly]
@@ -90,6 +98,7 @@ internal static unsafe partial class MapReplayEtlOwners
             return;
         }
         var state = (ReadState)GCHandle.FromIntPtr(record->Context).Target!;
+        state.Packets |= ClassifyPacket(record->Provider, record->Id);
         if (state.Token.IsCancellationRequested || state.Limited)
         {
             return;
@@ -174,7 +183,7 @@ internal static unsafe partial class MapReplayEtlOwners
         catch (ArgumentOutOfRangeException) { return 0; }
     }
 
-    private static Lifetime[] ReadSnapshot(string path)
+    internal static Lifetime[] ReadSnapshot(string path)
     {
         if (!File.Exists(path)) return [];
         using var file = File.OpenRead(path);

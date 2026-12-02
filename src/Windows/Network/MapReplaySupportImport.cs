@@ -3,7 +3,9 @@ using System.ComponentModel;
 namespace ShareFileWatch;
 
 internal sealed record MapReplayCaptureFolder(string Path, string Machine, string Label,
-    string[] PacketFiles, string? ProcessTrace, string ProcessSnapshot);
+    MapReplayPacketFile[] PacketFiles, MapReplayOwnerEvent[]? Owners, string[] Warnings);
+
+internal sealed record MapReplayPacketFile(string Path, MapReplayEtlOwners.PacketKind Kind);
 
 /// @brief 採取元ごとにファイルを分類する。変換は新規一時領域にのみ行う。
 internal static class MapReplaySupportImport
@@ -11,19 +13,20 @@ internal static class MapReplaySupportImport
     private const int MaxFiles = 128;
     private const long MaxConversionBytes = 512L * 1024 * 1024;
 
-    internal static MapReplayCaptureFolder[] Discover(IReadOnlyList<string> locations)
+    internal static MapReplayCaptureFolder[] Discover(IReadOnlyList<string> locations,
+        CancellationToken token = default, Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect = null)
     {
         var groups = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (string location in locations)
         {
-            string path = Path.GetFullPath(location);
+            token.ThrowIfCancellationRequested();
+            string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(location));
             if (Directory.Exists(path))
             {
                 foreach (string file in Directory.EnumerateFiles(path).Where(IsCaptureFile).Take(MaxFiles + 1))
                 {
                     AddFile(groups, file);
                 }
-                if (!groups.ContainsKey(path))
                 {
                     foreach (string child in Directory.EnumerateDirectories(path).Take(MaxFiles + 1))
                     {
@@ -44,7 +47,7 @@ internal static class MapReplaySupportImport
                 throw new InvalidDataException($"一度に開ける採取ファイルは {MaxFiles} 件までです。");
             }
         }
-        return groups.Select((group, index) => CreateFolder(group.Key, group.Value, index + 1)).ToArray();
+        return groups.Select((group, index) => CreateFolder(group.Key, group.Value, index + 1, inspect ?? MapReplayEtlOwners.Inspect, token)).ToArray();
     }
 
     private static void AddFile(Dictionary<string, HashSet<string>> groups, string file)
@@ -63,52 +66,81 @@ internal static class MapReplaySupportImport
                 Path.GetExtension(file).Equals(".pcapng", StringComparison.OrdinalIgnoreCase) ||
         Path.GetExtension(file).Equals(".pcap", StringComparison.OrdinalIgnoreCase);
 
-    private static MapReplayCaptureFolder CreateFolder(string folder, HashSet<string> selected, int number)
+    private const int MaxOwnerItemsPerMachine = 250_000;
+
+    private static MapReplayCaptureFolder CreateFolder(string folder, HashSet<string> selected, int number,
+        Func<string, CancellationToken, MapReplayEtlOwners.Inspection> inspect, CancellationToken token)
     {
-        // 明示選択した採取フォルダだけを照合に使う。他PCのETWは流用しない。
-        string[] packets = selected.Where(path => !IsProcessLog(path) && !IsLogmanOnly(path))
-            .Where(path => !Path.GetExtension(path).Equals(".etl", StringComparison.OrdinalIgnoreCase) ||
-                !selected.Contains(Path.ChangeExtension(path, ".pcapng")))
-            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        string process = Path.Combine(folder, "process-trace.etl");
-        if (!File.Exists(process))
+        string machine = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string label = $"PC {number} ・ {Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))}";
+        var warnings = new List<string>();
+        var packets = new List<MapReplayPacketFile>();
+        var traffic = new List<MapTraffic>();
+        var processes = new List<MapReplayEtlOwners.Lifetime>();
+        bool ownershipLimited = false;
+        foreach (string path in selected.Order(StringComparer.OrdinalIgnoreCase))
         {
-            process = selected.FirstOrDefault(IsLogmanOnly) ?? "";
+            token.ThrowIfCancellationRequested();
+            if (!Path.GetExtension(path).Equals(".etl", StringComparison.OrdinalIgnoreCase))
+            {
+                packets.Add(new(path, MapReplayEtlOwners.PacketKind.None));
+                continue;
+            }
+            try
+            {
+                var data = inspect(path, token);
+                if (data.Packets != MapReplayEtlOwners.PacketKind.None) packets.Add(new(path, data.Packets));
+                if (data.Warning || traffic.Count + processes.Count + data.Traffic.Length + data.Processes.Length > MaxOwnerItemsPerMachine)
+                {
+                    // 不完全なプロセス寿命を使って PID の持ち主を断定しない。
+                    ownershipLimited = true;
+                }
+                if (!ownershipLimited)
+                {
+                    traffic.AddRange(data.Traffic);
+                    processes.AddRange(data.Processes);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or EntryPointNotFoundException)
+            {
+                warnings.Add($"{label}: {Path.GetFileName(path)} を ETL として読み込めませんでした。");
+                AppLog.Warning("map.replay.etl_inspection_failed", e);
+            }
         }
-        return new(folder, number.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            $"PC {number} · {Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))}", packets,
-            process.Length == 0 ? null : process, Path.Combine(folder, "processes-at-start.json"));
+        MapReplayOwnerEvent[]? owners = ReadOwners(folder, label, traffic, processes, ownershipLimited, warnings, token);
+        return new(folder, machine, label, packets.ToArray(), owners, warnings.ToArray());
     }
 
-    private static bool IsProcessLog(string path) => Path.GetFileName(path).Equals("process-trace.etl", StringComparison.OrdinalIgnoreCase);
-    private static bool IsLogmanOnly(string path) => Path.GetFileName(path).Equals("capture.etl", StringComparison.OrdinalIgnoreCase) &&
-        ToolFor(path).Equals("Logman", StringComparison.OrdinalIgnoreCase);
-
-    private static string ToolFor(string path)
+    private static MapReplayOwnerEvent[]? ReadOwners(string folder, string label, List<MapTraffic> traffic,
+        List<MapReplayEtlOwners.Lifetime> processes, bool limited, List<string> warnings, CancellationToken token)
     {
-        string metadata = Path.Combine(Path.GetDirectoryName(path)!, "capture-info.txt");
+        if (limited)
+        {
+            warnings.Add(label + ": ETL の EXE 照合用イベントに不足があり、ETL からの照合を省略しました。");
+            return null;
+        }
+        if (traffic.Count == 0) return null;
         try
         {
-            if (!File.Exists(metadata) || new FileInfo(metadata).Length > 32 * 1024) return "";
-            string[] records = File.ReadAllLines(metadata);
-            return records.FirstOrDefault(line => line.StartsWith("tool=", StringComparison.OrdinalIgnoreCase))?[5..] ?? "";
+            processes.AddRange(MapReplayEtlOwners.ReadSnapshot(Path.Combine(folder, "processes-at-start.json")));
         }
-        catch (IOException) { return ""; }
-        catch (UnauthorizedAccessException) { return ""; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
+        {
+            warnings.Add(label + ": 採取開始時のプロセス一覧を読み込めませんでした。");
+            AppLog.Warning("map.replay.etl_snapshot_failed", e);
+        }
+        return MapReplayEtlOwners.MatchOwners(traffic, processes, token);
     }
 
     internal static bool NeedsNetshConverter(MapReplayCaptureFolder[] folders) =>
-        folders.SelectMany(folder => folder.PacketFiles).Any(IsNetsh);
-
-    private static bool IsNetsh(string path) => Path.GetExtension(path).Equals(".etl", StringComparison.OrdinalIgnoreCase) &&
-        (Path.GetFileName(path).Contains("netsh", StringComparison.OrdinalIgnoreCase) ||
-            ToolFor(path).Equals("Netsh", StringComparison.OrdinalIgnoreCase));
+        folders.SelectMany(folder => folder.PacketFiles)
+            .Any(file => (file.Kind & MapReplayEtlOwners.PacketKind.Ndis) != 0);
 
     internal static async Task<MapReplayRecording> Load(MapReplayCaptureFolder[] folders, string? converter,
         ICommandRunner runner, CancellationToken token)
     {
         var inputs = new List<MapReplayInput>();
-        var warnings = new List<string>();
+        var warnings = folders.SelectMany(folder => folder.Warnings).ToList();
         bool multi = folders.Length > 1;
         DirectoryInfo? temporary = null;
         try
@@ -116,19 +148,19 @@ internal static class MapReplaySupportImport
             foreach (var folder in folders)
             {
                 token.ThrowIfCancellationRequested();
-                var events = ReadOwners(folder, warnings, token);
-                foreach (string path in folder.PacketFiles)
+                foreach (var file in folder.PacketFiles)
                 {
                     token.ThrowIfCancellationRequested();
+                    string path = file.Path;
                     string? opened = path;
-                    if (Path.GetExtension(path).Equals(".etl", StringComparison.OrdinalIgnoreCase))
+                    if (file.Kind != MapReplayEtlOwners.PacketKind.None)
                     {
                         temporary ??= Directory.CreateTempSubdirectory("kawattayo-replay-");
-                        opened = await TryConvert(path, temporary.FullName, converter, runner, warnings, token).ConfigureAwait(false);
+                        opened = await TryConvert(file, temporary.FullName, converter, runner, warnings, token).ConfigureAwait(false);
                     }
                     if (opened is not null)
                     {
-                        inputs.Add(new(opened, path, multi ? folder.Machine : null, multi ? folder.Label : null, events));
+                        inputs.Add(new(opened, path, multi ? folder.Machine : null, multi ? folder.Label : null, folder.Owners));
                     }
                 }
             }
@@ -150,32 +182,15 @@ internal static class MapReplaySupportImport
         }
     }
 
-    private static MapReplayOwnerEvent[]? ReadOwners(MapReplayCaptureFolder folder, List<string> warnings, CancellationToken token)
-    {
-        if (folder.ProcessTrace is not { } path) return null;
-        try
-        {
-            var result = MapReplayEtlOwners.Read(path, folder.ProcessSnapshot, token);
-            if (!result.Warning) return result.Events;
-            warnings.Add(folder.Label + ": EXE 照合に使えるイベントが一部不足しています。");
-            return result.Events;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or EntryPointNotFoundException)
-        {
-            warnings.Add(folder.Label + ": プロセスETLを読めませんでした。");
-            AppLog.Warning("map.replay.etl_owners_failed", e);
-            return null;
-        }
-    }
-
-    private static async Task<string?> TryConvert(string path, string scratch, string? converter, ICommandRunner runner,
+    private static async Task<string?> TryConvert(MapReplayPacketFile file, string scratch, string? converter, ICommandRunner runner,
         List<string> warnings, CancellationToken token)
     {
+        string path = file.Path;
         try
         {
             if (new FileInfo(path).Length > MaxConversionBytes) throw new InvalidDataException("ETL が変換上限を超えました。");
             string output = Path.Combine(scratch, Guid.NewGuid().ToString("N") + ".pcapng");
-            if (!IsNetsh(path))
+            if ((file.Kind & MapReplayEtlOwners.PacketKind.Ndis) == 0)
             {
                 var pktmon = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"),
                     ["etl2pcap", path, "--out", output], scratch);

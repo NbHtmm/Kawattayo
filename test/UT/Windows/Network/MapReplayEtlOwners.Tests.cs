@@ -8,6 +8,16 @@ namespace ShareFileWatch;
 public sealed class MapReplayEtlOwnersTests
 {
     [Theory]
+    [InlineData("4d4f80d9-c8bd-4d73-bb5b-19c90402c5ac", 160, 1)]
+    [InlineData("4d4f80d9-c8bd-4d73-bb5b-19c90402c5ac", 20, 0)]
+    [InlineData("2ed6006e-4729-4609-b423-3ee7bcd678ef", 1001, 2)]
+    [InlineData("d84521f7-2235-4237-a7c0-14e3a9676286", 1001, 2)]
+    [InlineData("2ed6006e-4729-4609-b423-3ee7bcd678ef", 1002, 0)]
+    [InlineData("7dd42a49-5329-4832-8dfd-43d979153a88", 160, 0)]
+    public void ClassifyPacket_UsesProviderAndPacketEventId(string provider, int id, int expected) =>
+        Assert.Equal((MapReplayEtlOwners.PacketKind)expected, MapReplayEtlOwners.ClassifyPacket(Guid.Parse(provider), id));
+
+    [Theory]
     [InlineData(10, "TCP", true)]
     [InlineData(43, "UDP", false)]
     public void DecodeNetwork_UsesPayloadPidAndDirectedAddresses(int id, string protocol, bool send)

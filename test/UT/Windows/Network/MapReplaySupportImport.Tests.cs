@@ -1,3 +1,4 @@
+using System.Net;
 using Xunit;
 
 namespace ShareFileWatch;
@@ -12,24 +13,38 @@ public sealed class MapReplaySupportImportTests
         {
             string a = Directory.CreateDirectory(Path.Combine(temp.FullName, "PC-A")).FullName;
             string b = Directory.CreateDirectory(Path.Combine(temp.FullName, "PC-B")).FullName;
-            string netsh = Path.Combine(a, "packets-netsh.etl");
-            string pktmon = Path.Combine(b, "packets-pktmon.etl");
+            string netsh = Path.Combine(a, "任意A.etl");
+            string pktmon = Path.Combine(b, "任意B.etl");
             File.WriteAllBytes(netsh, [1, 2]);
             File.WriteAllBytes(pktmon, [3, 4]);
-            File.WriteAllBytes(Path.Combine(a, "process-trace.etl"), [0]); // 不正なETLがあってもパケットは残す。
-            var groups = MapReplaySupportImport.Discover([temp.FullName]);
+            string valid = Path.Combine(a, "renamed-owners.etl");
+            File.WriteAllBytes(valid, [5]);
+            File.WriteAllBytes(Path.Combine(a, "broken.etl"), [0]);
+            var utc = DateTimeOffset.UnixEpoch;
+            var traffic = new MapTraffic(utc, 35, "UDP", new(IPAddress.Loopback, 1234),
+                new(IPAddress.Loopback, 5678), true, 1);
+            var groups = MapReplaySupportImport.Discover([temp.FullName], TestContext.Current.CancellationToken, inspect: (path, _) =>
+            {
+                if (path == netsh) return new(MapReplayEtlOwners.PacketKind.Ndis, [traffic], [], false);
+                if (path == pktmon) return new(MapReplayEtlOwners.PacketKind.Pktmon, [], [], false);
+                if (path == valid) return new(MapReplayEtlOwners.PacketKind.None, [],
+                    [new(35, DateTimeOffset.UnixEpoch.UtcTicks, null, "Demo.exe", null)], false);
+                throw new InvalidDataException("broken file");
+            });
             Assert.Equal(2, groups.Length);
             Assert.True(MapReplaySupportImport.NeedsNetshConverter(groups));
             Assert.All(groups, group => Assert.Single(group.PacketFiles));
             var runner = new Conversion();
             var capture = await MapReplaySupportImport.Load(groups, @"C:\Trusted\etl2pcapng.exe", runner, CancellationToken.None);
-            Assert.Equal(new[] { "packets-netsh.etl", "packets-pktmon.etl" }, capture.Rows.Select(row => row.File).Order());
+            Assert.Equal(new[] { "任意A.etl", "任意B.etl" }, capture.Rows.Select(row => row.File).Order());
             Assert.Equal(2, capture.Rows.Select(row => row.Machine).Distinct().Count());
-            Assert.Contains(capture.ImportWarnings, warning => warning.Contains("プロセスETL", StringComparison.Ordinal));
+            Assert.Contains(capture.ImportWarnings, warning => warning.Contains("broken.etl", StringComparison.Ordinal));
+            Assert.Equal("Demo.exe", capture.Rows.Single(row => row.File == "任意A.etl").SourceOwner?.Name);
             Assert.Contains(runner.Commands, command => command.Executable.EndsWith("pktmon.exe", StringComparison.Ordinal));
             Assert.Contains(runner.Commands, command => command.Executable == @"C:\Trusted\etl2pcapng.exe");
             Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(netsh));
             Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(pktmon));
+            Assert.Equal(2, runner.Commands.Count);
             Assert.All(runner.Commands, command => Assert.False(File.Exists(command.Arguments[^1])));
         }
         finally { temp.Delete(recursive: true); }

@@ -102,6 +102,7 @@ internal static class MapReplaySession
         if (files.Count == 0) throw new InvalidDataException("パケット記録ファイルが見つかりません。");
         if (files.Count > MaxFiles) throw new InvalidDataException($"一度に開けるファイルは {MaxFiles} 件までです。");
         var ownerFiles = new Dictionary<string, OwnerIndex?>(StringComparer.OrdinalIgnoreCase);
+        var byEvents = new Dictionary<MapReplayOwnerEvent[], OwnerIndex>();
         var rows = new List<MapReplayRow>();
         var warnings = new List<string>();
         int readable = 0;
@@ -140,7 +141,14 @@ internal static class MapReplaySession
                 ownerFiles.Add(ownerPath, index);
             }
             warning |= index?.Limited == true;
-            index ??= input.Events is not null ? IndexEvents(input.Events) : null;
+            if (input.Events is { Length: > 0 } events)
+            {
+                if (!byEvents.TryGetValue(events, out var etl))
+                {
+                    byEvents.Add(events, etl = IndexEvents(events));
+                }
+                index = etl;
+            }
             foreach (var packet in capture.Packets)
             {
                 var key = DirectedKey(packet.Protocol, packet.Source, packet.Destination);

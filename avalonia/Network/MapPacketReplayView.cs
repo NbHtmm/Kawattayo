@@ -21,6 +21,7 @@ internal sealed class MapPacketReplayView
     private static readonly FilePickerFileType Captures = new("パケット記録（ETL / PCAPNG / PCAP）") { Patterns = ["*.etl", "*.pcapng", "*.pcap"] };
     private static readonly FilePickerFileType NetshConverter = new("Microsoft etl2pcapng") { Patterns = ["etl2pcapng.exe"] };
     private string? _netshConverter;
+    private CancellationTokenSource? _inspect;
     private readonly Window _owner;
     private readonly Func<IReadOnlyList<MapReplaySet>> _getSets;
     internal Control Body { get; }
@@ -141,7 +142,18 @@ internal sealed class MapPacketReplayView
             {
                 return (false, null);
             }
-            var groups = await Task.Run(() => MapReplaySupportImport.Discover(locations));
+            _inspect?.Cancel();
+            using var inspect = new CancellationTokenSource();
+            _inspect = inspect;
+            MapReplayCaptureFolder[] groups;
+            try
+            {
+                groups = await Task.Run(() => MapReplaySupportImport.Discover(locations, inspect.Token), inspect.Token);
+            }
+            finally
+            {
+                if (ReferenceEquals(_inspect, inspect)) _inspect = null;
+            }
             if (_closed)
             {
                 return (false, null);
@@ -152,6 +164,10 @@ internal sealed class MapPacketReplayView
             }
             bool loaded = !_closed && await OpenSupport(groups, _netshConverter);
             return (loaded, loaded || _closed ? null : Status);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, null);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -199,6 +215,7 @@ internal sealed class MapPacketReplayView
     internal void Close()
     {
         _closed = true;
+        _inspect?.Cancel();
         StopPlayback();
         _load?.Cancel();
     }

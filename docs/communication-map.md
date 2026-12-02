@@ -56,9 +56,9 @@ EXE名が必要なら、記録前に「ETWも記録する」をオンにしま�
 
 ## 複数PCの採取記録を再生する
 
-「採取フォルダを開く…」で、PCごとのフォルダをまとめて選ぶか、それらを直接含む親フォルダを選びます。「記録を開く…」では Wireshark の PCAPNG / PCAP、Linux の tcpdump の PCAP、ETL を直接選べます。Linux の SLL / SLL2（any インターフェースの記録）にも対応します。同じPCで取ったパケット、process-trace.etl、processes-at-start.json、capture-info.txt は元のフォルダに置いたままにしてください。PCの表示名にはフォルダ名を使います。
+「採取フォルダを開く…」で、PCごとのフォルダをまとめて選ぶか、それらを直接含む親フォルダを選びます。「記録を開く…」では Wireshark の PCAPNG / PCAP、Linux の tcpdump の PCAP、ETL を直接選べます。Linux の SLL / SLL2（any インターフェースの記録）にも対応します。同じPCで採った ETL や PCAPNG / PCAP を機器ごとのフォルダに置きます。ETL はファイル名ではなくイベント種別から、パケット用と EXE 照合用の両方を判定します。採取開始時のプロセス一覧があれば processes-at-start.json も同じフォルダに置いてください。PCの表示名にはフォルダ名を使います。
 
-Pktmon のパケット ETL は Windows 標準コマンドで変換します。netsh のパケット ETL を選んだ場合は、信頼できる場所に置いた [Microsoft 製 etl2pcapng.exe](https://github.com/microsoft/etl2pcapng/releases) を手動で指定してください。先にそのツールで PCAPNG に変換し、同名の PCAPNG を採取フォルダに置いても読み込めます。変換は一時領域で行い、元の記録を書き換えません。Logman の ETL は照合用で、パケット本文は含みません。
+Pktmon のパケット ETL は Windows 標準コマンドで変換します。netsh のパケット ETL を選んだ場合は、信頼できる場所に置いた [Microsoft 製 etl2pcapng.exe](https://github.com/microsoft/etl2pcapng/releases) を手動で指定してください。変換済み PCAPNG を直接開くこともできます。同じパケットを含む原本と変換済みファイルを両方選ぶと、両方を観測記録として扱います。変換は一時領域で行い、元の記録を書き換えません。Logman の ETL は照合用で、パケット本文は含みません。
 
 複数記録は各PCの記録時刻（UTC）で並べます。採取前にPCの時計を合わせてください。同じPIDやループバックアドレスは採取元別に扱います。同じパケットを送受信の両PCで採った場合は、別々の観測として残ります。同じ方向・両端のIPとポート・通信データが一致し、100 ms以内に両方のPCで観測され、対応するEXEを一意に確認できるときは、PC間の線にまとめて「両PCの記録から相手を推定」と表示します。それ以外は記録から分かった範囲だけを表示します。
 
