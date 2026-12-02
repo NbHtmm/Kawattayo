@@ -37,12 +37,21 @@ internal sealed partial class CommunicationMapWindow
     private void SetZoom(double value)
     {
         if (_mapDrag is not null) return;
-        _zoom = Math.Clamp(Math.Round(value, 2), .4, 2.5);
+        _zoom = Math.Clamp(Math.Round(value, 2), .15, 2.5);
         _zoomLayer.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         _zoomLabel.Text = $"{_zoom:P0}";
         UpdateBoundaryGrip();
         _scopeBackdrop?.InvalidateVisual();
         Avalonia.Threading.Dispatcher.UIThread.Post(UpdateSelfHover, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void FitMap()
+    {
+        if (_mapViewport is not { } view || _lastDrawing is not { } drawing ||
+            view.Viewport.Width <= 0 || view.Viewport.Height <= 0) return;
+        double scale = Math.Min(view.Viewport.Width / (drawing.Width + 8), view.Viewport.Height / (drawing.Height + 36));
+        SetZoom(Math.Min(1, Math.Floor(scale * 100) / 100));
+        view.Offset = default;
     }
 
     private void InstallMapInteractions(ScrollViewer view)

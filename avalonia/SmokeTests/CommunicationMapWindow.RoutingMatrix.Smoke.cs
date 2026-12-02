@@ -68,6 +68,17 @@ internal sealed partial class CommunicationMapWindow
                 image.Render(content);
                 image.Save(System.IO.Path.Combine(directory, $"routing-{name}-{mode}.png"), PngBitmapEncoderOptions.Default);
                 rows.Add($"{name},{mode},{links.Length},{drawing.Routes.Count},{hits},{crossings},{overlaps},{(int)Math.Round(_zoom * 100)}");
+                if (name == "mesh" && mode == "orthogonal")
+                {
+                    Select(_graph.Nodes[0].Key);
+                    if (!ReferenceEquals(drawing, _lastDrawing) ||
+                        _graph.Edges.Count(IsHighlighted) != links.Count(link => link.Item1 == 0 || link.Item2 == 0))
+                        throw new InvalidOperationException("選択で配線が再配置されたか、関連線の強調が一致しません。");
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                    image.Render(content);
+                    image.Save(System.IO.Path.Combine(directory, "routing-mesh-focus.png"), PngBitmapEncoderOptions.Default);
+                    Select(null);
+                }
                 SetZoom(1);
             }
         }

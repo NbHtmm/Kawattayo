@@ -117,7 +117,7 @@ internal sealed partial class DesktopWindow
                 ShowCollector();
                 if (collector?.IsVisible != true || !IsVisible) throw new InvalidOperationException("Independent collector did not open.");
                 collector.Close();
-                File.WriteAllText(report, "PASS: checkpoint, collector, notification routing, update hook, Windows file metadata, batch registration, change journal overflow, Avalonia window, scan, stale result suppression, save retry, large unread lookup and SQLite restart.");
+                File.WriteAllText(report, "PASS: checkpoint, collector, notification routing, update hook, Windows file metadata, batch registration, change journal overflow, Avalonia window, TCP/UDP loopback across processes, map port aggregation, 18 routing cases, scan, stale result suppression, save retry, large unread lookup and SQLite restart.");
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); }
             finally { __closed = true; CloseChildWindows(); Close(); }
@@ -139,7 +139,7 @@ internal sealed partial class DesktopWindow
         command.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         Require(_communicationMap is { IsVisible: true } && IsVisible, "通信マップを独立画面で開く");
         Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際のTCP接続をピンに配線");
-        await _communicationMap.VerifyDensePinsForSmoke(Environment.ProcessId, listeners.Ports,
+        await _communicationMap.VerifyDensePinsForSmoke(Environment.ProcessId, listeners,
             Path.Combine(fixture, "communication-map-dense.png"));
         _communicationMap.Close();
     }

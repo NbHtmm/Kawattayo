@@ -12,6 +12,12 @@ internal static class DesktopEntry
     public static int Main(string[] args)
     {
 #if KAWATTAYO_SMOKE
+        if (args is ["--map-smoke-peer", var first, var second, var udp] &&
+            int.TryParse(first, out int a) && int.TryParse(second, out int b) && int.TryParse(udp, out int c))
+        {
+            try { return DenseMapListeners.RunPeer(a, b, c).GetAwaiter().GetResult(); }
+            catch (Exception) { return 1; }
+        }
         if (args is ["--hook-test-probe", var output, var received])
         {
             File.WriteAllText(output, received);

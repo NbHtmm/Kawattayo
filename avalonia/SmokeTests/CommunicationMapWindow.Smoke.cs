@@ -14,28 +14,37 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    /// @brief 実ループバックの待ち受けピンが、画面上でも一つずつ押せる間隔か確認する。
-    internal async Task VerifyDensePinsForSmoke(int pid, int[] listenerPorts, string screenshot)
+    /// @brief 実ループバックの未接続ポートを折りたたみ、接続が生じたらピンと線が現れることを確認する。
+    internal async Task VerifyDensePinsForSmoke(int pid, DenseMapListeners listeners, string screenshot)
     {
+        int[] listenerPorts = listeners.Ports;
+        _timer.Stop();
         var graph = _graph ?? throw new InvalidOperationException("通信マップを描画できませんでした。");
         var node = graph.Nodes.Single(n => n.Process?.Pid == pid);
         await VerifySelfHoverForSmoke(node);
-        var drawing = CommunicationRoutes.Route(WithoutSelfLinks(graph), _layout.Place(WithoutSelfLinks(graph)));
-        var box = drawing.Boxes[node.Key];
-        var pins = node.Pins.Where(pin => listenerPorts.Contains(pin.Endpoint.Port)).ToArray();
-        if (pins.Length != listenerPorts.Length)
-            throw new InvalidOperationException("待ち受けポートが通信マップに表示されません。");
-        var expected = pins.Select(pin => box.Pins[pin.Key].Point)
-            .OrderBy(p => p.Y).ToArray();
-        if (box.Height <= 60 || expected.Zip(expected.Skip(1)).Any(pair => pair.Second.Y - pair.First.Y < 20))
-            throw new InvalidOperationException("待ち受けピンの間隔が不足しています。");
+        VerifyLiveCounts(node, listenerPorts.Length, listeners.UdpCount);
+        using var client = new TcpClient();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ConnectAsync(IPAddress.Loopback, listenerPorts[0], stop.Token);
+        using var peer = await listeners.FirstTcp.AcceptTcpClientAsync(stop.Token);
+        await client.GetStream().WriteAsync(new byte[] { 42 }, stop.Token);
+        byte[] data = new byte[1];
+        await peer.GetStream().ReadExactlyAsync(data, stop.Token);
+        await Refresh();
+        node = _graph!.Nodes.Single(n => n.Process?.Pid == pid);
+        VerifyLiveCounts(node, listenerPorts.Length - 1, listeners.UdpCount);
+        await VerifyProcessPeerForSmoke(pid, listeners, stop.Token);
+        if (!_lastDrawing!.Boxes[node.Key].Pins.ContainsKey(CommunicationMap.PinKey("TCP", new(IPAddress.Loopback, listenerPorts[0]))))
+            throw new InvalidOperationException("TCP待受が接続後も箱の集計に残っています。");
 
-        var dots = _canvas.Children.OfType<Button>().Where(b => b.Width == 12 && b.Height == 12 &&
-            pins.Any(pin => PinText(node, pin) == AutomationProperties.GetName(b))).ToArray();
-        var centers = dots.Select(dot => new MapPoint((int)Canvas.GetLeft(dot) + 6, (int)Canvas.GetTop(dot) + 6))
-            .OrderBy(point => point.Y).ToArray();
-        if (!centers.SequenceEqual(expected) || _externalZoneStart != drawing.ExternalZoneStart)
-            throw new InvalidOperationException("ピンまたは外部エリアが配線の座標と一致しません。");
+        void VerifyLiveCounts(MapNode owner, int tcp, int udp)
+        {
+            var idle = MapPortPresentation.Create(_graph!, _bundles).Inactive(owner.Key).ToArray();
+            if (idle.Count(pin => pin.Protocol == "TCP" && listenerPorts.Contains(pin.Endpoint.Port)) != tcp ||
+                idle.Count(pin => pin.Protocol == "UDP" && listeners.UdpPorts.Contains(pin.Endpoint.Port)) != udp ||
+                idle.Any(pin => _lastDrawing!.Boxes[owner.Key].Pins.ContainsKey(pin.Key)))
+                throw new InvalidOperationException("実ソケットのTCP/UDP集計とピン表示が一致しません。");
+        }
 
 
         // 保存する画面は架空のプロセスと予約済みアドレスだけで描画する。
@@ -50,7 +59,9 @@ internal sealed partial class CommunicationMapWindow
         var local = IPAddress.Loopback;
         var outside = IPAddress.Parse("192.0.2.25");
         MapSocket[] sockets = [
-            .. Enumerable.Range(7400, 10).Select(port => new MapSocket(4100, "TCP", new(local, port), null, 2)),
+            .. Enumerable.Range(7400, 34).Select(port => new MapSocket(4100, "TCP", new(local, port), null, 2)),
+            .. Enumerable.Range(8000, 48).Select(port => new MapSocket(4100, "UDP", new(IPAddress.Any, port), null, 0)),
+            new(4200, "UDP", new(local, 8900), null, 0),
             new(4100, "TCP", new(local, 7400), new(local, 7800), 5),
             new(4200, "TCP", new(local, 7800), new(local, 7400), 5),
             new(4100, "TCP", new(local, 7408), new(local, 7900), 5),
@@ -64,12 +75,18 @@ internal sealed partial class CommunicationMapWindow
         ReloadGroups(group);
         FillProcesses();
         Render(true, reset: true);
+        Select(demo[0].Key);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        FitMap();
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         var content = (Control)Content!;
         using var image = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(content.Bounds.Width),
             (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        await VerifyUdpActivationForSmoke(demo[0], demo[1], local,
+            System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "communication-map-udp-active.png"));
+        SetZoom(1);
         await VerifySetLayoutForSmoke(demo, group, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-set-layout.png"));
         VerifySameExecutableSlotsForSmoke(demo[1], group);
         await VerifyMovableMapPeersForSmoke(demo[0], group);
@@ -78,6 +95,79 @@ internal sealed partial class CommunicationMapWindow
 
         // メニューのフォーカスが他の描画・入力試験に影響しないよう、最後に検証する。
         await VerifyBoxGroupMenuForSmoke(demo[0], demo[1]);
+    }
+
+    private async Task VerifyProcessPeerForSmoke(int pid, DenseMapListeners listeners, CancellationToken stop)
+    {
+        var ports = new[] { listeners.Ports[1], listeners.Ports[2], listeners.UdpPorts[0] };
+        var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+            { UseShellExecute = false, CreateNoWindow = true };
+        start.ArgumentList.Add("--map-smoke-peer");
+        foreach (int port in ports) start.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("試験の別プロセスを起動できません。");
+        try
+        {
+            using var first = await listeners.AcceptTcp(1, stop);
+            using var second = await listeners.AcceptTcp(2, stop);
+            var udp = await listeners.ReceiveUdp(stop);
+            byte[] bytes = new byte[1];
+            foreach (var connection in new[] { first, second })
+            {
+                await connection.GetStream().ReadExactlyAsync(bytes, stop);
+                if (bytes[0] != 42) throw new InvalidOperationException("別プロセスからのTCPデータが異なります。");
+            }
+            if (!udp.Buffer.SequenceEqual(new byte[] { 43 }))
+                throw new InvalidOperationException("別プロセスからのUDPデータが異なります。");
+            await Refresh();
+            var owner = _graph!.Nodes.Single(n => n.Process?.Pid == pid);
+            var other = _graph.Nodes.Single(n => n.Process?.Pid == process.Id);
+            if (_graph.Edges.Count(e => e.Protocol == "TCP" &&
+                (e.LeftNode == owner.Key && e.RightNode == other.Key ||
+                 e.RightNode == owner.Key && e.LeftNode == other.Key)) != 2)
+                throw new InvalidOperationException("別プロセスとの2本の実TCP接続が描画されません。");
+            await first.GetStream().WriteAsync(new byte[] { 44 }, stop);
+            await process.WaitForExitAsync(stop);
+            if (process.ExitCode != 0) throw new InvalidOperationException("試験の別プロセスがTCP応答を確認できません。");
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+        }
+    }
+
+    private async Task VerifyUdpActivationForSmoke(MapProcess server, MapProcess client, IPAddress ip, string screenshot)
+    {
+        var target = new IPEndPoint(ip, 8000);
+        var source = new IPEndPoint(ip, 8900);
+        var time = DateTimeOffset.UtcNow;
+        var tick = new MapTraffic(time, client.Pid, "UDP", source, target, true, 1);
+        var reply = new MapTraffic(time, server.Pid, "UDP", target, source, true, 1);
+        var key = CommunicationMap.PinKey("UDP", target);
+        var previous = _recentTraffic.ToArray();
+        try
+        {
+            _recentTraffic.AddRange([tick, reply]);
+            Render();
+            var graph = _graph!;
+            var edge = graph.Edges.Single(e => e.Protocol == "UDP");
+            if (edge.Data != (MapDataDirection.ToLeft | MapDataDirection.ToRight) ||
+                !_lastDrawing!.Boxes[server.Key].Pins.ContainsKey(key) || !_displayRoutes.ContainsKey(edge.Key) ||
+                MapPortPresentation.Create(graph, _bundles).Inactive(server.Key).Count(p => p.Protocol == "UDP") != 47)
+                throw new InvalidOperationException("UDP観測後の双方向線と件数が一致しません。");
+            Select(edge.Key);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var content = (Control)Content!;
+            using var image = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(content.Bounds.Width),
+                (int)Math.Ceiling(content.Bounds.Height)));
+            image.Render(content);
+            image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        }
+        finally
+        {
+            _recentTraffic.Clear(); _recentTraffic.AddRange(previous);
+            if (SelectedGroup is { } group) _linkHistory.ClearScopes(SetHistoryKey(group));
+            Render(true);
+        }
     }
 
     private async Task VerifyBoxGroupMenuForSmoke(MapProcess peer, MapProcess focus)
@@ -200,14 +290,15 @@ internal sealed partial class CommunicationMapWindow
             await Task.Delay(35);
         }
         // ヘッダーではなく図の中央の境界からドラッグする。
-        DragForSmoke(grip, new(boundary, 140), new(580, 140));
+        int targetBoundary = boundary + 80;
+        DragForSmoke(grip, new(boundary, 140), new(targetBoundary, 140));
         var afterBoundary = _lastDrawing!;
         var beforeResize = afterBoundary.Boxes[controller.Key];
         var initial = beforeBoundary.Boxes[controller.Key];
         string external = beforeBoundary.Boxes.Keys.Single(k => k.StartsWith("remote:", StringComparison.Ordinal));
-        int shift = (int)Math.Round((580 - boundary) / 2.0);
-        if (afterBoundary.ExternalZoneStart != 580 || beforeResize.X - initial.X != shift || beforeResize.Y != initial.Y ||
-            afterBoundary.Boxes[external].X - beforeBoundary.Boxes[external].X != 580 - boundary ||
+        int shift = (int)Math.Round((targetBoundary - boundary) / 2.0);
+        if (afterBoundary.ExternalZoneStart != targetBoundary || beforeResize.X - initial.X != shift || beforeResize.Y != initial.Y ||
+            afterBoundary.Boxes[external].X - beforeBoundary.Boxes[external].X != targetBoundary - boundary ||
             beforeBoundary.Boxes.Where(pair => pair.Key != external).Any(pair =>
                 afterBoundary.Boxes[pair.Key].X - pair.Value.X != shift || afterBoundary.Boxes[pair.Key].Y != pair.Value.Y))
             throw new InvalidOperationException("境界線の中央のドラッグに内外の箱が追従しません。");
@@ -225,7 +316,7 @@ internal sealed partial class CommunicationMapWindow
         Render(true, reset: true);
         var drawing = _lastDrawing!;
         var box = drawing.Boxes[controller.Key];
-        if (box.X != beforeResize.X || box.Y != beforeResize.Y || drawing.ExternalZoneStart != 580)
+        if (box.X != beforeResize.X || box.Y != beforeResize.Y || drawing.ExternalZoneStart != targetBoundary)
             throw new InvalidOperationException("保存したセットの座標または境界が復元されません。");
         if (box.Width != beforeResize.Width + 36 || box.Height != beforeResize.Height + 24)
             throw new InvalidOperationException("箱のサイズがドラッグ後に保存・復元されません。");
@@ -592,17 +683,40 @@ internal sealed partial class CommunicationMapWindow
 internal sealed class DenseMapListeners : IDisposable
 {
     private readonly List<TcpListener> _listeners = [];
+    private readonly List<UdpClient> _udp = [];
+    internal TcpListener FirstTcp => _listeners[0];
+    internal int UdpCount => _udp.Count;
+    internal ValueTask<TcpClient> AcceptTcp(int i, CancellationToken stop) => _listeners[i].AcceptTcpClientAsync(stop);
+    internal ValueTask<UdpReceiveResult> ReceiveUdp(CancellationToken stop) => _udp[0].ReceiveAsync(stop);
+
+    internal static async Task<int> RunPeer(int firstPort, int secondPort, int udpPort)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var first = new TcpClient();
+        using var second = new TcpClient();
+        using var udp = new UdpClient(AddressFamily.InterNetwork);
+        await first.ConnectAsync(IPAddress.Loopback, firstPort, stop.Token);
+        await second.ConnectAsync(IPAddress.Loopback, secondPort, stop.Token);
+        foreach (var connection in new[] { first, second })
+            await connection.GetStream().WriteAsync(new byte[] { 42 }, stop.Token);
+        await udp.SendAsync(new byte[] { 43 }, new IPEndPoint(IPAddress.Loopback, udpPort), stop.Token);
+        byte[] response = new byte[1];
+        await first.GetStream().ReadExactlyAsync(response, stop.Token);
+        return response[0] == 44 ? 0 : 1;
+    }
+    internal int[] UdpPorts => _udp.Select(client => ((IPEndPoint)client.Client.LocalEndPoint!).Port).ToArray();
 
     internal DenseMapListeners()
     {
         try
         {
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 32; i++)
             {
                 var listener = new TcpListener(IPAddress.Loopback, 0);
                 _listeners.Add(listener);
                 listener.Start();
             }
+            for (int i = 0; i < 48; i++) _udp.Add(new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)));
         }
         catch
         {
@@ -617,6 +731,8 @@ internal sealed class DenseMapListeners : IDisposable
     {
         foreach (var listener in _listeners)
             listener.Dispose();
+        foreach (var client in _udp)
+            client.Dispose();
     }
 }
 #endif

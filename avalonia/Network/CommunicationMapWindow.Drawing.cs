@@ -36,7 +36,14 @@ internal sealed partial class CommunicationMapWindow
         }
         int? boundary = arrangement?.Boundary ?? _preferences.MapBoundary;
         if (_temporaryBoundary is int expanded) boundary = Math.Max(boundary ?? _lastDrawing?.ExternalZoneStart ?? 0, expanded);
-        var normal = WithoutSelfLinks(graph);
+        var ports = MapPortPresentation.Create(graph, _bundles);
+        foreach (var node in ports.Diagram.Nodes)
+        {
+            if (!ports.Inactive(node.Key).Any()) continue;
+            var size = sizes.GetValueOrDefault(node.Key, new MapBoxSize(138, 60));
+            sizes[node.Key] = new(Math.Max(size.Width, 208), Math.Max(size.Height, 86));
+        }
+        var normal = WithoutSelfLinks(ports.Diagram);
         var drawing = CommunicationRoutes.Route(normal, _layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
             boundary, positions, _preferences.Display.StraightOnly, sizes);
         DrawMapDrawing(graph, drawing);
@@ -46,6 +53,7 @@ internal sealed partial class CommunicationMapWindow
     {
         if (_mapDrag is not null) return;
         _lastDrawing = drawing;
+        var ports = MapPortPresentation.Create(graph, _bundles);
         _canvas.Children.Clear();
         _displayRoutes.Clear();
         _edgeHits.Clear();
@@ -60,19 +68,19 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
-        bool edgeSelected = graph.Edges.Any(e => IsLineSelected(e.Key) && e.LeftNode != e.RightNode);
+        bool focused = graph.Edges.Any(IsHighlighted);
         var routes = _preferences.Display.StraightOnly
             ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
             : MapLineBridges.Decorate(drawing);
         var normalEdges = graph.Edges.Where(e => e.LeftNode != e.RightNode).ToArray();
-        var orderedEdges = normalEdges.Where(e => routes.ContainsKey(e.Key)).OrderBy(e => IsLineSelected(e.Key)).ToArray();
+        var orderedEdges = normalEdges.Where(e => routes.ContainsKey(e.Key)).OrderBy(IsHighlighted).ToArray();
         if (orderedEdges.Length < normalEdges.Length)
             AddAt(new Point(25, drawing.Height - 26), Hint($"配線できない接続: {normalEdges.Length - orderedEdges.Length} 件"));
         foreach (var edge in orderedEdges)
         {
             var path = routes[edge.Key];
             _displayRoutes.Add(edge.Key, path.Points);
-            DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], edgeSelected && !IsLineSelected(edge.Key));
+            DrawEdge(graph, edge, path.Points, drawing.Routes[edge.Key], focused && !IsHighlighted(edge));
         }
         // アーチが選択順で変化しないよう、すべての通常線を描いた後で重ねる。
         foreach (var edge in orderedEdges)
@@ -83,15 +91,15 @@ internal sealed partial class CommunicationMapWindow
                 string background = _externalToggle.IsChecked == true && bridge[0].X >= drawing.ExternalZoneStart
                     ? RemoteZone : LocalZone;
                 AddEdgeStroke(curve, MapBrush(background), 8);
-                DrawEdgeStroke(edge, curve, edgeSelected && !IsLineSelected(edge.Key));
+                DrawEdgeStroke(edge, curve, focused && !IsHighlighted(edge));
                 AddEdgeHit(graph, edge, curve);
             }
         }
         BuildSelfPinGeometry(graph, drawing);
         _canvas.Children.Add(_selfOverlay);
-        foreach (var node in graph.Nodes)
+        foreach (var node in ports.Diagram.Nodes)
         {
-            DrawNode(node, drawing.Boxes[node.Key]);
+            DrawNode(node, drawing.Boxes[node.Key], ports.Inactive(node.Key), graph.Omitted != 0);
         }
         RefreshSelfWireActivity(graph);
         UpdateTraceOverlay();
@@ -115,7 +123,7 @@ internal sealed partial class CommunicationMapWindow
         IBrush color = edge.IsIdle ? MapBrush(Muted) : ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
-            color = new SolidColorBrush(brush.Color, 0.72);
+            color = new SolidColorBrush(brush.Color, 0.38);
         }
         bool selected = IsLineSelected(edge.Key);
         // 選択した配線に外枠を付けても、元のプロトコル色は上に残す。
@@ -197,7 +205,7 @@ internal sealed partial class CommunicationMapWindow
         AddAt(pin + offset, label);
     }
 
-    private void DrawNode(MapNode node, MapBox box)
+    private void DrawNode(MapNode node, MapBox box, IEnumerable<MapPin> inactive, bool hasOmissions)
     {
         string displayName = NodeDisplayName(node);
         var name = SectionTitle(displayName);
@@ -219,6 +227,19 @@ internal sealed partial class CommunicationMapWindow
             processId.FontSize = 12;
             processId.TextWrapping = TextWrapping.NoWrap;
             content = new StackPanel { Spacing = 2, Children = { name, processId } };
+        }
+        string counts = string.Join(" / ", inactive.GroupBy(pin => pin.Protocol).OrderBy(group => group.Key)
+            .Select(group => $"{group.Key} {group.Select(pin => pin.Endpoint.Port).Distinct().Count()}"));
+        string summaryText = hasOmissions ? $"線未表示: {counts}" : $"未接続・未観測: {counts}";
+        if (counts.Length != 0)
+        {
+            var summary = Hint(summaryText);
+            summary.FontSize = 11;
+            summary.TextWrapping = TextWrapping.NoWrap;
+            AutomationProperties.SetAutomationId(summary, "MapInactivePortSummary");
+            if (content is StackPanel stack) stack.Children.Add(summary);
+            else content = new StackPanel { Spacing = 2, Children = { content, summary } };
+            ToolTip.SetTip(summary, "待受・バインド済みで、図に対応する通信線がないポートです。");
         }
         var button = new Button
         {
@@ -247,7 +268,10 @@ internal sealed partial class CommunicationMapWindow
         }
         bool movable = !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
-        ToolTip.SetTip(button, movable ? label + (_placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動") : label);
+        string tip = label;
+        if (counts.Length != 0) tip += "\n" + summaryText;
+        if (movable) tip += _placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動";
+        ToolTip.SetTip(button, tip);
         button.Click += (_, _) => Select(node.Key);
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
         var member = IsExternal(node) ? node.Key : node.Process?.Path;
@@ -279,7 +303,7 @@ internal sealed partial class CommunicationMapWindow
         if (movable) DrawResizeGrip(node, box);
         foreach (var pin in node.Pins)
         {
-            var position = box.Pins[pin.Key];
+            if (!box.Pins.TryGetValue(pin.Key, out var position)) continue;
             string key = PinSelection(node, pin);
             IBrush color = ProtocolBrush(pin.Protocol);
             bool self = _selfPins.ContainsKey(key);
@@ -351,9 +375,17 @@ internal sealed partial class CommunicationMapWindow
 
     private bool IsLineSelected(string key) => _selected == key || _selectedLines.Contains(key);
 
-    private void Select(string key, bool extend = false)
+    private bool IsHighlighted(MapEdge edge)
     {
-        if (extend && _graph?.Edges.Any(e => e.Key == key) == true)
+        if (IsLineSelected(edge.Key) || edge.LeftNode == _selected || edge.RightNode == _selected) return true;
+        if (_selected is null) return false;
+        return _bundles.Members(edge).Any(member => _selected == member.LeftNode + "/" + member.LeftPin ||
+            _selected == member.RightNode + "/" + member.RightPin);
+    }
+
+    private void Select(string? key, bool extend = false)
+    {
+        if (key is not null && extend && _graph?.Edges.Any(e => e.Key == key) == true)
         {
             if (_selected is { } primary && _graph.Edges.Any(e => e.Key == primary))
                 _selectedLines.Add(primary);
@@ -451,11 +483,15 @@ internal sealed partial class CommunicationMapWindow
                 _details.Children.Add(ActionButton(member ? "表示セットから外す" : "表示セットに追加", () => UpdateGroup(path, member)));
             }
         }
-        foreach (var pin in node.Pins)
+        var inactive = MapPortPresentation.Create(graph, _bundles).Inactive(node.Key)
+            .Select(pin => pin.Key).ToHashSet(StringComparer.Ordinal);
+        var hidden = new StackPanel { Spacing = 4 };
+        foreach (var pin in node.Pins.OrderBy(p => p.Protocol).ThenBy(p => p.Endpoint.Port))
         {
+            var panel = inactive.Contains(pin.Key) ? hidden : _details;
             string key = PinSelection(node, pin);
             var item = ActionButton(PinText(node, pin) + (key == _selected ? "  ✓" : ""), () => Select(key));
-            _details.Children.Add(item);
+            panel.Children.Add(item);
             if (key == _selected)
             {
                 _details.Children.Add(Label(pin.Status));
@@ -470,7 +506,18 @@ internal sealed partial class CommunicationMapWindow
                 }
             }
         }
+        if (hidden.Children.Count != 0)
+        {
+            var list = new Expander { Header = $"未接続・未観測 ({hidden.Children.Count})", Content = hidden,
+                IsExpanded = _expandedInactiveNode == node.Key || node.Pins.Any(pin =>
+                    inactive.Contains(pin.Key) && PinSelection(node, pin) == _selected) };
+            list.Expanded += (_, _) => _expandedInactiveNode = node.Key;
+            list.Collapsed += (_, _) => { if (_expandedInactiveNode == node.Key) _expandedInactiveNode = null; };
+            _details.Children.Add(list);
+        }
     }
+
+    private string? _expandedInactiveNode;
 
     private static string EdgeActivity(MapEdge edge) => edge.IsHistorical
         ? edge.IsIdle ? "以前に検出・現在は未確認" : "直近の通信を保持中・現在は未確認"

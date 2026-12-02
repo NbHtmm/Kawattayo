@@ -62,11 +62,15 @@ internal sealed partial class CommunicationMapWindow : Window
             // 図の背景だけで選択を解除する。ピンや線に対する操作とは分ける。
             if (ReferenceEquals(args.Source, _canvas) && args.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             {
-                _selected = null;
-                _selectedLines.Clear();
-                Render(true);
+                Select(null);
             }
         };
+        _mapViewport?.AddHandler(KeyDownEvent, (_, args) =>
+        {
+            if (args.Key != Key.Escape || (_selected is null && _selectedLines.Count == 0)) return;
+            Select(null);
+            args.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); _traceWork?.Cancel(); };
     }
@@ -105,6 +109,7 @@ internal sealed partial class CommunicationMapWindow : Window
                      ActionButton("再整列", ResetMapArrangement), _externalToggle, _udpToggle,
                      ActionButton("−", () => SetZoom(_zoom / 1.15)), _zoomLabel,
                      ActionButton("＋", () => SetZoom(_zoom * 1.15)), ActionButton("等倍", () => SetZoom(1)),
+                     ActionButton("全体表示", FitMap),
                      _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
         {
             control.Margin = new Thickness(0, 0, 6, 4);
