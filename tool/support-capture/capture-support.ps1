@@ -42,13 +42,14 @@ function New-CapturePlan([string]$Kind, [string]$File, [string]$Name, [int]$Dura
     switch ($Kind) {
         'Pktmon' {
             return @{ Tool='pktmon'; Status=@('status'); Stop=@('stop')
-                Start=@('start','--capture','--comp','all','--pkt-size','256',
+                Start=@('start','--capture','--comp','all','--pkt-size','0',
                     '--file-name',$File,'--file-size','128','--log-mode','circular') }
         }
         'Netsh' {
+            # PacketTruncateBytes を指定せず、パケットの長さ制限を追加しない。
             return @{ Tool='netsh'; Status=@('trace','show','status'); Stop=@('trace','stop')
                 Start=@('trace','start','capture=yes','report=disabled','persistent=no',
-                    "traceFile=$File",'maxSize=128','fileMode=circular','overwrite=no','PacketTruncateBytes=256') }
+                    "traceFile=$File",'maxSize=128','fileMode=circular','overwrite=no') }
         }
         'Logman' {
             # この実行専用のセッション名を使用。通信とプロセスのイベントだけを有効にする。
@@ -106,7 +107,7 @@ try {
     $file = Join-Path $directory 'capture.etl'
     $commands = New-CapturePlan $Mode $file $id $Seconds
     Write-Host "$Mode で通信診断ログを採取します。上限は $Seconds 秒、128 MB（循環）です。"
-    Write-Host '通信先・通信内容の一部・プロセス名などが含まれる場合があります。自動送信はしません。'
+    Write-Host '通信先・通信本文全体・プロセス名などが含まれる場合があります。自動送信はしません。'
     Write-Host "保存先: $directory"
     $answer = Read-Host '許可された環境でのみ実行してください。開始する場合は Y'
     if ($answer.Trim() -ine 'Y') { Write-Host 'キャンセルしました。'; exit 2 }
