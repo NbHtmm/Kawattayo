@@ -1,4 +1,5 @@
 using System.Globalization;
+using TrafficLab;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -7,6 +8,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace ShareFileWatch;
 
@@ -53,6 +55,16 @@ internal sealed partial class MapPacketReplayView
         _widePacketList = wide;
         UpdatePacketColumnHeader();
         RefreshPacketRows();
+        Dispatcher.UIThread.Post(BringSelectedPacketIntoView, DispatcherPriority.Loaded);
+    }
+
+    /// @brief 行高が変わるときは、新しいレイアウトで選択行を表示範囲へ戻す。
+    private void BringSelectedPacketIntoView()
+    {
+        if (!_closed && _index >= 0)
+        {
+            _packets.ScrollIntoView(_index);
+        }
     }
 
     /// @brief 見出しと行の列順を揃える。
@@ -184,27 +196,33 @@ internal sealed partial class MapPacketReplayView
     }
 
     /// @brief メッセージ名の下に項目名と値を並べ、項目単位で値をコピーできるようにする。
-    private void ShowDecodeFields(string message, IEnumerable<(string Field, string Value)> fields)
+    private void ShowDecodeFields(string message, IReadOnlyList<CaptureMessageValue> fields)
     {
         _decodeHeading.IsVisible = true;
         _decodedTitle.Text = message;
         _decoded.Children.Clear();
-        foreach (var (name, value) in fields)
+        foreach (var field in fields)
         {
-            _decoded.Children.Add(DecodeFieldRow(name, value));
+            _decoded.Children.Add(DecodeFieldRow(field));
         }
     }
 
     /// @brief 長い名前・値は省略せず折り返し、制御文字は一行の値として区別する。
-    private static Control DecodeFieldRow(string name, string value)
+    private static Control DecodeFieldRow(CaptureMessageValue field)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(DecodeColumns), Margin = new Thickness(7, 4) };
-        grid.Children.Add(new SelectableTextBlock
+        var label = new SelectableTextBlock
         {
-            Text = name, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8, 0),
-            Classes = { "map-muted" }
-        });
-        string visibleValue = value.Replace("\r", "\\r", StringComparison.Ordinal)
+            Text = field.JapaneseName ?? field.Field, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 8, 0), Classes = { "map-muted" }
+        };
+        // 日本語名があっても、照合条件やソースコードで使うキーを確認できる。
+        if (field.JapaneseName is not null)
+        {
+            ToolTip.SetTip(label, field.Field);
+        }
+        grid.Children.Add(label);
+        string visibleValue = field.Value.Replace("\r", "\\r", StringComparison.Ordinal)
             .Replace("\n", "\\n", StringComparison.Ordinal).Replace("\t", "\\t", StringComparison.Ordinal);
         var fieldValue = new SelectableTextBlock
         {

@@ -1,4 +1,5 @@
 #if KAWATTAYO_SMOKE
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -116,8 +117,14 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(_packetReplay.Toolbar.Children.Where(control => control.IsVisible)
                 .All(control => control.Bounds.Right <= _packetReplay.Toolbar.Bounds.Width + 1),
                 "狭い画面で再生操作がはみ出しています。");
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             CheckCaptureSmoke(ReplayListText(list).Contains("メッセージ: 設備状態レポート"),
                 "狭い一覧ではメッセージ名が2段目に表示されません。");
+            var selectedContainer = list.ContainerFromIndex(list.SelectedIndex);
+            var selectedPosition = selectedContainer?.TranslatePoint(default, list);
+            CheckCaptureSmoke(selectedPosition is { } point && point.Y >= 0 &&
+                point.Y + selectedContainer!.Bounds.Height <= list.Bounds.Height + 1,
+                "狭い表示に切り替えたときに選択行が表示範囲に残りません。");
             SaveReplayScreenshot(content, directory, "communication-map-replay-narrow.png");
             Width = originalWidth;
             list.SelectedIndex = 3;

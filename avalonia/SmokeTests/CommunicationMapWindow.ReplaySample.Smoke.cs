@@ -38,8 +38,8 @@ internal sealed partial class CommunicationMapWindow
             .Select(control => control.Text).ToArray();
         var title = FindReplayControl<SelectableTextBlock>("MapReplayDecodedTitle");
         CheckCaptureSmoke(fields.Length > 22 && title.Text == "設備状態レポート" &&
-            fields.Contains("header.sequence") && fields.Contains("4660") &&
-            fields.Contains("body.clock.minute") && fields.Contains("42") &&
+            fields.Contains("通番") && fields.Contains("4660") && fields.Contains("header.reserved") &&
+            fields.Contains("分") && fields.Contains("42") &&
             fields.Contains("562949953421317") && fields.Contains("温度上昇"),
             "入れ子・リトルエンディアン・50bit・条件付きUTF-8が詳細に表示されません。");
         string[] listCells = ReplayListText(list);
@@ -56,6 +56,46 @@ internal sealed partial class CommunicationMapWindow
             "パケット情報タブで宛先と記録ファイル名を確認できません。");
         tabs.SelectedIndex = 0;
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        await VerifyReplaySeekForSmoke(list);
+    }
+
+    /// @brief 離す操作を挟まず二度シークし、一覧・図・方向・デコードの追従を確認する。
+    private async Task VerifyReplaySeekForSmoke(ListBox list)
+    {
+        var slider = FindReplayControl<Slider>("MapReplaySeek");
+        var direction = FindReplayControl<SelectableTextBlock>("MapReplayDirection");
+        var title = FindReplayControl<SelectableTextBlock>("MapReplayDecodedTitle");
+        CheckCaptureSmoke(slider.IsEnabled && slider.Maximum == 6 && slider.Value == 0,
+            "シークバーの範囲がパケット件数に合いません。");
+
+        await ChangeSeekSliderForSmoke(slider, 1);
+        CheckCaptureSmoke(list.SelectedIndex == 1 && title.Text == "受信確認" &&
+            direction.Text == "UDP  192.0.2.2:1234 → 192.0.2.1:5678" &&
+            _replaySelected is { } ack && SharedCanvasShowsReplay(ack),
+            "シーク途中に受信確認と逆方向の通信を表示できません。");
+
+        await ChangeSeekSliderForSmoke(slider, 6);
+        CheckCaptureSmoke(list.SelectedIndex == 6 && title.Text == "設備状態レポート" &&
+            direction.Text == "UDP  192.0.2.3:1234 → 192.0.2.2:5679" &&
+            _replaySelected is { } status && SharedCanvasShowsReplay(status),
+            "シーク中の次の移動にパケット一覧や通信図が追従しません。");
+    }
+
+    /// @brief スライダーの変更がUIに反映される通知を待つ。マウス解放は送らない。
+    private async Task ChangeSeekSliderForSmoke(Slider slider, int index)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action updated = () => changed.TrySetResult();
+        _packetReplay.TopologyChanged += updated;
+        try
+        {
+            slider.Value = index;
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            _packetReplay.TopologyChanged -= updated;
+        }
     }
 
     /// @brief 全機器の時系列を一つにし、二つを選んで三つ目だけ取り除けることを確認する。
@@ -109,25 +149,25 @@ internal sealed partial class CommunicationMapWindow
          "definition":{"format":"trafficlab-protocol","version":3,
            "types":[
              {"name":"Header","fields":[
-               {"name":"version","kind":"uint","bits":4},
-               {"name":"urgent","kind":"uint","bits":1},
+               {"name":"version","names":{"japanese":"ヘッダ版"},"kind":"uint","bits":4},
+               {"name":"urgent","names":{"japanese":"緊急フラグ"},"kind":"uint","bits":1},
                {"name":"reserved","kind":"uint","bits":3},
-               {"name":"sequence","kind":"uint","bits":16,"byteOrder":"little"},
-               {"name":"messageId","kind":"uint","bits":8},
-               {"name":"sourceId","kind":"uint","bits":16}]},
+               {"name":"sequence","names":{"japanese":"通番"},"kind":"uint","bits":16,"byteOrder":"little"},
+               {"name":"messageId","names":{"japanese":"メッセージID"},"kind":"uint","bits":8},
+               {"name":"sourceId","names":{"japanese":"機器ID"},"kind":"uint","bits":16}]},
              {"name":"Clock","fields":[
-               {"name":"hour","kind":"uint","bits":5},
-               {"name":"minute","kind":"uint","bits":6},
-               {"name":"second","kind":"uint","bits":6},
+               {"name":"hour","names":{"japanese":"時"},"kind":"uint","bits":5},
+               {"name":"minute","names":{"japanese":"分"},"kind":"uint","bits":6},
+               {"name":"second","names":{"japanese":"秒"},"kind":"uint","bits":6},
                {"name":"reserved","kind":"uint","bits":7}]},
              {"name":"Diagnostic","fields":[
-               {"name":"size","kind":"uint","bits":8},
-               {"name":"text","kind":"text","lengthFrom":"size"}]},
+               {"name":"size","names":{"japanese":"診断文サイズ"},"kind":"uint","bits":8},
+               {"name":"text","names":{"japanese":"診断メッセージ"},"kind":"text","lengthFrom":"size"}]},
              {"name":"EquipmentStatus","fields":[
-               {"name":"mode","kind":"uint","bits":3},
-               {"name":"alarmFlags","kind":"uint","bits":5},
+               {"name":"mode","names":{"japanese":"運転モード"},"kind":"uint","bits":3},
+               {"name":"alarmFlags","names":{"japanese":"アラームフラグ"},"kind":"uint","bits":5},
                {"name":"clock","kind":"struct","type":"Clock"},
-               {"name":"sampleCounter","kind":"uint","bits":50},
+               {"name":"sampleCounter","names":{"japanese":"サンプルカウンタ"},"kind":"uint","bits":50},
                {"name":"reserved","kind":"uint","bits":6},
                {"name":"diagnostic","kind":"struct","type":"Diagnostic","when":{"field":"mode","equals":"5"}}]}],
            "messages":[
@@ -136,8 +176,8 @@ internal sealed partial class CommunicationMapWindow
                {"name":"body","kind":"struct","type":"EquipmentStatus"}]},
              {"name":"Acknowledge","names":{"japanese":"受信確認"},"fields":[
                {"name":"header","kind":"struct","type":"Header","isHeader":true},
-               {"name":"result","kind":"uint","bits":8},
-               {"name":"busy","kind":"uint","bits":1},
+               {"name":"result","names":{"japanese":"応答コード"},"kind":"uint","bits":8},
+               {"name":"busy","names":{"japanese":"処理中フラグ"},"kind":"uint","bits":1},
                {"name":"reserved","kind":"uint","bits":7},
                {"name":"processedAt","kind":"struct","type":"Clock"}]}]},
          "rules":[

@@ -113,10 +113,9 @@ internal sealed partial class MapPacketReplayView
         listHost.Children.Add(_packets);
 
         var detail = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
-        var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        DockPanel.SetDock(_current, Dock.Right);
-        heading.Children.Add(_current);
-        heading.Children.Add(new TextBlock { Text = "選択したパケット", FontWeight = FontWeight.SemiBold });
+        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+        heading.Children.Add(new TextBlock { Text = "選択したパケット · 送信元 → 宛先", FontWeight = FontWeight.SemiBold });
+        heading.Children.Add(_packetDirection);
 
         DockPanel.SetDock(heading, Dock.Top);
         detail.Children.Add(heading);
@@ -145,6 +144,10 @@ internal sealed partial class MapPacketReplayView
         _status.Margin = new Thickness(4, 5, 4, 0);
         _status.Classes.Add("map-muted");
         layout.Children.Add(_status);
+        var seek = BuildSeekBar();
+        DockPanel.SetDock(seek, Dock.Top);
+        seek.Margin = new Thickness(0, 0, 0, 4);
+        layout.Children.Add(seek);
         layout.Children.Add(grid);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
@@ -243,15 +246,19 @@ internal sealed partial class MapPacketReplayView
     {
         _closed = true;
         _inspect?.Cancel();
-        StopPlayback();
+        Pause();
         _load?.Cancel();
     }
 
-    internal void Pause() => StopPlayback();
+    internal void Pause()
+    {
+        StopPlayback();
+        CancelQueuedSeek();
+    }
 
     private async Task<bool> LoadRecording(Func<CancellationToken, Task<MapReplayRecording>> load)
     {
-        StopPlayback();
+        Pause();
         _load?.Cancel();
         using var cancellation = new CancellationTokenSource();
         _load = cancellation;
@@ -337,7 +344,9 @@ internal sealed partial class MapPacketReplayView
 
     private void Seek(int index, bool scroll = true)
     {
+        CancelQueuedSeek();
         _index = Math.Clamp(index, -1, _filtered.Length - 1);
+        SyncSeekBar();
         _decodeScroll.Offset = Vector.Zero;
         _refresh = true;
         try
@@ -350,6 +359,7 @@ internal sealed partial class MapPacketReplayView
         {
             _current.Text = "未選択";
             _packetInfo.Text = "";
+            ShowDirection(null);
             _payload.Text = "";
             ShowDecodeNotice("対象パケットがありません。");
         }
@@ -359,6 +369,7 @@ internal sealed partial class MapPacketReplayView
             var packet = row.Packet;
             _current.Text = $"{_index + 1:N0} / {_filtered.Length:N0}";
             _packetInfo.Text = DescribePacket(row);
+            ShowDirection(packet);
             _payload.Text = Hex(packet);
             ShowDecoded(packet);
         }
@@ -453,7 +464,7 @@ private const int RecentDecodeLimit = 256;
             ShowDecodeNotice(decoded.Notice);
             return;
         }
-        ShowDecodeFields(match.Name, match.Values.Select(field => (field.Field, field.Value)));
+        ShowDecodeFields(match.Name, match.Values);
     }
 
     internal void ShowNearestPacket(string key)

@@ -11,7 +11,10 @@ namespace TrafficLab;
 public sealed record CaptureMessageRule(string Message, string Protocol, int? Port, string Prefix,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaptureFieldMatch[] Fields = null);
 public sealed record CaptureFieldMatch(string Field, string Value);
-public sealed record CaptureMessageValue(string Field, string Value);
+public sealed record CaptureMessageValue(string Field, string Value)
+{
+    public string JapaneseName { get; init; }
+}
 public sealed record CaptureMessageMatch(string Name, CaptureMessageValue[] Values);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -31,7 +34,8 @@ public sealed class CaptureMessageCatalog
     private const int MaxBytes = 768 * 1024;
     private const string FileFormat = "trafficlab-capture-registration";
 
-    private sealed record Entry(string Name, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields, MessageCodec Codec);
+    private sealed record Entry(string Name, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields,
+        MessageCodec Codec, IReadOnlyDictionary<string, string> FieldNames);
     private readonly List<Entry> entries;
     public IReadOnlyList<string> Warnings { get; }
 
@@ -111,10 +115,27 @@ public sealed class CaptureMessageCatalog
             if (!seen.Add((rule.Message, rule.Protocol, rule.Port, prefix.ToUpperInvariant(), fieldKey))) continue;
             // 展開時に表示名を保持しない形式にも、元定義の和名・英名を使う。
             var names = definitions.First(d => d.Name == rule.Message).Names;
-            result.Add(new(names?.Japanese ?? names?.English ?? format.Name, rule.Protocol, rule.Port,
-                Convert.FromHexString(prefix), fields, new MessageCodec(format)));
+            var fieldNames = format.Fields.Where(field => !string.IsNullOrWhiteSpace(field.Names?.Japanese))
+                .ToDictionary(field => field.Name, field => field.Names.Japanese, StringComparer.Ordinal);
+            string title = FirstName(names, format.Name);
+            result.Add(new(title, rule.Protocol, rule.Port,
+                Convert.FromHexString(prefix), fields, new MessageCodec(format), fieldNames));
         }
         return result;
+    }
+
+    /// <summary>空欄の日本語名で一覧を空にせず、英名、定義キーの順に使う。</summary>
+    private static string FirstName(ProtocolNames names, string key)
+    {
+        if (!string.IsNullOrWhiteSpace(names?.Japanese))
+        {
+            return names.Japanese;
+        }
+        if (!string.IsNullOrWhiteSpace(names?.English))
+        {
+            return names.English;
+        }
+        return key;
     }
 
     internal static CaptureFieldMatch[] CompileFields(MessageFormat format, CaptureFieldMatch[] specifications)
@@ -161,7 +182,10 @@ public sealed class CaptureMessageCatalog
                     ambiguous = true;
                     return null;
                 }
-                match = new(item.Name, frame.Values.Select(field => new CaptureMessageValue(field.Key, field.Value)).ToArray());
+                match = new(item.Name, frame.Values.Select(field => new CaptureMessageValue(field.Key, field.Value)
+                {
+                    JapaneseName = item.FieldNames.TryGetValue(field.Key, out string japanese) ? japanese : null
+                }).ToArray());
             }
             catch (Exception e) when (e is IOException or InvalidDataException) { /* この候補は一致しない。 */ }
         }

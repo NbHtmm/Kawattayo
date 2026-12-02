@@ -16,7 +16,7 @@ public sealed class CaptureMessageCatalogTests
                 Name = "common", IsStructure = true, Fields =
                 [
                     new() { Name = "version", Bits = 3 },
-                    new() { Name = "sequence", Bits = 5 },
+                    new() { Name = "sequence", Bits = 5, Names = new("通番", "Sequence", "Sequence", null) },
                     new() { Name = "id", Bits = 16, LittleEndian = true }
                 ]
             };
@@ -52,11 +52,38 @@ public sealed class CaptureMessageCatalogTests
                 Assert.NotNull(match);
                 Assert.Equal("status", match.Name);
                 Assert.Equal((first & 31).ToString(), match.Values[1].Value);
+                Assert.Equal("header.sequence", match.Values[1].Field);
+                Assert.Equal("通番", match.Values[1].JapaneseName);
+                Assert.Null(match.Values[0].JapaneseName);
             }
             Assert.Null(catalog.Match("UDP", 1000, 2000, [0xA1, 0x35, 0x12, 0xF0], out _));
             Assert.Null(catalog.Match("UDP", 1000, 2000, [0xA1, 0x34, 0x12], out _));
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Match_UsesEnglishNameWhenJapaneseNameIsBlank()
+    {
+        var folder = Directory.CreateTempSubdirectory("kawattayo-traffic-name-");
+        try
+        {
+            var message = new MessageFormat
+            {
+                Name = "ack",
+                Names = new(" ", "Acknowledge", null, null),
+                Fields = [new MessageField { Name = "code", Bits = 8 }]
+            };
+            File.WriteAllBytes(Path.Combine(folder.FullName, "ack.tlcapture.json"),
+                CaptureMessageCatalog.Write([message], [new("ack", "UDP", 9100, "01")]));
+            var catalog = CaptureMessageCatalog.Load(folder.FullName);
+            Assert.Empty(catalog.Warnings);
+            Assert.Equal("Acknowledge", catalog.Match("UDP", 9100, 9500, [1], out _)?.Name);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 
     [Fact]
