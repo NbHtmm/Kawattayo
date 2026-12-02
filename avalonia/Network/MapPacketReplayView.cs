@@ -25,6 +25,7 @@ internal sealed partial class MapPacketReplayView
     private string? _netshConverter;
     private CaptureMessageCatalog? _messageCatalog;
     private readonly StackPanel _decoded = new();
+    private readonly ScrollViewer _decodeScroll = new();
     private readonly Button _reloadMessages = new() { Content = "定義を再読込" };
     private CancellationTokenSource? _inspect;
     private readonly Window _owner;
@@ -66,6 +67,8 @@ internal sealed partial class MapPacketReplayView
         AutomationProperties.SetAutomationId(_next, "MapReplayNext");
         AutomationProperties.SetAutomationId(_play, "MapReplayPlay");
         AutomationProperties.SetAutomationId(_filter, "MapReplayScope");
+        AutomationProperties.SetAutomationId(_machineFilter, "MapReplayMachines");
+        ToolTip.SetTip(_machineFilter, "表示する採取元を複数選べます");
         AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
         AutomationProperties.SetAutomationId(_packetInfo, "MapReplayPacketInfo");
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
@@ -98,15 +101,15 @@ internal sealed partial class MapPacketReplayView
             Classes = { "map-muted" } };
         top.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
             Children = { scopeLabel, _filter } });
+        top.Children.Add(_machineFilter);
         top.Children.Add(_reloadMessages);
 
         var listHost = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
         var packetHeading = new TextBlock { Text = "パケット一覧", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(packetHeading, Dock.Top);
         listHost.Children.Add(packetHeading);
-        var columnHeader = PacketListHeader();
-        DockPanel.SetDock(columnHeader, Dock.Top);
-        listHost.Children.Add(columnHeader);
+        DockPanel.SetDock(_packetColumnHeader, Dock.Top);
+        listHost.Children.Add(_packetColumnHeader);
         listHost.Children.Add(_packets);
 
         var detail = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
@@ -119,7 +122,7 @@ internal sealed partial class MapPacketReplayView
         detail.Children.Add(heading);
         detail.Children.Add(new TabControl { SelectedIndex = 0, ItemsSource = new[]
         {
-            new TabItem { Header = ReplayTabHeader("デコード"), Content = new ScrollViewer { Content = _decoded } },
+            new TabItem { Header = ReplayTabHeader("デコード"), Content = BuildDecodeTab() },
             new TabItem { Header = ReplayTabHeader("16進／ASCII"), Content = new ScrollViewer { Content = _payload,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto } },
             new TabItem { Header = ReplayTabHeader("パケット情報"), Content = new ScrollViewer { Content = _packetInfo } },
@@ -261,6 +264,7 @@ internal sealed partial class MapPacketReplayView
             {
                 return false;
             }
+            ClearRecentDecode();
             _recording = recording;
             ResetScopes();
             return true;
@@ -285,10 +289,7 @@ internal sealed partial class MapPacketReplayView
     {
         if (_recording is not { } recording) return;
         var scopes = new List<Scope> { new("すべての通信", _ => true) };
-        foreach (var machine in recording.Rows.Where(row => row.Machine is not null).DistinctBy(row => row.Machine))
-        {
-            scopes.Add(new(machine.MachineLabel!, row => row.Machine == machine.Machine));
-        }
+        SetCaptureMachines(recording.Rows);
         var owners = recording.Rows.SelectMany(row => new[] { row.SourceOwner, row.DestinationOwner })
             .OfType<MapReplayOwner>().DistinctBy(owner => owner.Key)
             .OrderBy(owner => owner.Name, StringComparer.OrdinalIgnoreCase).ThenBy(owner => owner.Pid);
@@ -311,8 +312,9 @@ internal sealed partial class MapPacketReplayView
     {
         if (_recording is not { } recording || _filter.SelectedItem is not Scope scope) return;
         StopPlayback();
+        MapReplayRow? selected = _packets.SelectedItem as MapReplayRow;
         _index = -1;
-        _filtered = recording.Rows.Where(scope.Include).ToArray();
+        _filtered = recording.Rows.Where(row => IncludesMachine(row.Machine) && scope.Include(row)).ToArray();
         _topology = new MapReplayTopology(_filtered);
         _refresh = true;
         try
@@ -321,7 +323,9 @@ internal sealed partial class MapPacketReplayView
             _packets.SelectedIndex = -1;
         }
         finally { _refresh = false; }
-        Seek(_filtered.Length == 0 ? -1 : 0);
+        int current = selected is null ? -1 : Array.FindIndex(_filtered, row => ReferenceEquals(row, selected));
+        int first = _filtered.Length == 0 ? -1 : 0;
+        Seek(Math.Max(current, first));
         bool ownership = recording.Rows.Any(row => row.SourceOwner is not null || row.DestinationOwner is not null);
         _status.Text = $"表示 {_filtered.Length:N0} / {recording.Rows.Length:N0} パケット" +
             (ownership ? " · プロセスは記録したETWから推定" : " · プロセス情報なし（IPで表示）") +
@@ -334,6 +338,7 @@ internal sealed partial class MapPacketReplayView
     private void Seek(int index, bool scroll = true)
     {
         _index = Math.Clamp(index, -1, _filtered.Length - 1);
+        _decodeScroll.Offset = Vector.Zero;
         _refresh = true;
         try
         {
@@ -371,6 +376,8 @@ internal sealed partial class MapPacketReplayView
             var catalog = await Task.Run(() => CaptureMessageCatalog.Load(directory));
             if (_closed) return;
             _messageCatalog = catalog;
+            ClearRecentDecode();
+            RefreshPacketRows();
             if (showStatus)
                 _status.Text = catalog.Warnings.Count == 0 ? "メッセージ定義を読み込みました。" : string.Join("\n", catalog.Warnings.Take(3));
             else if (catalog.Warnings.Count > 0)
@@ -385,27 +392,68 @@ internal sealed partial class MapPacketReplayView
         finally { _reloadMessages.IsEnabled = true; }
     }
 
-    private void ShowDecoded(MapReplayPacket packet)
+private const int RecentDecodeLimit = 256;
+    private readonly Dictionary<MapReplayPacket, PacketMessage> _recentDecode = new(ReferenceEqualityComparer.Instance);
+    private readonly Queue<MapReplayPacket> _recentDecodeOrder = new();
+
+    private readonly record struct PacketMessage(string Label, string Notice, CaptureMessageMatch? Match = null);
+
+    /// @brief 一覧と詳細で同じ照合結果を使う。現在の表示周辺だけを保持し、読込時の全件デコードはしない。
+    private PacketMessage IdentifyPacket(MapReplayPacket packet)
     {
-        string fallback = "登録済みのメッセージに一致しません。";
+        // 本文がないか照合用の定義がないときはデコードしない。
         if (packet.CompleteMessagePayload is not { } payload || packet.Source is null || packet.Destination is null)
         {
-            ShowDecodeNotice("デコード対象の完全な TCP / UDP データがありません。");
-            return;
+            return new("—", "デコード対象の完全な TCP / UDP データがありません。");
         }
         if (_messageCatalog is null)
         {
-            ShowDecodeNotice("メッセージ定義が読み込まれていません。");
-            return;
+            return new("—", "メッセージ定義が読み込まれていません。");
         }
-        var decoded = _messageCatalog.Match(packet.Protocol, packet.Source.Port, packet.Destination.Port, payload, out bool ambiguous);
-        if (decoded is null)
+        if (_recentDecode.TryGetValue(packet, out var recent))
         {
-            string reason = ambiguous ? "複数の定義に一致したため、メッセージを特定できません。" : fallback;
-            ShowDecodeNotice(reason);
+            return recent;
+        }
+
+        var match = _messageCatalog.Match(packet.Protocol, packet.Source.Port, packet.Destination.Port, payload, out bool ambiguous);
+        PacketMessage result = new("未一致", "登録済みのメッセージに一致しません。");
+        // 一意に確定した場合だけメッセージ名を出す。
+        if (match is not null)
+        {
+            result = new(match.Name, "", match);
+        }
+        else if (ambiguous)
+        {
+            result = new("候補複数", "複数の定義に一致したため、メッセージを特定できません。");
+        }
+        // 古い結果を一つ捨てて、長い記録でも保持件数を増やさない。
+        if (_recentDecode.Count == RecentDecodeLimit)
+        {
+            _recentDecode.Remove(_recentDecodeOrder.Dequeue());
+        }
+        _recentDecodeOrder.Enqueue(packet);
+        _recentDecode.Add(packet, result);
+        return result;
+    }
+
+    /// @brief 記録や定義の切替後は、以前の候補や値を引き継がない。
+    private void ClearRecentDecode()
+    {
+        _recentDecode.Clear();
+        _recentDecodeOrder.Clear();
+    }
+
+    /// @brief 選択中のパケットに対応するデコードの値または未表示の理由を出す。
+    private void ShowDecoded(MapReplayPacket packet)
+    {
+        var decoded = IdentifyPacket(packet);
+        // 未一致でも直前の値を残さない。
+        if (decoded.Match is not { } match)
+        {
+            ShowDecodeNotice(decoded.Notice);
             return;
         }
-        ShowDecodeFields(decoded.Name, decoded.Values.Select(field => (field.Field, field.Value)));
+        ShowDecodeFields(match.Name, match.Values.Select(field => (field.Field, field.Value)));
     }
 
     internal void ShowNearestPacket(string key)

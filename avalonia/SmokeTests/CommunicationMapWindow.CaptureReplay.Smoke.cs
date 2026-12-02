@@ -97,57 +97,30 @@ internal sealed partial class CommunicationMapWindow
                 "記録の選択を保持して再表示できません。");
             CheckCaptureSmoke(Math.Abs(replayLayout.RowDefinitions[3].Height.Value - 1.35) < 0.02,
                 "上下の表示サイズがライブから再生へ戻ったときに復元されません。");
-            await VerifyMultipleCaptureFoldersForSmoke(directory, list, filter);
-            var definitions = Directory.CreateDirectory(Path.Combine(directory, "definition-fixture"));
-            File.WriteAllText(Path.Combine(definitions.FullName, "test.tlcapture.json"),
-                """
-                {"format":"trafficlab-capture-registration","version":2,
-                 "definition":{"format":"trafficlab-protocol","version":3,"messages":[
-                   {"name":"StatusResponse","fields":[
-                     {"name":"messageKind","kind":"uint","bits":2,"isHeader":true},
-                     {"name":"responseRequested","kind":"uint","bits":1,"isHeader":true},
-                     {"name":"sequenceNumber","kind":"uint","bits":5,"isHeader":true}]}
-                 ]},
-                 "rules":[{"message":"StatusResponse","protocol":"UDP","fields":[
-                   {"field":"messageKind","value":"1"},
-                   {"field":"sequenceNumber","value":"1"}]}]}
-                """);
-            tabs.SelectedIndex = 0;
-            await _packetReplay.ReloadMessages(definitions.FullName);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            await VerifyComplexReplayForSmoke(directory, list, tabs);
             var decoded = FindReplayControl<StackPanel>("MapReplayDecoded");
-            var fields = decoded.GetVisualDescendants().OfType<SelectableTextBlock>()
-                .Select(control => control.Text).ToArray();
-            CheckCaptureSmoke(fields.SequenceEqual(
-                ["StatusResponse", "messageKind", "1", "responseRequested", "0", "sequenceNumber", "1"]),
-                "登録したメッセージ名と各フィールドが別セルに表示されません。");
-            var listCells = list.GetVisualDescendants().OfType<TextBlock>().Select(cell => cell.Text).ToArray();
-            var selectedRow = (MapReplayRow)list.SelectedItem!;
-            CheckCaptureSmoke(listCells.Contains($"{selectedRow.Machine}:{selectedRow.Packet.Number}") &&
-                listCells.Contains("192.0.2.1:1234") &&
-                listCells.Contains("192.0.2.2:5678") && listCells.Contains("43"),
-                "パケット番号・送信元・宛先・サイズが別の列に表示されません。");
-            tabs.SelectedIndex = 2;
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            var info = FindReplayControl<SelectableTextBlock>("MapReplayPacketInfo");
-            CheckCaptureSmoke(info.Text?.Contains("宛先: 192.0.2.2:5678", StringComparison.Ordinal) == true &&
-                info.Text.Contains("capture.pcapng #1", StringComparison.Ordinal),
-                "パケット情報タブで宛先と記録ファイル名を確認できません。");
-            tabs.SelectedIndex = 0;
+            list.SelectedIndex = list.ItemCount - 1;
             SetCaptureStatus("");
             FitMap();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var content = (Control)Content!;
             SaveReplayScreenshot(content, directory, "communication-map-replay-topology.png");
+            var decodeScroll = decoded.GetVisualAncestors().OfType<ScrollViewer>().First();
+            decodeScroll.ScrollToEnd();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            SaveReplayScreenshot(content, directory, "communication-map-replay-fields.png");
+            decodeScroll.ScrollToHome();
             double originalWidth = Width;
             Width = 815;
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             CheckCaptureSmoke(_packetReplay.Toolbar.Children.Where(control => control.IsVisible)
                 .All(control => control.Bounds.Right <= _packetReplay.Toolbar.Bounds.Width + 1),
                 "狭い画面で再生操作がはみ出しています。");
+            CheckCaptureSmoke(ReplayListText(list).Contains("メッセージ: 設備状態レポート"),
+                "狭い一覧ではメッセージ名が2段目に表示されません。");
             SaveReplayScreenshot(content, directory, "communication-map-replay-narrow.png");
             Width = originalWidth;
-            next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            list.SelectedIndex = 3;
             CheckCaptureSmoke(decoded.Children.OfType<TextBlock>().SingleOrDefault()?.Text?
                 .Contains("一致しません", StringComparison.Ordinal) == true,
                 "一致しないパケットにもデコード結果が表示されています。");
@@ -179,22 +152,6 @@ internal sealed partial class CommunicationMapWindow
             new Avalonia.PixelSize((int)Math.Ceiling(content.Bounds.Width), (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(Path.Combine(directory, fileName), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-    }
-
-    private async Task VerifyMultipleCaptureFoldersForSmoke(string directory, ListBox list, ComboBox filter)
-    {
-        // 2つの採取元が同名ファイルを渡した場合でも、観測元を画面で切り替えられる。
-        string parent = Path.Combine(directory, "multi-pc-fixture");
-        foreach (string name in new[] { "Demo-A", "Demo-B" })
-        {
-            string folder = Directory.CreateDirectory(Path.Combine(parent, name)).FullName;
-            WriteReplayFixture(Path.Combine(folder, "capture.pcapng"));
-        }
-        bool loaded = await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([parent]));
-        CheckCaptureSmoke(loaded && list.ItemCount == 4, "2台のパケットを同じ画面で表示できません。");
-        filter.SelectedItem = filter.Items.Single(item => item?.ToString()?.EndsWith("Demo-B", StringComparison.Ordinal) == true);
-        CheckCaptureSmoke(list.ItemCount == 2 && list.Items.Cast<MapReplayRow>().All(row => row.MachineLabel?.EndsWith("Demo-B", StringComparison.Ordinal) == true),
-            "観測元PCでパケットを絞れません。");
     }
 
     private T FindReplayControl<T>(string id) where T : Control
@@ -261,22 +218,30 @@ internal sealed partial class CommunicationMapWindow
         public void Launch(ProcessCommand command) => throw new NotSupportedException();
     }
 
-    private static void WriteReplayFixture(string path, bool reverseSecond = false)
+    private static void WriteReplayFixture(string path, bool reverseSecond = false, byte[][]? payloads = null,
+        int[]? packetTimeMicros = null, byte sourceHost = 1, byte destinationHost = 2)
     {
         using var output = new BinaryWriter(File.Create(path));
         output.Write(Convert.FromHexString("0A0D0D0A1C0000004D3C2B1A01000000FFFFFFFFFFFFFFFF1C000000"));
         output.Write(Convert.FromHexString("010000001400000001000000FFFF000014000000"));
-        // Ethernet + IPv4 + UDP。異なる宛先ポートと1バイトの本文を持たせる。
-        byte[] frame = Convert.FromHexString("00000000000000000000000008004500001D0000000040110000C0000201C000020204D2162E0009000041");
-        for (int index = 0; index < 2; index++)
+        // Ethernet + IPv4 + UDP。テストに応じて本文長とUDP長を合わせ、ポートを切り替える。
+        byte[] header = Convert.FromHexString("00000000000000000000000008004500001C0000000040110000C0000201C000020204D2162E00080000");
+        header[29] = sourceHost;
+        header[33] = destinationHost;
+        payloads ??= [[0x41], [0x42]];
+        for (int index = 0; index < payloads.Length; index++)
         {
+            byte[] payload = payloads[index];
+            byte[] frame = [.. header, .. payload];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(16), (ushort)(28 + payload.Length));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(38), (ushort)(8 + payload.Length));
             int padding = (4 - frame.Length % 4) % 4;
             int blockSize = 32 + frame.Length + padding;
             output.Write(6);
             output.Write(blockSize);
             output.Write(0);
             output.Write(0);
-            output.Write(1000 + index * 1000);
+            output.Write(packetTimeMicros?[index] ?? (1000 + index * 1000));
             output.Write(frame.Length);
             output.Write(frame.Length);
             output.Write(frame);
@@ -284,11 +249,10 @@ internal sealed partial class CommunicationMapWindow
             output.Write(blockSize);
             if (reverseSecond)
             {
-                for (int i = 0; i < 4; i++) (frame[26 + i], frame[30 + i]) = (frame[30 + i], frame[26 + i]);
-                for (int i = 0; i < 2; i++) (frame[34 + i], frame[36 + i]) = (frame[36 + i], frame[34 + i]);
+                for (int i = 0; i < 4; i++) (header[26 + i], header[30 + i]) = (header[30 + i], header[26 + i]);
+                for (int i = 0; i < 2; i++) (header[34 + i], header[36 + i]) = (header[36 + i], header[34 + i]);
             }
-            else frame[37]++;
-            frame[^1]++;
+            else header[37]++;
         }
     }
 }
