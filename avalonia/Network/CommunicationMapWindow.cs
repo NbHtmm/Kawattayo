@@ -106,6 +106,7 @@ internal sealed partial class CommunicationMapWindow : Window
         var observe = ObservationButton();
         observe.Classes.Add("map-accent");
         foreach (var control in new Control[] { _observationBadge, observe, pause,
+                     CaptureAllButton(), ReplayCaptureButton(),
                      ActionButton("再整列", ResetMapArrangement), _externalToggle, _udpToggle,
                      ActionButton("−", () => SetZoom(_zoom / 1.15)), _zoomLabel,
                      ActionButton("＋", () => SetZoom(_zoom * 1.15)), ActionButton("等倍", () => SetZoom(1)),

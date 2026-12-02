@@ -69,7 +69,10 @@ internal sealed partial class CommunicationMapWindow
             new(4200, "TCP", new(local, 7810), new(outside, 443), 5),
             new(4200, "TCP", new(local, 7811), new(outside, 80), 5),
             new(4400, "TCP", new(local, 7901), null, 2)];
-        _snapshot = new(DateTimeOffset.Now, sockets, demo.ToDictionary(process => process.Pid), [], false);
+        _snapshot = new(DateTimeOffset.Now, sockets, demo.ToDictionary(process => process.Pid), [], false)
+        {
+            LocalAddresses = new HashSet<IPAddress> { local, IPAddress.Parse("192.0.2.10") }
+        };
         const string group = "可変ボックスの例";
         _preferences.Groups[group] = demo.Select(process => process.Path!).ToArray();
         ReloadGroups(group);
@@ -84,6 +87,7 @@ internal sealed partial class CommunicationMapWindow
             (int)Math.Ceiling(content.Bounds.Height)));
         image.Render(content);
         image.Save(screenshot, PngBitmapEncoderOptions.Default);
+        await VerifyPinAndProcessCaptureForSmoke(demo[0], new(local, 7400));
         await VerifyUdpActivationForSmoke(demo[0], demo[1], local,
             System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "communication-map-udp-active.png"));
         SetZoom(1);
@@ -92,6 +96,7 @@ internal sealed partial class CommunicationMapWindow
         await VerifyMovableMapPeersForSmoke(demo[0], group);
         await VerifyCrossingForSmoke(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(screenshot)!, "map-wire-crossing.png"));
         await VerifyRoutingMatrixForSmoke(System.IO.Path.GetDirectoryName(screenshot)!);
+        await VerifyCaptureReplayEntryPointsForSmoke(System.IO.Path.GetDirectoryName(screenshot)!);
 
         // メニューのフォーカスが他の描画・入力試験に影響しないよう、最後に検証する。
         await VerifyBoxGroupMenuForSmoke(demo[0], demo[1]);
@@ -346,6 +351,49 @@ internal sealed partial class CommunicationMapWindow
         if (_displayRoutes.Values.Any(points => points.Length != 2))
             throw new InvalidOperationException("直線モードで配線が折れ曲がっています。");
         _preferences.Display = _preferences.Display with { StraightOnly = false };
+    }
+
+    private async Task VerifyPinAndProcessCaptureForSmoke(MapProcess process, IPEndPoint pinEndpoint)
+    {
+        Select(process.Key);
+        var picker = _details.Children.OfType<ComboBox>().Single(c =>
+            AutomationProperties.GetAutomationId(c) == "MapCaptureProcessAddress");
+        if (!picker.Items.Cast<string>().ToHashSet().SetEquals(["127.0.0.1", "192.0.2.10"]))
+            throw new InvalidOperationException("EXEのインスペクターに具体的なIPの選択肢が表示されません。");
+        var capture = CaptureButton("MapCaptureSelectedProcess");
+        if (capture.IsEnabled) throw new InvalidOperationException("IPを選択せずに取得できてしまいます。");
+        picker.SelectedItem = "192.0.2.10";
+        Render(true);
+        capture = CaptureButton("MapCaptureSelectedProcess");
+        if (!capture.IsEnabled) throw new InvalidOperationException("図の再描画で取得IPの選択が失われます。");
+        await CheckDialog(capture, 48, "192.0.2.10:");
+
+        var node = _graph!.Nodes.Single(n => n.Key == process.Key);
+        var pin = node.Pins.Single(p => p.Endpoint.Equals(pinEndpoint) && p.Protocol == "TCP");
+        Select(PinSelection(node, pin));
+        await CheckDialog(CaptureButton("MapCaptureSelectedPin"), 1, "127.0.0.1:7400");
+
+        Button CaptureButton(string id) => _details.Children.OfType<Button>().Single(button =>
+            AutomationProperties.GetAutomationId(button) == id);
+
+        async Task CheckDialog(Button button, int count, string expected)
+        {
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            var desktop = Application.Current!.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+            var dialog = desktop!.Windows.Single(window => AutomationProperties.GetAutomationId(window) == "MapPacketCaptureWindow");
+            try
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                var form = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+                var targets = (StackPanel)form.Children.OfType<ScrollViewer>().Single().Content!;
+                var choices = targets.Children.OfType<CheckBox>().ToArray();
+                if (choices.Length != count || choices.Any(box => !(box.Content?.ToString()?.Contains(expected, StringComparison.Ordinal) ?? false)))
+                    throw new InvalidOperationException("選択したIP・ポート以外の取得対象が含まれています。");
+                if (form.Children.OfType<Expander>().Any())
+                    throw new InvalidOperationException("ピンまたはEXEで厳密な対象を指定したときに参考取得が表示されます。");
+            }
+            finally { dialog.Close(); }
+        }
     }
 
     /// @brief Ctrl＋クリックで複数線を選び、集約内訳も含めた取得画面を確かめる。

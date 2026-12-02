@@ -1,0 +1,352 @@
+using System.Globalization;
+using System.Text;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace ShareFileWatch;
+
+/// @brief 保存された通信だけを再生し、パケットをネットワークへ再送信しない。
+internal sealed class MapPacketReplayWindow : Window
+{
+    private sealed record Scope(string Label, Func<MapReplayRow, bool> Include)
+    {
+        public override string ToString() => Label;
+    }
+
+    private static readonly FilePickerFileType Captures = new("PCAPNG") { Patterns = ["*.pcapng"] };
+    private readonly IReadOnlyList<MapReplaySet> _sets;
+    private readonly ComboBox _filter = new() { Width = 255, MaxDropDownHeight = 350, IsEnabled = false };
+    private readonly ListBox _packets = new();
+    private readonly MapReplayGraphView _graph = new();
+    private readonly TextBlock _status = new() { Text = "PCAPNG を開いてください。", TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _diagramSummary = new() { Text = "通信図", TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _current = new() { Text = "パケットを選択してください。", TextWrapping = TextWrapping.Wrap };
+    private readonly SelectableTextBlock _payload = new() { FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.NoWrap };
+    private readonly Button _play = new() { Content = "▶ 再生", IsEnabled = false };
+    private readonly Button _previous = new() { Content = "前のパケット", IsEnabled = false };
+    private readonly Button _next = new() { Content = "次のパケット", IsEnabled = false };
+    private readonly DispatcherTimer _timer = new();
+    private Dictionary<string, int[]> _flowIndices = new(StringComparer.Ordinal);
+    private CancellationTokenSource? _load;
+    private MapReplayRecording? _recording;
+    private MapReplayRow[] _filtered = [];
+    private int _index = -1;
+    private bool _playing;
+    private bool _refresh;
+    private bool _closed;
+
+    internal MapPacketReplayWindow(string? initialPath = null, IReadOnlyList<MapReplaySet>? sets = null)
+    {
+        _sets = sets ?? [];
+        Title = "通信マップ · 記録再生";
+        Width = 1220;
+        Height = 800;
+        MinWidth = 775;
+        MinHeight = 540;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        AutomationProperties.SetAutomationId(this, "MapPacketReplayWindow");
+        AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
+        AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
+        AutomationProperties.SetAutomationId(_next, "MapReplayNext");
+        AutomationProperties.SetAutomationId(_play, "MapReplayPlay");
+        AutomationProperties.SetAutomationId(_filter, "MapReplayScope");
+        AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
+        AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
+
+        var open = new Button { Content = "記録を開く…" };
+        AutomationProperties.SetAutomationId(open, "MapReplayOpen");
+        open.Click += async (_, _) => await PickFiles();
+        _play.Click += (_, _) => TogglePlayback();
+        _previous.Click += (_, _) => { StopPlayback(); Seek(_index - 1); };
+        _next.Click += (_, _) => { StopPlayback(); Seek(_index + 1); };
+        _timer.Tick += (_, _) => PlaybackTick();
+        _filter.SelectionChanged += (_, _) => ApplyFilter();
+        _packets.SelectionChanged += (_, _) =>
+        {
+            if (_refresh || _packets.SelectedIndex < 0 || _packets.SelectedIndex == _index) return;
+            StopPlayback();
+            Seek(_packets.SelectedIndex, scroll: false);
+        };
+        _graph.FlowClicked += ShowNearestPacket;
+
+        var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
+        top.Children.Add(open);
+        top.Children.Add(_previous);
+        top.Children.Add(_play);
+        top.Children.Add(_next);
+        top.Children.Add(_filter);
+
+        var graphHost = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_diagramSummary, Dock.Top);
+        _diagramSummary.Margin = new Thickness(0, 0, 0, 6);
+        graphHost.Children.Add(_diagramSummary);
+        graphHost.Children.Add(new ScrollViewer { Content = _graph,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
+
+        var listHost = new DockPanel { LastChildFill = true };
+        var packetHeading = new TextBlock { Text = "パケット一覧", Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(packetHeading, Dock.Top);
+        listHost.Children.Add(packetHeading);
+        listHost.Children.Add(_packets);
+
+        var detail = new DockPanel { LastChildFill = true };
+        var heading = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
+        heading.Children.Add(new TextBlock { Text = "現在のパケット", FontWeight = FontWeight.SemiBold });
+        heading.Children.Add(_current);
+        heading.Children.Add(new Separator());
+        heading.Children.Add(new TextBlock { Text = "データ（16進／ASCII）", FontWeight = FontWeight.SemiBold });
+        DockPanel.SetDock(heading, Dock.Top);
+        detail.Children.Add(heading);
+        detail.Children.Add(new ScrollViewer { Content = _payload,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("3*,5,2*"), ColumnDefinitions = new ColumnDefinitions("3*,5,2*") };
+        Add(graphHost, 0, 0);
+        Add(listHost, 2, 0);
+        Add(new GridSplitter { ResizeDirection = GridResizeDirection.Rows }, 1, 0);
+        var vertical = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
+        Grid.SetRowSpan(vertical, 3);
+        Add(vertical, 0, 1);
+        Grid.SetRowSpan(detail, 3);
+        Add(detail, 0, 2);
+
+        var layout = new DockPanel { Margin = new Thickness(14) };
+        DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(_status, Dock.Bottom);
+        top.Margin = new Thickness(0, 0, 0, 8);
+        _status.Margin = new Thickness(0, 8, 0, 0);
+        layout.Children.Add(top);
+        layout.Children.Add(_status);
+        layout.Children.Add(grid);
+        Content = layout;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            StopPlayback();
+            _load?.Cancel();
+        };
+        if (initialPath is not null)
+            Opened += async (_, _) => await LoadFiles(() => MapReplaySession.ExpandPath(initialPath));
+
+        void Add(Control item, int row, int column)
+        {
+            Grid.SetRow(item, row);
+            Grid.SetColumn(item, column);
+            grid.Children.Add(item);
+        }
+    }
+
+    private async Task PickFiles()
+    {
+        try
+        {
+            var selected = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "通信記録を開く（分割された PCAPNG は複数選択）",
+                AllowMultiple = true,
+                FileTypeFilter = [Captures]
+            });
+            if (selected.Count == 0) return;
+            var files = selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
+            await LoadFiles(() => files);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _status.Text = "記録の選択に失敗しました: " + e.Message;
+        }
+    }
+
+    private async Task LoadFiles(Func<string[]> getFiles)
+    {
+        StopPlayback();
+        _load?.Cancel();
+        using var cancellation = new CancellationTokenSource();
+        _load = cancellation;
+        _status.Text = "記録を読み込んでいます…";
+        try
+        {
+            var recording = await Task.Run(() => MapReplaySession.Load(getFiles(), cancellation.Token), cancellation.Token);
+            if (_closed || cancellation.IsCancellationRequested) return;
+            _recording = recording;
+            ResetScopes();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            if (!_closed && !cancellation.IsCancellationRequested)
+                _status.Text = "通信記録を読み込めません: " + e.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_load, cancellation)) _load = null;
+        }
+    }
+
+    private void ResetScopes()
+    {
+        if (_recording is not { } recording) return;
+        var scopes = new List<Scope> { new("すべての通信", _ => true) };
+        var owners = recording.Rows.SelectMany(row => new[] { row.SourceOwner, row.DestinationOwner })
+            .OfType<MapReplayOwner>().DistinctBy(owner => owner.Key)
+            .OrderBy(owner => owner.Name, StringComparer.OrdinalIgnoreCase).ThenBy(owner => owner.Pid);
+        foreach (var owner in owners)
+            scopes.Add(new(owner.Label, row => row.SourceOwner?.Key == owner.Key || row.DestinationOwner?.Key == owner.Key));
+        foreach (var set in _sets)
+            scopes.Add(new("セット: " + set.Name, row => row.Matches(set)));
+        _filter.ItemsSource = scopes;
+        _filter.IsEnabled = scopes.Count > 1;
+        var oldIndex = _filter.SelectedIndex;
+        _filter.SelectedIndex = 0;
+        if (oldIndex == 0) ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        if (_recording is not { } recording || _filter.SelectedItem is not Scope scope) return;
+        StopPlayback();
+        _index = -1;
+        _filtered = recording.Rows.Where(scope.Include).ToArray();
+        _flowIndices = _filtered.Select((row, index) => (Key: row.FlowKey, Index: index))
+            .Where(entry => entry.Key.Length != 0).GroupBy(entry => entry.Key)
+            .ToDictionary(group => group.Key, group => group.Select(entry => entry.Index).ToArray(), StringComparer.Ordinal);
+        _graph.SetRows(_filtered);
+        _refresh = true;
+        try
+        {
+            _packets.ItemsSource = _filtered.Select(PacketLabel).ToArray();
+            _packets.SelectedIndex = -1;
+        }
+        finally { _refresh = false; }
+        Seek(_filtered.Length == 0 ? -1 : 0);
+        bool ownership = recording.Rows.Any(row => row.SourceOwner is not null || row.DestinationOwner is not null);
+        _status.Text = $"表示 {_filtered.Length:N0} / {recording.Rows.Length:N0} パケット" +
+            (ownership ? " · プロセスは記録したETWから推定" : " · プロセス情報なし（IPで表示）") +
+            (recording.Limited ? " · 読み込み上限に達しました" : "") +
+            (recording.OwnershipWarning ? " · 一部のプロセス記録を読めませんでした" : "");
+    }
+
+    private void Seek(int index, bool scroll = true)
+    {
+        _index = Math.Clamp(index, -1, _filtered.Length - 1);
+        _refresh = true;
+        try
+        {
+            _packets.SelectedIndex = _index;
+            if (_index >= 0 && scroll) _packets.ScrollIntoView(_index);
+        }
+        finally { _refresh = false; }
+        if (_index < 0)
+        {
+            _current.Text = _filtered.Length == 0 ? "対象パケットがありません。" : "パケットを選択してください。";
+            _payload.Text = "";
+            _graph.ShowFlow(null);
+        }
+        else
+        {
+            var row = _filtered[_index];
+            var packet = row.Packet;
+            _current.Text = $"{_index + 1:N0} / {_filtered.Length:N0}  ·  {row.File} #{packet.Number}\n" +
+                $"{Stamp(packet)}\n{packet.Protocol}   {packet.Source?.ToString() ?? "不明"} → {packet.Destination?.ToString() ?? "不明"}\n" +
+                $"{row.SourceLabel} → {row.DestinationLabel}\n" +
+                $"取得 {packet.CapturedLength} / 元 {packet.OriginalLength} byte";
+            _payload.Text = Hex(packet);
+            _graph.ShowFlow(row.FlowKey);
+        }
+        _diagramSummary.Text = $"通信図 · 表示 {_graph.VisibleFlows:N0} / {_graph.TotalFlows:N0} 本" +
+            (_graph.TotalFlows > _graph.VisibleFlows ? " · 現在のパケットの線は優先表示" : "") +
+            " · 黄: 現在のパケット";
+        _previous.IsEnabled = _index > 0;
+        _next.IsEnabled = _index + 1 < _filtered.Length;
+        _play.IsEnabled = _filtered.Length > 1;
+    }
+
+    private void ShowNearestPacket(string key)
+    {
+        if (!_flowIndices.TryGetValue(key, out var indices)) return;
+        StopPlayback();
+        int at = Array.BinarySearch(indices, _index);
+        if (at < 0) at = Math.Max(0, ~at - 1);
+        Seek(indices[at]);
+    }
+
+    private void TogglePlayback()
+    {
+        if (_playing) { StopPlayback(); return; }
+        if (_filtered.Length < 2) return;
+        if (_index < 0 || _index == _filtered.Length - 1) Seek(0);
+        _playing = true;
+        _play.Content = "⏸ 一時停止";
+        ScheduleNext();
+    }
+
+    private void PlaybackTick()
+    {
+        _timer.Stop();
+        if (!_playing) return;
+        Seek(_index + 1);
+        ScheduleNext();
+    }
+
+    private void ScheduleNext()
+    {
+        if (_index + 1 >= _filtered.Length) { StopPlayback(); return; }
+        var now = _filtered[_index].Packet.Time;
+        var next = _filtered[_index + 1].Packet.Time;
+        double ms = now.HasValue && next.HasValue ? (next.Value - now.Value).TotalMilliseconds : 100;
+        // 人が追える速度を下限とし、長い無通信区間を短縮する。
+        _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(ms, 40, 2000));
+        _timer.Start();
+    }
+
+    private void StopPlayback()
+    {
+        _timer.Stop();
+        _playing = false;
+        _play.Content = "▶ 再生";
+    }
+
+    private static string Stamp(MapReplayPacket packet) =>
+        packet.Time?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) ?? "時刻なし";
+
+    private static string PacketLabel(MapReplayRow row)
+    {
+        var p = row.Packet;
+        return $"#{p.Number}  {p.Time?.ToLocalTime():HH:mm:ss.fff}   {p.Protocol}   " +
+            $"{p.Source?.ToString() ?? "?"} → {p.Destination?.ToString() ?? "?"}    {p.OriginalLength} B";
+    }
+
+    private static string Hex(MapReplayPacket packet)
+    {
+        if (packet.PayloadPreview.Length == 0) return "表示するデータがありません。";
+        var result = new StringBuilder();
+        if (packet.Source is null) result.AppendLine("ペイロード未解析（取得データの一部）");
+        if (packet.CapturedPayloadLength > packet.PayloadPreview.Length)
+            result.AppendLine($"先頭 {packet.PayloadPreview.Length} / {packet.CapturedPayloadLength} byte");
+        for (int i = 0; i < packet.PayloadPreview.Length; i += 16)
+        {
+            int count = Math.Min(16, packet.PayloadPreview.Length - i);
+            result.Append(i.ToString("X4", CultureInfo.InvariantCulture)).Append("  ");
+            for (int j = 0; j < 16; j++)
+            {
+                if (j < count) result.Append(packet.PayloadPreview[i + j].ToString("X2", CultureInfo.InvariantCulture));
+                else result.Append("  ");
+                result.Append(' ');
+            }
+            result.Append(" |");
+            for (int j = 0; j < count; j++)
+            {
+                byte b = packet.PayloadPreview[i + j];
+                result.Append(b is >= 32 and <= 126 ? (char)b : '.');
+            }
+            result.AppendLine("|");
+        }
+        return result.ToString();
+    }
+}

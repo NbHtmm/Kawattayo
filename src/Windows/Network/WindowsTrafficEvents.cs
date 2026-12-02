@@ -12,6 +12,7 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
     private static readonly Guid Udp = new("bf3a50c5-a9c9-4988-a005-2df0b7c80f80");
     private readonly string _name = "KawattayoMap-" + Guid.NewGuid().ToString("N");
     private HashSet<int> _scope;
+    private readonly bool _captureAll;
     private readonly Queue<MapTraffic> _events = new();
     private ulong _session;
     private ulong _consumer = ulong.MaxValue;
@@ -22,10 +23,11 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
     internal long Dropped => Interlocked.Read(ref _dropped);
     internal Task Completion => _worker;
 
-    internal WindowsTrafficEvents(IEnumerable<int> pids, bool allowEmptyScope = false)
+    internal WindowsTrafficEvents(IEnumerable<int> pids, bool allowEmptyScope = false, bool captureAll = false)
     {
+        _captureAll = captureAll;
         _scope = pids.Where(p => p > 0).ToHashSet();
-        if (_scope.Count == 0 && !allowEmptyScope)
+        if (_scope.Count == 0 && !allowEmptyScope && !captureAll)
         {
             throw new ArgumentException("観測するプロセスを選択してください。");
         }
@@ -154,7 +156,7 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
         {
             var owner = (WindowsTrafficEvents)GCHandle.FromIntPtr(record->Context).Target!;
             var payload = new ReadOnlySpan<byte>((void*)record->Data, record->Length);
-            if (!Volatile.Read(ref owner._scope).Contains(BinaryPrimitives.ReadInt32LittleEndian(payload)))
+            if (!owner._captureAll && !Volatile.Read(ref owner._scope).Contains(BinaryPrimitives.ReadInt32LittleEndian(payload)))
             {
                 return;
             }
