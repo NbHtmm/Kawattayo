@@ -17,21 +17,29 @@ internal sealed class CaptureRegistrationEditor : Form
         AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false
     };
 
+    private readonly Dictionary<string, CaptureFieldMatch[]> identifiers = new(StringComparer.Ordinal);
+
     internal CaptureRegistrationEditor(IReadOnlyList<MessageFormat> definitions, string directory)
     {
-        _ = ProtocolDocument.Resolve(definitions);
+        var expanded = ProtocolDocument.Resolve(definitions);
         TitleAndLayout();
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "メッセージ", ReadOnly = true, FillWeight = 40 });
         rows.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "通信", DataSource = new[] { "両方", "TCP", "UDP" }, FillWeight = 18 });
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "どちらかのポート", FillWeight = 22 });
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "先頭の16進データ", FillWeight = 30 });
-        foreach (var definition in definitions.Where(d => !d.IsStructure))
+        rows.Columns.Add(new DataGridViewButtonColumn { HeaderText = "ヘッダの識別条件", FillWeight = 24 });
+        foreach (var definition in expanded)
         {
-            int row = rows.Rows.Add(definition.Names?.Japanese ?? definition.Names?.English ?? definition.Name, "両方", "", "");
-            rows.Rows[row].Tag = definition.Name;
+            int row = rows.Rows.Add(definition.Names?.Japanese ?? definition.Names?.English ?? definition.Name, "両方", "", "", "選択…");
+            rows.Rows[row].Tag = definition;
         }
-        var info = new Label { Text = "登録する行にポートか先頭のバイト列を設定します（例：ポート 9100 / 先頭 A1 05）。\n" +
-            "両方を指定した場合は両方が一致し、定義で全データをデコードできるパケットだけに表示します。",
+        rows.CellContentClick += (_, args) =>
+        {
+            if (args.RowIndex >= 0 && args.ColumnIndex == 4)
+                ProtocolFiles.Run(this, "ヘッダの識別条件", () => SelectIdentifiers(rows.Rows[args.RowIndex]));
+        };
+        var info = new Label { Text = "「選択…」でヘッダ内の項目にチェックし、メッセージIDなどの値を入力します。\n" +
+            "ポートや先頭バイトの条件も併用できます。複数指定した条件はすべて一致が必要です。",
             AutoSize = false, Dock = DockStyle.Top, Height = 52 };
         var save = new Button { Text = "登録して閉じる", AutoSize = true };
         var cancel = new Button { Text = "キャンセル", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -44,11 +52,20 @@ internal sealed class CaptureRegistrationEditor : Form
         save.Click += (_, _) => ProtocolFiles.Run(this, "通信マップに登録", () => Save(definitions, directory));
     }
 
+    private void SelectIdentifiers(DataGridViewRow row)
+    {
+        var definition = (MessageFormat)row.Tag;
+        using var dialog = new CaptureHeaderMatchEditor(definition, identifiers.GetValueOrDefault(definition.Name) ?? []);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        identifiers[definition.Name] = dialog.Selected;
+        row.Cells[4].Value = dialog.Selected.Length == 0 ? "選択…" : $"{dialog.Selected.Length} 項目…";
+    }
+
     private void TitleAndLayout()
     {
         Text = "通信マップにメッセージを登録";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(685, 430);
+        ClientSize = new Size(840, 430);
         MinimumSize = new Size(550, 350);
         Padding = new Padding(12);
     }
@@ -61,7 +78,9 @@ internal sealed class CaptureRegistrationEditor : Form
         {
             var portText = Convert.ToString(row.Cells[2].Value, CultureInfo.InvariantCulture)?.Trim();
             var prefix = Convert.ToString(row.Cells[3].Value, CultureInfo.InvariantCulture)?.Trim();
-            if (string.IsNullOrEmpty(portText) && string.IsNullOrEmpty(prefix)) continue;
+            var definition = (MessageFormat)row.Tag;
+            var selected = identifiers.GetValueOrDefault(definition.Name);
+            if (string.IsNullOrEmpty(portText) && string.IsNullOrEmpty(prefix) && selected is not { Length: > 0 }) continue;
             int? port = null;
             if (!string.IsNullOrEmpty(portText))
             {
@@ -70,9 +89,10 @@ internal sealed class CaptureRegistrationEditor : Form
                     throw new InvalidDataException("ポートは 1～65535 の整数で指定してください。");
                 port = parsed;
             }
-            rules.Add(new((string)row.Tag, row.Cells[1].Value as string is "TCP" or "UDP" ? (string)row.Cells[1].Value : null, port, prefix));
+            string protocol = row.Cells[1].Value as string;
+            rules.Add(new(definition.Name, protocol is "TCP" or "UDP" ? protocol : null, port, prefix, selected));
         }
-        if (rules.Count == 0) throw new InvalidDataException("少なくとも1行にポートか先頭の16進データを指定してください。");
+        if (rules.Count == 0) throw new InvalidDataException("少なくとも1行にヘッダの識別条件、ポート、または先頭の16進データを指定してください。");
         byte[] data = CaptureMessageCatalog.Write(definitions, rules.ToArray());
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         Directory.CreateDirectory(root);

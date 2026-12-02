@@ -1,13 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace TrafficLab;
 
-public sealed record CaptureMessageRule(string Message, string Protocol, int? Port, string Prefix);
+public sealed record CaptureMessageRule(string Message, string Protocol, int? Port, string Prefix,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaptureFieldMatch[] Fields = null);
+public sealed record CaptureFieldMatch(string Field, string Value);
 public sealed record CaptureMessageValue(string Field, string Value);
 public sealed record CaptureMessageMatch(string Name, CaptureMessageValue[] Values);
 
@@ -28,7 +31,7 @@ public sealed class CaptureMessageCatalog
     private const int MaxBytes = 768 * 1024;
     private const string FileFormat = "trafficlab-capture-registration";
 
-    private sealed record Entry(string Name, string Protocol, int? Port, byte[] Prefix, MessageCodec Codec);
+    private sealed record Entry(string Name, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields, MessageCodec Codec);
     private readonly List<Entry> entries;
     public IReadOnlyList<string> Warnings { get; }
 
@@ -42,7 +45,8 @@ public sealed class CaptureMessageCatalog
     {
         var json = ProtocolDocument.Write(definitions);
         using var document = JsonDocument.Parse(json);
-        var registration = new CaptureRegistration(FileFormat, 1, document.RootElement, rules);
+        int version = rules.Any(rule => rule?.Fields is { Length: > 0 }) ? 2 : 1;
+        var registration = new CaptureRegistration(FileFormat, version, document.RootElement, rules);
         _ = Compile(registration);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(registration, CaptureRegistrationJson.Default.CaptureRegistration);
         if (bytes.Length > MaxBytes) throw new InvalidDataException("通信マップ登録ファイルが大きすぎます。");
@@ -81,7 +85,7 @@ public sealed class CaptureMessageCatalog
 
     private static List<Entry> Compile(CaptureRegistration registration)
     {
-        if (registration?.Format != FileFormat || registration.Version != 1 ||
+        if (registration?.Format != FileFormat || registration.Version is not (1 or 2) ||
             registration.Definition.ValueKind != JsonValueKind.Object ||
             registration.Rules is not { Length: >= 1 and <= MaxRules })
             throw new InvalidDataException("通信マップ登録ファイルの形式または件数が不正です。");
@@ -89,23 +93,47 @@ public sealed class CaptureMessageCatalog
         var definitions = ProtocolDocument.Parse(Format.Utf8.GetBytes(registration.Definition.GetRawText()));
         var formats = ProtocolDocument.Resolve(definitions).ToDictionary(m => m.Name, StringComparer.Ordinal);
         var result = new List<Entry>();
-        var seen = new HashSet<(string, string, int?, string)>();
+        var seen = new HashSet<(string, string, int?, string, string)>();
         foreach (var rule in registration.Rules)
         {
             if (rule?.Message is not { Length: > 0 } || !formats.TryGetValue(rule.Message, out var format) ||
                 rule.Protocol is not (null or "TCP" or "UDP") || rule.Port is < 1 or > 65535)
                 throw new InvalidDataException("照合するメッセージ名・プロトコル・ポートを確認してください。");
             string prefix = (rule.Prefix ?? "").Replace(" ", "", StringComparison.Ordinal);
-            if (prefix.Length > 64 || (prefix.Length & 1) != 0 || !prefix.All(Uri.IsHexDigit) ||
-                (rule.Port is null && prefix.Length == 0))
-                throw new InvalidDataException("先頭の16進データ（最大32バイト）または照合ポートが必要です。");
-            if (!seen.Add((rule.Message, rule.Protocol, rule.Port, prefix.ToUpperInvariant()))) continue;
+            if (prefix.Length > 64 || (prefix.Length & 1) != 0 || !prefix.All(Uri.IsHexDigit))
+                throw new InvalidDataException("先頭の16進データは最大32バイトです。");
+            var fields = CompileFields(format, rule.Fields);
+            if (fields.Length > 0 && registration.Version == 1)
+                throw new InvalidDataException("ヘッダ照合には登録ファイル version: 2 を指定してください。");
+            if (rule.Port is null && prefix.Length == 0 && fields.Length == 0)
+                throw new InvalidDataException("ヘッダの識別条件、照合ポート、または先頭の16進データが必要です。");
+            string fieldKey = string.Concat(fields.Select(field => $"{field.Field.Length}:{field.Field}{field.Value.Length}:{field.Value}"));
+            if (!seen.Add((rule.Message, rule.Protocol, rule.Port, prefix.ToUpperInvariant(), fieldKey))) continue;
             // 展開時に表示名を保持しない形式にも、元定義の和名・英名を使う。
             var names = definitions.First(d => d.Name == rule.Message).Names;
             result.Add(new(names?.Japanese ?? names?.English ?? format.Name, rule.Protocol, rule.Port,
-                Convert.FromHexString(prefix), new MessageCodec(format)));
+                Convert.FromHexString(prefix), fields, new MessageCodec(format)));
         }
         return result;
+    }
+
+    internal static CaptureFieldMatch[] CompileFields(MessageFormat format, CaptureFieldMatch[] specifications)
+    {
+        if (specifications is not { Length: > 0 }) return [];
+        if (specifications.Length > FormatSchema.MaxLeaves)
+            throw new InvalidDataException("識別条件の件数が多すぎます。");
+        var header = format.Fields.Where(field => field.IsHeader && field.Kind == "UInt")
+            .ToDictionary(field => field.Name, StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<CaptureFieldMatch>();
+        foreach (var specification in specifications)
+        {
+            if (specification?.Field is not { Length: > 0 } name || !header.TryGetValue(name, out var field) || !used.Add(name))
+                throw new InvalidDataException("識別条件には重複のないヘッダ内の UInt フィールドを指定してください。");
+            string value = MessageCodec.Integer(field, specification.Value?.Trim()).ToString(CultureInfo.InvariantCulture);
+            result.Add(new CaptureFieldMatch(name, value));
+        }
+        return result.OrderBy(item => item.Field, StringComparer.Ordinal).ToArray();
     }
 
     public CaptureMessageMatch Match(string protocol, int sourcePort, int destinationPort, byte[] payload, out bool ambiguous)
@@ -125,7 +153,9 @@ public sealed class CaptureMessageCatalog
                 stream.Position = 0;
                 // パケットの一部でなく、ペイロード全体が1メッセージに合う場合だけ使う。
                 var frame = item.Codec.Read(stream, datagram: true);
-                if (frame is null) continue;
+                if (frame is null || !item.Fields.All(field =>
+                    frame.Values.TryGetValue(field.Field, out var actual) && actual == field.Value))
+                    continue;
                 if (match is not null)
                 {
                     ambiguous = true;

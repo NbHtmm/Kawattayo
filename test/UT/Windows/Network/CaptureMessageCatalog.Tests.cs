@@ -6,6 +6,60 @@ namespace ShareFileWatch;
 public sealed class CaptureMessageCatalogTests
 {
     [Fact]
+    public void Match_UsesMarkedHeaderFieldsAcrossChangingSequenceAndLittleEndianId()
+    {
+        var folder = Directory.CreateTempSubdirectory("kawattayo-traffic-header-");
+        try
+        {
+            var header = new MessageFormat
+            {
+                Name = "common", IsStructure = true, Fields =
+                [
+                    new() { Name = "version", Bits = 3 },
+                    new() { Name = "sequence", Bits = 5 },
+                    new() { Name = "id", Bits = 16, LittleEndian = true }
+                ]
+            };
+            var message = new MessageFormat
+            {
+                Name = "status", Fields =
+                [
+                    new() { Name = "header", Kind = "Struct", Structure = "common", IsHeader = true },
+                    new() { Name = "body", Bits = 8 }
+                ]
+            };
+            string definition = ProtocolDocument.Write([header, message]);
+            using var document = System.Text.Json.JsonDocument.Parse(definition);
+            Assert.Equal(3, document.RootElement.GetProperty("version").GetInt32());
+            var parsed = ProtocolDocument.Parse(System.Text.Encoding.UTF8.GetBytes(definition));
+            var expanded = Assert.Single(ProtocolDocument.Resolve(parsed));
+            Assert.All(expanded.Fields.Take(3), field => Assert.True(field.IsHeader));
+            Assert.False(expanded.Fields[3].IsHeader);
+            Assert.Throws<InvalidDataException>(() => CaptureMessageCatalog.Write([header, message],
+                [new("status", "UDP", null, null, [new("body", "1")])]));
+            Assert.Throws<InvalidDataException>(() => CaptureMessageCatalog.Write([header, message],
+                [new("status", "UDP", null, null, [new("header.version", "8")])]));
+
+            File.WriteAllBytes(Path.Combine(folder.FullName, "header.tlcapture.json"),
+                CaptureMessageCatalog.Write(parsed, [new("status", "UDP", null, null,
+                    [new("header.version", "5"), new("header.id", "0x1234")])]));
+            var catalog = CaptureMessageCatalog.Load(folder.FullName);
+            Assert.Empty(catalog.Warnings);
+            foreach (byte first in new byte[] { 0xA1, 0xBF })
+            {
+                var match = catalog.Match("UDP", 1000, 2000, [first, 0x34, 0x12, 0xF0], out bool ambiguous);
+                Assert.False(ambiguous);
+                Assert.NotNull(match);
+                Assert.Equal("status", match.Name);
+                Assert.Equal((first & 31).ToString(), match.Values[1].Value);
+            }
+            Assert.Null(catalog.Match("UDP", 1000, 2000, [0xA1, 0x35, 0x12, 0xF0], out _));
+            Assert.Null(catalog.Match("UDP", 1000, 2000, [0xA1, 0x34, 0x12], out _));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void Match_RequiresEndpointAndCompleteFrame()
     {
         var folder = Directory.CreateTempSubdirectory("kawattayo-traffic-rules-");

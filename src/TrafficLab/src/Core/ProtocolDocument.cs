@@ -13,7 +13,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 2, MaxFileBytes = 512 * 1024;
+    internal const int CurrentVersion = 3, MaxFileBytes = 512 * 1024;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -43,7 +43,7 @@ internal sealed class ProtocolDocument
         RejectDuplicateKeys(json.RootElement, "$");
         var document = json.RootElement.Deserialize(Context.ProtocolDocument)
             ?? throw new InvalidDataException("定義ファイルが空です。");
-        if (document.Format != "trafficlab-protocol" || document.Version is not (1 or CurrentVersion))
+        if (document.Format != "trafficlab-protocol" || document.Version is not (1 or 2 or CurrentVersion))
             throw new InvalidDataException("定義ファイルの識別子、またはバージョンが未対応です。");
         if (document.Messages is not { Count: >= 1 } || document.Messages.Count + (document.Types?.Count ?? 0) > 24)
             throw new InvalidDataException("メッセージが1件以上必要です。共通型との合計は最大24件です。");
@@ -51,6 +51,8 @@ internal sealed class ProtocolDocument
             .Concat(document.Messages.Select(t => ReadType(t, false))).ToList();
         if (document.Version == 1 && HasNames(definitions))
             throw new InvalidDataException("和名・英名・コード名・説明付きの定義は version: 2 を指定してください。");
+        if (document.Version < 3 && HasHeaders(definitions))
+            throw new InvalidDataException("ヘッダ付きの定義は version: 3 を指定してください。");
         Resolve(definitions);
         return definitions;
     }
@@ -63,13 +65,14 @@ internal sealed class ProtocolDocument
                 Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = f.Kind == "UInt" ? f.Bits : null,
                 ByteOrder = f.Kind == "UInt" && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
+                IsHeader = f.IsHeader,
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
                 Type = f.Kind == "Struct" ? f.Structure : null,
                 When = string.IsNullOrEmpty(f.WhenField) ? null : new ProtocolCondition { Field = f.WhenField, EqualsValue = f.WhenEquals }
             }).ToList()
         };
         var document = new ProtocolDocument {
-            Version = HasNames(definitions) ? CurrentVersion : 1,
+            Version = ExportVersion(definitions),
             Types = definitions.Any(f => f.IsStructure) ? definitions.Where(f => f.IsStructure).Select(ConvertType).ToList() : null,
             Messages = definitions.Where(f => !f.IsStructure).Select(ConvertType).ToList()
         };
@@ -96,6 +99,15 @@ internal sealed class ProtocolDocument
         return messages.ToArray();
     }
 
+    private static int ExportVersion(IReadOnlyList<MessageFormat> items)
+    {
+        if (HasHeaders(items)) return CurrentVersion;
+        return HasNames(items) ? 2 : 1;
+    }
+
+    private static bool HasHeaders(IReadOnlyList<MessageFormat> items) =>
+        items.Any(item => item.Fields.Any(field => field.IsHeader));
+
     private static bool HasNames(IReadOnlyList<MessageFormat> items) =>
         items.Any(item => item.Names != null || item.Fields.Any(field => field.Names != null));
 
@@ -120,7 +132,7 @@ internal sealed class ProtocolDocument
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
             result.Fields.Add(new MessageField {
-                Name = field.Name, Names = field.Names,
+                Name = field.Name, Names = field.Names, IsHeader = field.IsHeader,
                 Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
                 LengthFrom = field.LengthFrom, Structure = field.Type,
@@ -167,6 +179,7 @@ internal sealed class ProtocolField
     [JsonRequired] public string Kind { get; set; }
     public int? Bits { get; set; }
     public string ByteOrder { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
     public int? Bytes { get; set; }
     public string LengthFrom { get; set; }
     public string Type { get; set; }

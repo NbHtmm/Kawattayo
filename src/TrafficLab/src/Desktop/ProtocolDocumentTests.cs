@@ -51,8 +51,10 @@ internal static class ProtocolDocumentTests
     internal static void RunEditor()
     {
         using var editor = new FormatDesigner(false);
-        editor.LoadFormats(Sample());
-        Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(Sample()), "editor round trip");
+        var sample = Sample();
+        sample.First(item => !item.IsStructure).Fields[0].IsHeader = true;
+        editor.LoadFormats(sample);
+        Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(sample), "editor round trip with header");
     }
 
     private static void Reject(string json)

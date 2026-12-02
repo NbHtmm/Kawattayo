@@ -13,6 +13,7 @@ public sealed class MessageField
     public string Name { get; set; }
     // UInt = unsigned bits, Hex = byte array, Text = strict UTF-8.
     public string Kind { get; set; } = "UInt";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
     public int Bits { get; set; } = 8;
     public int Bytes { get; set; }
     public string LengthFrom { get; set; }

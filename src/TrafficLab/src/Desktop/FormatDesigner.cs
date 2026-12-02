@@ -12,7 +12,7 @@ namespace TrafficLab;
 internal sealed class FormatDesigner : UserControl
 {
     private const int FormatColumn = 0, NameColumn = 1, KindColumn = 2, BitsColumn = 3, BytesColumn = 4,
-        LengthColumn = 5, EndianColumn = 6, PositionColumn = 7, SampleColumn = 8, SharedColumn = 9, WhenFieldColumn = 10, WhenEqualsColumn = 11, ReviewColumn = 12;
+        LengthColumn = 5, EndianColumn = 6, PositionColumn = 7, SampleColumn = 8, SharedColumn = 9, WhenFieldColumn = 10, WhenEqualsColumn = 11, ReviewColumn = 12, HeaderColumn = 13;
     private readonly DataGridView fields = ScenarioEditor.Grid();
     private readonly FormatPreviewPanel preview = new();
     private readonly TranslationReview translationReview = new();
@@ -84,7 +84,10 @@ internal sealed class FormatDesigner : UserControl
         AddColumn("条件の UInt", 95);
         AddColumn("一致する値", 90);
         AddColumn("英名の確認", 86, locked: true);
+        fields.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "ヘッダ", Width = 63,
+            ToolTipText = "マークしたフィールド（Structの場合は配下の項目）を、通信マップの識別条件に選べます。" });
         fields.Columns[ReviewColumn].DisplayIndex = 2;
+        fields.Columns[HeaderColumn].DisplayIndex = 2;
         fields.Columns[ReviewColumn].Visible = false;
         translationReview.Changed += RefreshReviewStatus;
         Disposed += (_, _) => translationReview.Dispose();
@@ -199,6 +202,7 @@ internal sealed class FormatDesigner : UserControl
         Structure = Cell(row, KindColumn) == "Struct" ? Cell(row, LengthColumn).Trim() : null,
         WhenField = Cell(row, WhenFieldColumn).Trim(),
         WhenEquals = Cell(row, WhenEqualsColumn).Trim(),
+        IsHeader = row.Cells[HeaderColumn].Value is true,
         LittleEndian = row.Cells[EndianColumn].Value is true
     };
 
@@ -242,7 +246,7 @@ internal sealed class FormatDesigner : UserControl
                 {
                     int index = fields.Rows.Add(format.Name, field.Name, field.Kind, field.Kind == "UInt" ? field.Bits : null,
                         field.Bytes == 0 ? null : field.Bytes, field.Structure ?? field.LengthFrom, field.LittleEndian,
-                        null, null, format.IsStructure, field.WhenField, field.WhenEquals);
+                        null, null, format.IsStructure, field.WhenField, field.WhenEquals, null, field.IsHeader);
                     fields.Rows[index].Tag = field.Names;
                 }
             }

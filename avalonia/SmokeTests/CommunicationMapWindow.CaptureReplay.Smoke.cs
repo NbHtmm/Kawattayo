@@ -89,11 +89,11 @@ internal sealed partial class CommunicationMapWindow
             var definitions = Directory.CreateDirectory(Path.Combine(directory, "definition-fixture"));
             File.WriteAllText(Path.Combine(definitions.FullName, "test.tlcapture.json"),
                 """
-                {"format":"trafficlab-capture-registration","version":1,
-                 "definition":{"format":"trafficlab-protocol","version":1,"messages":[
-                   {"name":"DemoMessage","fields":[{"name":"code","kind":"uint","bits":8}]}
+                {"format":"trafficlab-capture-registration","version":2,
+                 "definition":{"format":"trafficlab-protocol","version":3,"messages":[
+                   {"name":"DemoMessage","fields":[{"name":"code","kind":"uint","bits":8,"isHeader":true}]}
                  ]},
-                 "rules":[{"message":"DemoMessage","protocol":"UDP","port":5678,"prefix":"41"}]}
+                 "rules":[{"message":"DemoMessage","protocol":"UDP","fields":[{"field":"code","value":"0x41"}]}]}
                 """);
             tabs.SelectedIndex = 0;
             await _packetReplay.ReloadMessages(definitions.FullName);
