@@ -18,7 +18,9 @@ internal sealed class MapPacketReplayView
         public override string ToString() => Label;
     }
 
-    private static readonly FilePickerFileType Captures = new("PCAPNG") { Patterns = ["*.pcapng"] };
+    private static readonly FilePickerFileType Captures = new("パケット記録（ETL / PCAPNG / PCAP）") { Patterns = ["*.etl", "*.pcapng", "*.pcap"] };
+    private static readonly FilePickerFileType NetshConverter = new("Microsoft etl2pcapng") { Patterns = ["etl2pcapng.exe"] };
+    private string? _netshConverter;
     private readonly Window _owner;
     private readonly Func<IReadOnlyList<MapReplaySet>> _getSets;
     internal Control Body { get; }
@@ -129,23 +131,26 @@ internal sealed class MapPacketReplayView
         }
     }
 
-    internal async Task<(bool Loaded, string? Error)> PickFiles()
+    internal async Task<(bool Loaded, string? Error)> PickFiles(bool folders = false)
     {
         try
         {
-            var selected = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-            {
-                Title = "通信記録を開く（分割された PCAPNG は複数選択）",
-                AllowMultiple = true,
-                FileTypeFilter = [Captures]
-            });
+            string[] locations = folders ? await PickFolders() : await PickPacketFiles();
             // キャンセルでライブ表示や読み込み済みの記録を切り替えない。
-            if (selected.Count == 0)
+            if (locations.Length == 0)
             {
                 return (false, null);
             }
-            var files = selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
-            bool loaded = await LoadFiles(() => files);
+            var groups = await Task.Run(() => MapReplaySupportImport.Discover(locations));
+            if (_closed)
+            {
+                return (false, null);
+            }
+            if (MapReplaySupportImport.NeedsNetshConverter(groups) && !File.Exists(_netshConverter))
+            {
+                _netshConverter = await PickNetshConverter();
+            }
+            bool loaded = !_closed && await OpenSupport(groups, _netshConverter);
             return (loaded, loaded || _closed ? null : Status);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
@@ -154,7 +159,42 @@ internal sealed class MapPacketReplayView
         }
     }
 
-    internal Task<bool> OpenSaved(string path) => LoadFiles(() => MapReplaySession.ExpandPath(path));
+    private async Task<string[]> PickPacketFiles()
+    {
+        var selected = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "通信記録を開く（ETL・PCAPNG・PCAP を複数選択）",
+            AllowMultiple = true,
+            FileTypeFilter = [Captures]
+        });
+        return selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
+    }
+
+    private async Task<string[]> PickFolders()
+    {
+        var selected = await _owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "採取フォルダを開く（PCごとのフォルダまたはその親）",
+            AllowMultiple = true
+        });
+        return selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
+    }
+
+    private async Task<string?> PickNetshConverter()
+    {
+        var selected = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "netsh の ETL を変換する Microsoft 製 etl2pcapng.exe を指定（不要ならキャンセル）",
+            FileTypeFilter = [NetshConverter]
+        });
+        return selected.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    internal Task<bool> OpenSupport(MapReplayCaptureFolder[] folders, string? converter = null) =>
+        LoadRecording(token => MapReplaySupportImport.Load(folders, converter, WindowsCommandRunner.Shared, token));
+
+    internal Task<bool> OpenSaved(string path) => LoadRecording(token => Task.FromResult(
+        MapReplaySession.Load(MapReplaySession.ExpandPath(path), token)));
 
     internal void Close()
     {
@@ -165,7 +205,7 @@ internal sealed class MapPacketReplayView
 
     internal void Pause() => StopPlayback();
 
-    private async Task<bool> LoadFiles(Func<string[]> getFiles)
+    private async Task<bool> LoadRecording(Func<CancellationToken, Task<MapReplayRecording>> load)
     {
         StopPlayback();
         _load?.Cancel();
@@ -174,7 +214,7 @@ internal sealed class MapPacketReplayView
         _status.Text = "記録を読み込んでいます…";
         try
         {
-            var recording = await Task.Run(() => MapReplaySession.Load(getFiles(), cancellation.Token), cancellation.Token);
+            var recording = await Task.Run(() => load(cancellation.Token), cancellation.Token);
             // 閉じた画面へ古い読み込み結果を反映しない。
             if (_closed || cancellation.IsCancellationRequested)
             {
@@ -204,6 +244,10 @@ internal sealed class MapPacketReplayView
     {
         if (_recording is not { } recording) return;
         var scopes = new List<Scope> { new("すべての通信", _ => true) };
+        foreach (var machine in recording.Rows.Where(row => row.Machine is not null).DistinctBy(row => row.Machine))
+        {
+            scopes.Add(new(machine.MachineLabel!, row => row.Machine == machine.Machine));
+        }
         var owners = recording.Rows.SelectMany(row => new[] { row.SourceOwner, row.DestinationOwner })
             .OfType<MapReplayOwner>().DistinctBy(owner => owner.Key)
             .OrderBy(owner => owner.Name, StringComparer.OrdinalIgnoreCase).ThenBy(owner => owner.Pid);
@@ -240,7 +284,9 @@ internal sealed class MapPacketReplayView
         _status.Text = $"表示 {_filtered.Length:N0} / {recording.Rows.Length:N0} パケット" +
             (ownership ? " · プロセスは記録したETWから推定" : " · プロセス情報なし（IPで表示）") +
             (recording.Limited ? " · 読み込み上限に達しました" : "") +
-            (recording.OwnershipWarning ? " · 一部のプロセス記録を読めませんでした" : "");
+            (recording.OwnershipWarning ? " · 一部のプロセス記録を読めませんでした" : "") +
+            (recording.ImportWarnings.Length == 0 ? "" : "\n" + string.Join(" / ", recording.ImportWarnings.Take(3)) +
+                (recording.ImportWarnings.Length > 3 ? $" ほか {recording.ImportWarnings.Length - 3} 件" : ""));
     }
 
     private void Seek(int index, bool scroll = true)
@@ -263,7 +309,12 @@ internal sealed class MapPacketReplayView
         {
             var row = _filtered[_index];
             var packet = row.Packet;
-            _current.Text = $"{_index + 1:N0} / {_filtered.Length:N0}  ·  {row.File} #{packet.Number}\n" +
+            string machine = row.MachineLabel is null ? "" : row.MachineLabel + "\n";
+            if (row.CrossMachineInferred)
+            {
+                machine += "両PCの記録から相手を推定" + Environment.NewLine;
+            }
+            _current.Text = machine + $"{_index + 1:N0} / {_filtered.Length:N0}  ·  {row.File} #{packet.Number}\n" +
                 $"{Stamp(packet)}\n{packet.Protocol}   {packet.Source?.ToString() ?? "不明"} → {packet.Destination?.ToString() ?? "不明"}\n" +
                 $"{row.SourceLabel} → {row.DestinationLabel}\n" +
                 $"取得 {packet.CapturedLength} / 元 {packet.OriginalLength} byte";
@@ -329,7 +380,8 @@ internal sealed class MapPacketReplayView
     private static string PacketLabel(MapReplayRow row)
     {
         var p = row.Packet;
-        return $"#{p.Number}  {p.Time?.ToLocalTime():HH:mm:ss.fff}   {p.Protocol}   " +
+        string machine = row.Machine is null ? "" : $"PC {row.Machine} · ";
+        return machine + $"#{p.Number}  {p.Time?.ToLocalTime():HH:mm:ss.fff}   {p.Protocol}   " +
             $"{p.Source?.ToString() ?? "?"} → {p.Destination?.ToString() ?? "?"}    {p.OriginalLength} B";
     }
 

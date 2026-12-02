@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
 
 namespace ShareFileWatch;
 
@@ -7,6 +8,7 @@ internal sealed record MapReplayPacket(int Number, DateTimeOffset? Time, string 
     IPEndPoint? Source, IPEndPoint? Destination, uint OriginalLength, int CapturedLength,
     byte[] PayloadPreview, int CapturedPayloadLength)
 {
+    internal string? FullPayloadSha256 { get; init; }
     internal string FlowKey => Source is null || Destination is null ? "" :
         string.CompareOrdinal(Source.ToString(), Destination.ToString()) <= 0
             ? $"{Protocol}|{Source}|{Destination}"
@@ -15,7 +17,7 @@ internal sealed record MapReplayPacket(int Number, DateTimeOffset? Time, string 
 
 internal sealed record MapReplayCapture(MapReplayPacket[] Packets, bool Limited);
 
-/// @brief PCAPNGを読み取り専用で走査し、未解析フレームもコマ送りに残す。
+/// @brief PCAPNGとlibpcapを読み取り専用で走査し、未解析フレームもコマ送りに残す。
 internal static class MapReplayPcapReader
 {
     private const uint Section = 0x0A0D0D0A;
@@ -27,6 +29,59 @@ internal static class MapReplayPcapReader
     private sealed record Interface(ushort Link, uint SnapLength, double TicksPerUnit, long OffsetSeconds);
 
     internal static MapReplayCapture Read(Stream stream, CancellationToken token, int maxPackets = MaxPackets)
+    {
+        token.ThrowIfCancellationRequested();
+        long start = stream.Position;
+        Span<byte> magic = stackalloc byte[4];
+        ReadExact(stream, magic);
+        uint kind = BinaryPrimitives.ReadUInt32LittleEndian(magic);
+        if (kind is 0xa1b2c3d4 or 0xd4c3b2a1 or 0xa1b23c4d or 0x4d3cb2a1)
+        {
+            return ReadClassic(stream, token, maxPackets, kind is 0xa1b2c3d4 or 0xa1b23c4d,
+                kind is 0xa1b23c4d or 0x4d3cb2a1);
+        }
+        stream.Position = start;
+        return ReadNextGeneration(stream, token, maxPackets);
+    }
+
+    private static MapReplayCapture ReadClassic(Stream stream, CancellationToken token, int maxPackets, bool little, bool nanoseconds)
+    {
+        Span<byte> global = stackalloc byte[20];
+        ReadExact(stream, global);
+        uint snap = U32(global[12..], little);
+        if (U16(global, little) != 2 || U16(global[2..], little) != 4 || snap == 0)
+        {
+            throw new InvalidDataException("未対応の PCAP ヘッダーです。");
+        }
+        // 上位ビットにはFCS関連の情報が入ることがあり、リンクタイプ本体は下位16ビット。
+        ushort link = (ushort)(U32(global[16..], little) & 0xffff);
+        Span<byte> header = stackalloc byte[16];
+        var packets = new List<MapReplayPacket>();
+        uint units = nanoseconds ? 1_000_000_000u : 1_000_000u;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            int start = stream.ReadByte();
+            if (start < 0) return new(packets.ToArray(), false);
+            if (packets.Count >= maxPackets || stream.Position > MaxScanBytes) return new(packets.ToArray(), true);
+            header[0] = (byte)start;
+            ReadExact(stream, header[1..]);
+            uint seconds = U32(header, little);
+            uint fraction = U32(header[4..], little);
+            uint captured = U32(header[8..], little);
+            uint original = U32(header[12..], little);
+            if (fraction >= units || captured > original || captured > snap || captured > MaxBlockBytes)
+            {
+                throw new InvalidDataException("PCAP パケットの長さまたは時刻が不正です。");
+            }
+            byte[] frame = new byte[captured];
+            ReadExact(stream, frame);
+            long ticks = (long)seconds * TimeSpan.TicksPerSecond + (nanoseconds ? fraction / 100L : fraction * 10L);
+            packets.Add(Decode(packets.Count + 1, DateTimeOffset.UnixEpoch.AddTicks(ticks), original, link, frame));
+        }
+    }
+
+    private static MapReplayCapture ReadNextGeneration(Stream stream, CancellationToken token, int maxPackets)
     {
         var packets = new List<MapReplayPacket>();
         var interfaces = new List<Interface>();
@@ -168,7 +223,12 @@ internal static class MapReplayPcapReader
         }
         var payload = transport[headerLength..];
         return new(number, time, name, new(source, sourcePort), new(destination, destinationPort), original,
-            frame.Length, Preview(payload), payload.Length);
+            frame.Length, Preview(payload), payload.Length)
+        {
+            // 表示は最大512バイトのまま、別PC照合用の長いペイロードだけハッシュを保存する。
+            FullPayloadSha256 = frame.Length == original && payload.Length > PreviewBytes && protocol is 6 or 17
+                ? Convert.ToHexString(SHA256.HashData(payload)) : null
+        };
     }
 
     private static int IpOffset(ushort link, ReadOnlySpan<byte> frame)
@@ -238,6 +298,6 @@ internal static class MapReplayPcapReader
     private static void ReadExact(Stream stream, Span<byte> bytes)
     {
         try { stream.ReadExactly(bytes); }
-        catch (EndOfStreamException e) { throw new InvalidDataException("PCAPNG が途中で終わっています。", e); }
+        catch (EndOfStreamException e) { throw new InvalidDataException("パケット記録が途中で終わっています。", e); }
     }
 }

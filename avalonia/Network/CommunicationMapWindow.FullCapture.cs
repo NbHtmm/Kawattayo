@@ -12,6 +12,7 @@ internal sealed partial class CommunicationMapWindow
 
     private readonly Button _captureStart = new() { Content = "キャプチャ開始" };
     private readonly Button _captureStop = new() { Content = "停止して保存", IsEnabled = false };
+    private readonly Button _captureFolders = new() { Content = "採取フォルダを開く…" };
     private readonly Button _captureOpen = new() { Content = "記録を開く…" };
     private readonly Button _captureSwitch = new() { Content = "記録表示", IsEnabled = false };
     private readonly TextBlock _captureMode = Label("ライブ");
@@ -43,10 +44,11 @@ internal sealed partial class CommunicationMapWindow
             Path.Combine(AppContext.BaseDirectory, "captures"));
         _captureStop.Click += (_, _) => RequestCaptureStop();
         _captureOpen.Click += async (_, _) => await OpenPacketRecording();
+        _captureFolders.Click += async (_, _) => await OpenPacketRecording(folders: true);
         _captureSwitch.Click += (_, _) => SetReplayVisible(!_showingReplay);
 
         var commands = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(8, 6) };
-        foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOpen, _captureSwitch,
+        foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOpen, _captureFolders, _captureSwitch,
                      _packetReplay.Toolbar, _captureOptions })
         {
             item.VerticalAlignment = VerticalAlignment.Center;
@@ -89,7 +91,7 @@ internal sealed partial class CommunicationMapWindow
     {
         _captureStage = stage;
         bool idle = stage == CaptureStage.Idle && !_openingRecording;
-        _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureOptions.IsEnabled = idle;
+        _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureFolders.IsEnabled = _captureOptions.IsEnabled = idle;
         _captureStop.IsEnabled = stage == CaptureStage.Recording;
         _captureSwitch.IsEnabled = idle && _packetReplay.HasRecording;
         _packetReplay.Toolbar.IsEnabled = idle && _showingReplay;
@@ -114,7 +116,7 @@ internal sealed partial class CommunicationMapWindow
         pair.Value.Where(member => !IsExternalKey(member)).ToArray(),
         pair.Value.Where(IsExternalKey).Select(member => member["remote:".Length..]).ToArray())).ToArray();
 
-    private async Task OpenPacketRecording()
+    private async Task OpenPacketRecording(bool folders = false)
     {
         if (_captureStage != CaptureStage.Idle || _openingRecording)
         {
@@ -124,7 +126,7 @@ internal sealed partial class CommunicationMapWindow
         SetCaptureState(_captureStage);
         try
         {
-            var result = await _packetReplay.PickFiles();
+            var result = await _packetReplay.PickFiles(folders);
             if (_closed)
             {
                 return;

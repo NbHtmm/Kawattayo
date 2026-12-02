@@ -11,16 +11,33 @@ internal sealed record MapReplaySet(string Name, string[] ProcessPaths, string[]
 
 internal sealed record MapReplayOwner(int Pid, long Started, string Name, string? Path)
 {
-    internal string Key => $"process:{Pid}:{Started}";
-    internal string Label => $"{Name}  [{Pid}]";
+    internal string? Machine { get; init; }
+    internal string? MachineLabel { get; init; }
+    internal string Key => $"process:{Machine}:{Pid}:{Started}";
+    internal string Label => MachineLabel is null ? $"{Name}  [{Pid}]" : $"{MachineLabel} / {Name} [{Pid}]";
 }
 
 internal sealed record MapReplayRow(string File, MapReplayPacket Packet, MapReplayOwner? SourceOwner, MapReplayOwner? DestinationOwner)
 {
-    internal string SourceKey => SourceOwner?.Key ?? "address:" + Packet.Source?.Address;
-    internal string DestinationKey => DestinationOwner?.Key ?? "address:" + Packet.Destination?.Address;
-    internal string SourceLabel => SourceOwner?.Label ?? Packet.Source?.Address.ToString() ?? "不明";
-    internal string DestinationLabel => DestinationOwner?.Label ?? Packet.Destination?.Address.ToString() ?? "不明";
+    internal string? Machine { get; init; }
+    internal string? MachineLabel { get; init; }
+    internal bool CrossMachineInferred { get; init; }
+    internal string SourceKey => SourceOwner?.Key ?? AddressKey(Packet.Source);
+    internal string DestinationKey => DestinationOwner?.Key ?? AddressKey(Packet.Destination);
+    internal string SourceLabel => SourceOwner?.Label ?? AddressLabel(Packet.Source);
+    internal string DestinationLabel => DestinationOwner?.Label ?? AddressLabel(Packet.Destination);
+
+    // ループバックやリンクローカルを他の採取元と混ぜない。
+    private static bool HostLocal(IPAddress address) =>
+        IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address) ||
+        address.IsIPv6LinkLocal ||
+        (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+            address.GetAddressBytes() is [169, 254, _, _]);
+
+    private string AddressKey(IPEndPoint? value) => value is not null && HostLocal(value.Address)
+        ? $"address:{Machine}/{value.Address}" : "address:" + value?.Address;
+    private string AddressLabel(IPEndPoint? value) => value is not null && MachineLabel is not null && HostLocal(value.Address)
+        ? $"{MachineLabel} / {value.Address}" : value?.Address.ToString() ?? "不明";
 
     internal string FlowKey
     {
@@ -50,7 +67,13 @@ internal sealed record MapReplayRow(string File, MapReplayPacket Packet, MapRepl
             string.Equals(host, "remote:" + endpoint.Address, StringComparison.OrdinalIgnoreCase));
 }
 
-internal sealed record MapReplayRecording(MapReplayRow[] Rows, bool Limited, bool OwnershipWarning);
+internal sealed record MapReplayRecording(MapReplayRow[] Rows, bool Limited, bool OwnershipWarning)
+{
+    internal string[] ImportWarnings { get; init; } = [];
+}
+
+internal sealed record MapReplayInput(string Path, string? OriginalPath = null, string? Machine = null,
+    string? MachineLabel = null, MapReplayOwnerEvent[]? Events = null);
 
 /// @brief 記録済みのフレームと同時刻の通信イベントを照合する。現在のPIDやソケットを参照しない。
 internal static class MapReplaySession
@@ -67,28 +90,45 @@ internal static class MapReplaySession
     internal static string[] ExpandPath(string path)
     {
         if (!Directory.Exists(path)) return [path];
-        return Directory.EnumerateFiles(path, "*.pcapng", SearchOption.TopDirectoryOnly)
+        return Directory.EnumerateFiles(path).Where(file => Path.GetExtension(file) is var extension && (extension.Equals(".pcapng", StringComparison.OrdinalIgnoreCase) || extension.Equals(".pcap", StringComparison.OrdinalIgnoreCase)))
             .Take(MaxFiles + 1).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    internal static MapReplayRecording Load(IReadOnlyList<string> files, CancellationToken token)
+    internal static MapReplayRecording Load(IReadOnlyList<string> files, CancellationToken token) =>
+        LoadInputs(files.Select(path => new MapReplayInput(path)).ToArray(), token);
+
+    internal static MapReplayRecording LoadInputs(IReadOnlyList<MapReplayInput> files, CancellationToken token, bool allowPartial = false)
     {
-        if (files.Count == 0) throw new InvalidDataException("PCAPNG ファイルが見つかりません。");
+        if (files.Count == 0) throw new InvalidDataException("パケット記録ファイルが見つかりません。");
         if (files.Count > MaxFiles) throw new InvalidDataException($"一度に開けるファイルは {MaxFiles} 件までです。");
         var ownerFiles = new Dictionary<string, OwnerIndex?>(StringComparer.OrdinalIgnoreCase);
         var rows = new List<MapReplayRow>();
+        var warnings = new List<string>();
+        int readable = 0;
         bool limited = false;
         bool warning = false;
-        foreach (var path in files.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var input in files.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
         {
             token.ThrowIfCancellationRequested();
             if (rows.Count == MapReplayPcapReader.MaxPackets) { limited = true; break; }
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                64 * 1024, FileOptions.SequentialScan);
-            var capture = MapReplayPcapReader.Read(file, token, MapReplayPcapReader.MaxPackets - rows.Count);
+            string path = input.Path;
+            string original = input.OriginalPath ?? path;
+            MapReplayCapture capture;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                    64 * 1024, FileOptions.SequentialScan);
+                capture = MapReplayPcapReader.Read(file, token, MapReplayPcapReader.MaxPackets - rows.Count);
+                readable++;
+            }
+            catch (Exception e) when (allowPartial && e is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                warnings.Add(Path.GetFileName(original) + ": 記録を読み込めませんでした。");
+                continue;
+            }
             limited |= capture.Limited;
-            string ownerPath = path + ".owners.jsonl";
-            if (!File.Exists(ownerPath)) ownerPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "packet-owners.jsonl");
+            string ownerPath = original + ".owners.jsonl";
+            if (!File.Exists(ownerPath)) ownerPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(original))!, "packet-owners.jsonl");
             if (!ownerFiles.TryGetValue(ownerPath, out var index))
             {
                 try { index = File.Exists(ownerPath) ? ReadOwners(ownerPath, token) : null; }
@@ -100,16 +140,42 @@ internal static class MapReplaySession
                 ownerFiles.Add(ownerPath, index);
             }
             warning |= index?.Limited == true;
+            index ??= input.Events is not null ? IndexEvents(input.Events) : null;
             foreach (var packet in capture.Packets)
             {
                 var key = DirectedKey(packet.Protocol, packet.Source, packet.Destination);
                 var source = Find(index, key, true, packet.Time?.UtcTicks);
                 var destination = Find(index, key, false, packet.Time?.UtcTicks);
-                rows.Add(new(Path.GetFileName(path), packet, source, destination));
+                if (source is not null) source = source with { Machine = input.Machine, MachineLabel = input.MachineLabel };
+                if (destination is not null) destination = destination with { Machine = input.Machine, MachineLabel = input.MachineLabel };
+                rows.Add(new(Path.GetFileName(original), packet, source, destination)
+                    { Machine = input.Machine, MachineLabel = input.MachineLabel });
             }
         }
         // 同じ時刻は取得ファイルとそのパケット順序を保つ（時刻のないSPBは末尾）。
-        return new(rows.OrderBy(row => row.Packet.Time ?? DateTimeOffset.MaxValue).ToArray(), limited, warning);
+        var ordered = rows.OrderBy(row => row.Packet.Time ?? DateTimeOffset.MaxValue).ToArray();
+        if (readable == 0 && warnings.Count > 0)
+        {
+            throw new InvalidDataException(warnings[0]);
+        }
+        return new MapReplayRecording(MapReplayCrossMachine.Link(ordered, token), limited, warning)
+            { ImportWarnings = warnings.ToArray() };
+    }
+
+    private static OwnerIndex IndexEvents(IEnumerable<MapReplayOwnerEvent> events)
+    {
+        var entries = new Dictionary<(string Key, bool Sender), List<OwnerAt>>();
+        foreach (var ev in events)
+        {
+            if (!IPAddress.TryParse(ev.SourceAddress, out var source) ||
+                !IPAddress.TryParse(ev.DestinationAddress, out var destination)) continue;
+            var key = DirectedKey(ev.Protocol, new(source, ev.SourcePort), new(destination, ev.DestinationPort));
+            if (key is null) continue;
+            var lookup = (key, ev.Send);
+            if (!entries.TryGetValue(lookup, out var list)) entries.Add(lookup, list = []);
+            list.Add(new(ev.UtcTicks, new(ev.Pid, ev.ProcessStarted, ev.Name, ev.Path)));
+        }
+        return new(entries.ToDictionary(pair => pair.Key, pair => pair.Value.OrderBy(item => item.Time).ToArray()), false);
     }
 
     private static OwnerIndex ReadOwners(string path, CancellationToken token)

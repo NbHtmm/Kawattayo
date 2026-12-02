@@ -66,6 +66,7 @@ internal sealed partial class CommunicationMapWindow
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(_packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
                 "記録の選択を保持して再表示できません。");
+            await VerifyMultipleCaptureFoldersForSmoke(directory, list, filter);
         }
         finally
         {
@@ -75,6 +76,22 @@ internal sealed partial class CommunicationMapWindow
             SetReplayVisible(false);
             _preferences.Groups.Remove(replaySet);
         }
+    }
+
+    private async Task VerifyMultipleCaptureFoldersForSmoke(string directory, ListBox list, ComboBox filter)
+    {
+        // 2つの採取元が同名ファイルを渡した場合でも、観測元を画面で切り替えられる。
+        string parent = Path.Combine(directory, "multi-pc-fixture");
+        foreach (string name in new[] { "Demo-A", "Demo-B" })
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(parent, name)).FullName;
+            WriteReplayFixture(Path.Combine(folder, "capture.pcapng"));
+        }
+        bool loaded = await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([parent]));
+        CheckCaptureSmoke(loaded && list.ItemCount == 4, "2台のパケットを同じ画面で表示できません。");
+        filter.SelectedItem = filter.Items.Single(item => item?.ToString()?.EndsWith("Demo-B", StringComparison.Ordinal) == true);
+        CheckCaptureSmoke(list.ItemCount == 2 && list.Items.Cast<string>().All(row => row.StartsWith("PC ", StringComparison.Ordinal)),
+            "観測元PCでパケットを絞れません。");
     }
 
     private T FindReplayControl<T>(string id) where T : Control

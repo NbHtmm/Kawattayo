@@ -105,6 +105,74 @@ public sealed class MapReplayPcapReaderTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Fact]
+    public void LoadInputs_SeparatesTheSameLoopbackAddressAndPidAcrossMachines()
+    {
+        using var stream = MakeCapture(true, (2_000_000, Udp()));
+        var root = Directory.CreateTempSubdirectory("kw-map-multiple-test-");
+        try
+        {
+            string a = Path.Combine(root.FullName, "A.pcapng");
+            string b = Path.Combine(root.FullName, "B.pcapng");
+            byte[] packet = stream.ToArray();
+            int frame = packet.AsSpan().IndexOf(Udp());
+            new byte[] { 127, 0, 0, 1, 127, 0, 0, 1 }.CopyTo(packet, frame + 26);
+            File.WriteAllBytes(a, packet);
+            File.WriteAllBytes(b, packet);
+            long ticks = DateTimeOffset.UnixEpoch.AddSeconds(2).UtcTicks;
+            var owner = new MapReplayOwnerEvent(ticks, "UDP", "127.0.0.1", 40100,
+                "127.0.0.1", 8080, true, 42, ticks - 10, "Example.exe", null);
+            var recording = MapReplaySession.LoadInputs(
+                [new(a, Machine: "1", MachineLabel: "PC A", Events: [owner]),
+                 new(b, Machine: "2", MachineLabel: "PC B", Events: [owner])], CancellationToken.None);
+            Assert.Equal(2, recording.Rows.Length);
+            Assert.NotEqual(recording.Rows[0].SourceKey, recording.Rows[1].SourceKey);
+            Assert.NotEqual(recording.Rows[0].DestinationKey, recording.Rows[1].DestinationKey);
+            Assert.NotEqual(recording.Rows[0].FlowKey, recording.Rows[1].FlowKey);
+            Assert.StartsWith("PC A", recording.Rows[0].SourceLabel);
+            Assert.StartsWith("PC B", recording.Rows[1].SourceLabel);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true, false, 1)]
+    [InlineData(false, false, 1)]
+    [InlineData(true, true, 113)]
+    [InlineData(false, true, 276)]
+    public void Read_ClassicPcapSupportsTcpdumpLinkTypes(bool little, bool nano, int link)
+    {
+        byte[] ethernet = Udp();
+        byte[] frame = ethernet;
+        if (link != 1)
+        {
+            int headerSize = link == 113 ? 16 : 20;
+            frame = new byte[headerSize + ethernet.Length - 14];
+            int protocol = link == 113 ? 14 : 0;
+            frame[protocol] = 0x08;
+            ethernet.AsSpan(14).CopyTo(frame.AsSpan(headerSize));
+        }
+        using var stream = new MemoryStream();
+        WriteU32(stream, nano ? 0xa1b23c4dU : 0xa1b2c3d4U, little);
+        WriteU32(stream, little ? 0x00040002U : 0x00020004U, little);
+        WriteU32(stream, 0, little);
+        WriteU32(stream, 0, little);
+        WriteU32(stream, 65535, little);
+        WriteU32(stream, (uint)link, little);
+        WriteU32(stream, 1, little);
+        WriteU32(stream, nano ? 123400000U : 123400U, little);
+        WriteU32(stream, (uint)frame.Length, little);
+        WriteU32(stream, (uint)frame.Length, little);
+        stream.Write(frame);
+        stream.Position = 0;
+
+        var packet = Assert.Single(MapReplayPcapReader.Read(stream, CancellationToken.None).Packets);
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddTicks(11_234_000), packet.Time);
+        Assert.Equal("192.0.2.1:40100", packet.Source?.ToString());
+        Assert.Equal("198.51.100.2:8080", packet.Destination?.ToString());
+        Assert.Equal(new byte[] { 0x4f, 0x4b }, packet.PayloadPreview);
+    }
+
     private static MemoryStream MakeCapture(bool little, params (ulong Time, byte[] Frame)[] packets)
     {
         var stream = new MemoryStream();
