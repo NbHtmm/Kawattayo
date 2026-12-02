@@ -26,6 +26,20 @@ public sealed class MapReplayPcapReaderTests
     }
 
     [Fact]
+    public void Read_OnlyOffersCompletePayloadForDecoding()
+    {
+        byte[] fragmented = Udp();
+        fragmented[20] = 0x20;
+        byte[] truncated = Udp();
+        truncated[39] += 1; // UDP長が実際の記録より長い。
+        using var stream = MakeCapture(true, (0, Udp()), (1, fragmented), (2, truncated));
+        var packets = MapReplayPcapReader.Read(stream, TestContext.Current.CancellationToken).Packets;
+        Assert.Equal(new byte[] { 0x4F, 0x4B }, packets[0].CompleteMessagePayload);
+        Assert.Null(packets[1].CompleteMessagePayload);
+        Assert.Null(packets[2].CompleteMessagePayload);
+    }
+
+    [Fact]
     public void Read_AppliesPacketLimitAndRejectsPartialBlocks()
     {
         using var stream = MakeCapture(true, (0, Udp()), (1, Udp()));

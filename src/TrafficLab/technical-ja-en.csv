@@ -1,0 +1,27 @@
+japanese,english
+送信,Send
+受信,Receive
+バッファ,Buffer
+受信バッファ,Receive Buffer
+送信バッファ,Send Buffer
+フレーム,Frame
+パケット,Packet
+データグラム,Datagram
+ヘッダー,Header
+ペイロード,Payload
+チェックサム,Checksum
+エンコード,Encode
+デコード,Decode
+ビット,Bit
+バイト,Byte
+構造体,Structure
+プロトコル,Protocol
+アドレス,Address
+ポート,Port
+同期,Sync
+応答,Response
+要求,Request
+確認応答,Acknowledgment
+再送,Retransmission
+受信時刻,Receive Time
+送信時刻,Send Time

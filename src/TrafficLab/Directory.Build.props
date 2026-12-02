@@ -1,0 +1,5 @@
+﻿<Project><PropertyGroup>
+  <Deterministic>true</Deterministic>
+  <DebugType>embedded</DebugType>
+  <Nullable>disable</Nullable>
+</PropertyGroup></Project>

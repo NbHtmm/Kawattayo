@@ -83,10 +83,10 @@ internal static class WindowCommandBar
     private static PathIcon Glyph(string shape) => new() { Data = Geometry.Parse(shape), Width = 10,
         Height = shape == MinimizeShape ? 1 : 10, IsHitTestVisible = false };
 
-    internal static Button ToolsMenu(Action monitor, Action collector, Action workspace, Action network)
+    internal static Button ToolsMenu(Action monitor, Action collector, Action workspace, Action network, Action simulator)
     {
         var menu = new ContextMenu();
-        foreach (var (label, show) in new[] { ("更新監視", monitor), ("差分収集…", collector), ("試験ワークスペース", workspace), ("通信マップ", network) })
+        foreach (var (label, show) in new[] { ("更新監視", monitor), ("差分収集…", collector), ("試験ワークスペース", workspace), ("通信マップ", network), ("通信模擬", simulator) })
         {
             var item = new MenuItem { Header = label };
             item.Click += (_, _) => show();

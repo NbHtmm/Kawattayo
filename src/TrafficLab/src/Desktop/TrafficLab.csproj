@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <RootNamespace>TrafficLab</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/TrafficLab.Core.csproj" />
+    <EmbeddedResource Include="../Core/MessageCodec.cs" LogicalName="TrafficLab.CodeGen.MessageCodec.cs" />
+    <EmbeddedResource Include="../../ProtocolExample.tlproto.json" LogicalName="TrafficLab.ProtocolExample.json" />
+    <EmbeddedResource Include="../../general-ja-en.csv;../../technical-ja-en.csv;../../english-to-code.csv"
+      LogicalName="TrafficLab.Dictionary.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Codegen/*" LogicalName="TrafficLab.CodeGen.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

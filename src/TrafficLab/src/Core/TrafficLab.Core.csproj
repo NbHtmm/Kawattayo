@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>TrafficLab</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TrafficLab" />
+    <InternalsVisibleTo Include="TrafficNode" />
+    <InternalsVisibleTo Include="Kawattayo.Core.Tests" />
+  </ItemGroup>
+</Project>

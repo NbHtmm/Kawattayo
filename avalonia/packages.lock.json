@@ -144,6 +144,9 @@
         "dependencies": {
           "Kawattayo.Core": "[1.0.0, )"
         }
+      },
+      "trafficlab.core": {
+        "type": "Project"
       }
     },
     "net10.0-windows7.0/win-x64": {

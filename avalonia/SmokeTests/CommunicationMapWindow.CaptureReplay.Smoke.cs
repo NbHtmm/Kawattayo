@@ -41,6 +41,9 @@ internal sealed partial class CommunicationMapWindow
             var play = FindReplayControl<Button>("MapReplayPlay");
             var next = FindReplayControl<Button>("MapReplayNext");
             var previous = FindReplayControl<Button>("MapReplayPrevious");
+            var tabs = _packetReplay.Body.GetVisualDescendants().OfType<TabControl>().Single();
+            tabs.SelectedIndex = 1;
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var payload = FindReplayControl<SelectableTextBlock>("MapReplayPayload");
             var filter = FindReplayControl<ComboBox>("MapReplayScope");
             var graph = this.GetVisualDescendants().OfType<MapReplayGraphView>().Single();
@@ -67,6 +70,25 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(_packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
                 "記録の選択を保持して再表示できません。");
             await VerifyMultipleCaptureFoldersForSmoke(directory, list, filter);
+            var definitions = Directory.CreateDirectory(Path.Combine(directory, "definition-fixture"));
+            File.WriteAllText(Path.Combine(definitions.FullName, "test.tlcapture.json"),
+                """
+                {"format":"trafficlab-capture-registration","version":1,
+                 "definition":{"format":"trafficlab-protocol","version":1,"messages":[
+                   {"name":"DemoMessage","fields":[{"name":"code","kind":"uint","bits":8}]}
+                 ]},
+                 "rules":[{"message":"DemoMessage","protocol":"UDP","port":5678,"prefix":"41"}]}
+                """);
+            tabs.SelectedIndex = 0;
+            await _packetReplay.ReloadMessages(definitions.FullName);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var decoded = FindReplayControl<SelectableTextBlock>("MapReplayDecoded");
+            CheckCaptureSmoke(decoded.Text?.Contains("DemoMessage", StringComparison.Ordinal) == true &&
+                decoded.Text?.Contains("code = 65", StringComparison.Ordinal) == true,
+                "登録したメッセージ名と値が通信マップに表示されません。");
+            next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckCaptureSmoke(decoded.Text?.Contains("一致しません", StringComparison.Ordinal) == true,
+                "一致しないパケットにもデコード結果が表示されています。");
         }
         finally
         {

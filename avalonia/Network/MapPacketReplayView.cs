@@ -1,3 +1,4 @@
+using TrafficLab;
 using System.Globalization;
 using System.Text;
 using Avalonia;
@@ -21,6 +22,9 @@ internal sealed class MapPacketReplayView
     private static readonly FilePickerFileType Captures = new("パケット記録（ETL / PCAPNG / PCAP）") { Patterns = ["*.etl", "*.pcapng", "*.pcap"] };
     private static readonly FilePickerFileType NetshConverter = new("Microsoft etl2pcapng") { Patterns = ["etl2pcapng.exe"] };
     private string? _netshConverter;
+    private CaptureMessageCatalog? _messageCatalog;
+    private readonly SelectableTextBlock _decoded = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly Button _reloadMessages = new() { Content = "メッセージ定義を再読込" };
     private CancellationTokenSource? _inspect;
     private readonly Window _owner;
     private readonly Func<IReadOnlyList<MapReplaySet>> _getSets;
@@ -59,6 +63,9 @@ internal sealed class MapPacketReplayView
         AutomationProperties.SetAutomationId(_filter, "MapReplayScope");
         AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
+        AutomationProperties.SetAutomationId(_decoded, "MapReplayDecoded");
+        AutomationProperties.SetAutomationId(_reloadMessages, "MapReplayReloadMessages");
+        _reloadMessages.Click += async (_, _) => await ReloadMessages(TrafficLabIntegration.RegistrationDirectory);
 
         _play.Click += (_, _) => TogglePlayback();
         _previous.Click += (_, _) => { StopPlayback(); Seek(_index - 1); };
@@ -79,6 +86,7 @@ internal sealed class MapPacketReplayView
         top.Children.Add(_play);
         top.Children.Add(_next);
         top.Children.Add(_filter);
+        top.Children.Add(_reloadMessages);
 
         var graphHost = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(_diagramSummary, Dock.Top);
@@ -99,12 +107,16 @@ internal sealed class MapPacketReplayView
         heading.Children.Add(new TextBlock { Text = "現在のパケット", FontWeight = FontWeight.SemiBold });
         heading.Children.Add(_current);
         heading.Children.Add(new Separator());
-        heading.Children.Add(new TextBlock { Text = "データ（16進／ASCII）", FontWeight = FontWeight.SemiBold });
+
         DockPanel.SetDock(heading, Dock.Top);
         detail.Children.Add(heading);
-        detail.Children.Add(new ScrollViewer { Content = _payload,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
+        detail.Children.Add(new TabControl { SelectedIndex = 0, ItemsSource = new[]
+        {
+            new TabItem { Header = "デコード", Content = new ScrollViewer { Content = _decoded } },
+            new TabItem { Header = "16進／ASCII", Content = new ScrollViewer { Content = _payload,
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto } },
+        } });
+        _decoded.Text = "パケットを選択してください。";
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("3*,5,2*"), ColumnDefinitions = new ColumnDefinitions("3*,5,2*") };
         Add(graphHost, 0, 0);
@@ -122,6 +134,7 @@ internal sealed class MapPacketReplayView
         layout.Children.Add(_status);
         layout.Children.Add(grid);
         Body = layout;
+        _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
         AutomationProperties.SetAutomationId(layout, "MapReplayBody");
 
         void Add(Control item, int row, int column)
@@ -320,6 +333,7 @@ internal sealed class MapPacketReplayView
         {
             _current.Text = _filtered.Length == 0 ? "対象パケットがありません。" : "パケットを選択してください。";
             _payload.Text = "";
+            _decoded.Text = "パケットを選択してください。";
             _graph.ShowFlow(null);
         }
         else
@@ -336,6 +350,7 @@ internal sealed class MapPacketReplayView
                 $"{row.SourceLabel} → {row.DestinationLabel}\n" +
                 $"取得 {packet.CapturedLength} / 元 {packet.OriginalLength} byte";
             _payload.Text = Hex(packet);
+            ShowDecoded(packet);
             _graph.ShowFlow(row.FlowKey);
         }
         _diagramSummary.Text = $"通信図 · 表示 {_graph.VisibleFlows:N0} / {_graph.TotalFlows:N0} 本" +
@@ -344,6 +359,54 @@ internal sealed class MapPacketReplayView
         _previous.IsEnabled = _index > 0;
         _next.IsEnabled = _index + 1 < _filtered.Length;
         _play.IsEnabled = _filtered.Length > 1;
+    }
+
+    internal async Task ReloadMessages(string directory, bool showStatus = true)
+    {
+        _reloadMessages.IsEnabled = false;
+        try
+        {
+            var catalog = await Task.Run(() => CaptureMessageCatalog.Load(directory));
+            if (_closed) return;
+            _messageCatalog = catalog;
+            if (showStatus)
+                _status.Text = catalog.Warnings.Count == 0 ? "メッセージ定義を読み込みました。" : string.Join("\n", catalog.Warnings.Take(3));
+            else if (catalog.Warnings.Count > 0)
+                ToolTip.SetTip(_reloadMessages, string.Join("\n", catalog.Warnings.Take(3)));
+            if (_index >= 0 && _index < _filtered.Length) ShowDecoded(_filtered[_index].Packet);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            if (showStatus && !_closed) _status.Text = "メッセージ定義の読込に失敗しました: " + e.Message;
+            AppLog.Warning("map.replay.protocol_catalog_failed", e);
+        }
+        finally { _reloadMessages.IsEnabled = true; }
+    }
+
+    private void ShowDecoded(MapReplayPacket packet)
+    {
+        string fallback = "登録済みのメッセージに一致しません。";
+        if (packet.CompleteMessagePayload is not { } payload || packet.Source is null || packet.Destination is null)
+        {
+            _decoded.Text = "デコード対象の完全な TCP / UDP データがありません。";
+            return;
+        }
+        if (_messageCatalog is null)
+        {
+            _decoded.Text = "メッセージ定義が読み込まれていません。";
+            return;
+        }
+        var decoded = _messageCatalog.Match(packet.Protocol, packet.Source.Port, packet.Destination.Port, payload, out bool ambiguous);
+        if (decoded is null)
+        {
+            _decoded.Text = ambiguous ? "複数の定義に一致したため、メッセージを特定できません。" : fallback;
+            return;
+        }
+        var result = new StringBuilder().Append("メッセージ：").AppendLine(decoded.Name);
+        foreach (var field in decoded.Values)
+            result.Append(field.Field).Append(" = ").AppendLine(field.Value.Replace("\r", "\\r", StringComparison.Ordinal)
+                .Replace("\n", "\\n", StringComparison.Ordinal).Replace("\t", "\\t", StringComparison.Ordinal));
+        _decoded.Text = result.ToString();
     }
 
     private void ShowNearestPacket(string key)

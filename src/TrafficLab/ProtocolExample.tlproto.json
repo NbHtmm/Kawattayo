@@ -1,0 +1,96 @@
+{
+  "format": "trafficlab-protocol",
+  "version": 1,
+  "types": [
+    {
+      "name": "packedClock",
+      "fields": [
+        {
+          "name": "hour",
+          "kind": "uint",
+          "bits": 5
+        },
+        {
+          "name": "minute",
+          "kind": "uint",
+          "bits": 6
+        },
+        {
+          "name": "second",
+          "kind": "uint",
+          "bits": 6
+        },
+        {
+          "name": "reserved",
+          "kind": "uint",
+          "bits": 7
+        }
+      ]
+    },
+    {
+      "name": "textReport",
+      "fields": [
+        {
+          "name": "time",
+          "kind": "struct",
+          "type": "packedClock"
+        },
+        {
+          "name": "size",
+          "kind": "uint",
+          "bits": 8
+        },
+        {
+          "name": "label",
+          "kind": "text",
+          "lengthFrom": "size"
+        }
+      ]
+    },
+    {
+      "name": "wideReport",
+      "fields": [
+        {
+          "name": "identifier",
+          "kind": "uint",
+          "bits": 100
+        },
+        {
+          "name": "reserved",
+          "kind": "uint",
+          "bits": 4
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "name": "status",
+      "fields": [
+        {
+          "name": "kind",
+          "kind": "uint",
+          "bits": 8
+        },
+        {
+          "name": "text",
+          "kind": "struct",
+          "type": "textReport",
+          "when": {
+            "field": "kind",
+            "equals": "1"
+          }
+        },
+        {
+          "name": "wide",
+          "kind": "struct",
+          "type": "wideReport",
+          "when": {
+            "field": "kind",
+            "equals": "0x02"
+          }
+        }
+      ]
+    }
+  ]
+}

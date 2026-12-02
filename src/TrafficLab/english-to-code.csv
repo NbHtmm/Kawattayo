@@ -1,0 +1,13 @@
+english,code
+Receive,Rcv
+Send,Snd
+Transmit,Tx
+Buffer,Buf
+Length,Len
+Identifier,Id
+Number,Num
+Count,Cnt
+Request,Req
+Response,Resp
+Acknowledgment,Ack
+Timestamp,Ts

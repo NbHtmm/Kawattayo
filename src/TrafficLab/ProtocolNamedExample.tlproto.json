@@ -1,0 +1,120 @@
+{
+  "format": "trafficlab-protocol",
+  "version": 2,
+  "types": [
+    {
+      "name": "packedClock",
+      "fields": [
+        {
+          "name": "hour",
+          "kind": "uint",
+          "bits": 5,
+          "names": {
+            "japanese": "時",
+            "english": "Hour",
+            "code": "Hour",
+            "description": "0～23時。"
+          }
+        },
+        {
+          "name": "minute",
+          "kind": "uint",
+          "bits": 6
+        },
+        {
+          "name": "second",
+          "kind": "uint",
+          "bits": 6
+        },
+        {
+          "name": "reserved",
+          "kind": "uint",
+          "bits": 7
+        }
+      ],
+      "names": {
+        "japanese": "時刻",
+        "english": "Packed Clock",
+        "code": "PackedClock",
+        "description": "時・分・秒をビット詰めする共通構造。"
+      }
+    },
+    {
+      "name": "textReport",
+      "fields": [
+        {
+          "name": "time",
+          "kind": "struct",
+          "type": "packedClock"
+        },
+        {
+          "name": "size",
+          "kind": "uint",
+          "bits": 8
+        },
+        {
+          "name": "label",
+          "kind": "text",
+          "lengthFrom": "size"
+        }
+      ]
+    },
+    {
+      "name": "wideReport",
+      "fields": [
+        {
+          "name": "identifier",
+          "kind": "uint",
+          "bits": 100
+        },
+        {
+          "name": "reserved",
+          "kind": "uint",
+          "bits": 4
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "name": "status",
+      "fields": [
+        {
+          "name": "kind",
+          "kind": "uint",
+          "bits": 8
+        },
+        {
+          "name": "text",
+          "kind": "struct",
+          "type": "textReport",
+          "when": {
+            "field": "kind",
+            "equals": "1"
+          },
+          "names": {
+            "japanese": "受信内容",
+            "english": "Receive Content",
+            "code": "Rcv",
+            "description": "受信した共通構造。"
+          }
+        },
+        {
+          "name": "wide",
+          "kind": "struct",
+          "type": "wideReport",
+          "when": {
+            "field": "kind",
+            "equals": "0x02"
+          }
+        }
+      ],
+      "names": {
+        "japanese": "状態報告",
+        "english": "Status Report",
+        "code": "StatusReport",
+        "description": "種別1はUTF-8、種別2は100ビット識別子。"
+      }
+    }
+  ]
+}

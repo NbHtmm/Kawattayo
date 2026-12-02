@@ -4,6 +4,7 @@ param(
     [string]$CliPublishDirectory,
     [string]$AssetsFile,
     [string]$OutputPath,
+    [switch]$IncludeTrafficLab,
     [switch]$CopyToBin
 )
 Set-StrictMode -Version Latest
@@ -76,9 +77,21 @@ try {
         'licenses/HarfBuzzSharp-LICENSE.txt' = Find-PackageFile 'HarfBuzzSharp' 'LICENSE.txt'
         'licenses/HarfBuzzSharp-NOTICES.txt' = Find-PackageFile 'HarfBuzzSharp.NativeAssets.Win32' 'THIRD-PARTY-NOTICES.txt'
     }
+    if ($IncludeTrafficLab) {
+        $trafficLab = Join-Path $root ('build/trafficlab-package-' + [Guid]::NewGuid().ToString('N'))
+        & (Join-Path $PSScriptRoot 'build-trafficlab.ps1') -OutputDirectory $trafficLab | Out-Null
+        $licenses = Join-Path $trafficLab 'licenses'
+        foreach ($file in Get-ChildItem -LiteralPath $trafficLab -File) {
+            $entries["tools/TrafficLab/$($file.Name)"] = $file.FullName
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $licenses -File) {
+            $entries["tools/TrafficLab/licenses/$($file.Name)"] = $file.FullName
+        }
+    }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $output = Join-Path $root "build/Kawattayo_v${version}_Avalonia_Windows_x64.zip"
+    if ($IncludeTrafficLab) { $output = [IO.Path]::ChangeExtension($output, 'TrafficLab.zip') }
     if ($OutputPath) { $output = $OutputPath }
     foreach ($entry in $entries.GetEnumerator()) {
         if (!(Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
@@ -102,8 +115,10 @@ try {
             $bin = Join-Path $root "bin"
             [void][IO.Directory]::CreateDirectory($bin)
             foreach ($name in $entries.Keys) {
-                if ($name -like "*.dll" -or $name -like "*.exe") {
-                    Copy-Item -LiteralPath $entries[$name] -Destination (Join-Path $bin $name) -Force
+                if ($name -like "tools/TrafficLab/*" -or $name -like "*.dll" -or $name -like "*.exe") {
+                    $destination = Join-Path $bin $name
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+                    Copy-Item -LiteralPath $entries[$name] -Destination $destination -Force
                 }
             }
             Write-Output ("Executable: " + (Join-Path $bin "かわったよ.exe"))

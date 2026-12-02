@@ -1,0 +1,359 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace TrafficLab
+{
+    internal static class Worker
+    {
+        private sealed class Transmission
+        {
+            internal readonly int Interval;
+            internal readonly byte[] Data;
+            internal readonly bool Paused;
+            internal Transmission(int interval, byte[] data, bool paused) { Interval = interval; Data = data; Paused = paused; }
+        }
+
+        private sealed class Runtime
+        {
+            internal volatile Transmission Settings = new Transmission(1000, new byte[0], true);
+            internal string Community = "public";
+            internal int Offset;
+            internal SnmpAgent.OidView SnmpOids;
+            internal bool ReplyOnReceive;
+            internal volatile ScenarioEndpoint Scenario;
+            internal readonly System.Diagnostics.Stopwatch Uptime = System.Diagnostics.Stopwatch.StartNew();
+            internal readonly Semaphore Connections = new Semaphore(48, 48);
+        }
+
+        private static void Start(ThreadStart body)
+        {
+            new Thread(body) { IsBackground = true }.Start();
+        }
+
+        private static void Emit(string kind, string protocol, int port, byte[] data)
+        {
+            Console.WriteLine(kind + " " + protocol + " " + Format.Num(port) + " " + Convert.ToBase64String(data));
+        }
+
+        public static int Run(int port, string kind, bool rawTcp)
+        {
+            Console.InputEncoding = Format.Utf8;
+            Console.OutputEncoding = Format.Utf8;
+            var rt = new Runtime();
+            TcpListener tcp = null;
+            bool scripted = Format.Scripted(kind);
+            int tcpTarget = 0, udpTarget = 0;
+            try
+            {
+                if (port < 0 || port > 65535) throw new ArgumentException("Invalid port");
+                if (kind == "Traffic" || scripted)
+                {
+                    tcp = new TcpListener(IPAddress.Loopback, port);
+                    tcp.ExclusiveAddressUse = true;
+                    tcp.Start(48);
+                }
+                using (var udp = new UdpClient(AddressFamily.InterNetwork))
+                {
+                    udp.ExclusiveAddressUse = true;
+                    udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                    if (tcp != null) Start(() => ReceiveTcp(tcp, rt, rawTcp, scripted));
+                    Start(() => ReceiveUdp(udp, rt, kind));
+                    Console.WriteLine("READY " + (tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port) + " " + ((IPEndPoint)udp.Client.LocalEndPoint).Port);
+                    var routes = new HashSet<string>();
+                    string line;
+                    // Only the launcher can control the worker. Closing the inherited pipe ends this process.
+                    while ((line = Console.ReadLine()) != null)
+                    {
+                        var fields = line.Split(' ');
+                        if (fields.Length == 1 && fields[0] == "STOP") return 0;
+                        if (fields.Length == 5 && fields[0] == "SET" && (fields[2] == "0" || fields[2] == "1"))
+                        {
+                            int interval = Format.Int(fields[1]);
+                            string data = Format.Decode(fields[3]);
+                            if (kind == "Traffic") Format.CheckTransmission(interval, data);
+                            else if (!scripted) Format.CheckNode(new Node { Kind = kind, Community = rt.Community, Data = data, TimeOffset = rt.Offset });
+                            rt.Settings = new Transmission(interval, Format.Utf8.GetBytes(data), fields[2] == "1");
+                            Console.WriteLine("STATE " + fields[2] + " " + Format.Num(Format.Int(fields[4])));
+                        }
+                        else if (fields.Length == 3 && fields[0] == "ROUTE" && kind == "Relay" && rt.Scenario == null)
+                        {
+                            int target = Format.Int(fields[2]);
+                            if (target < 1 || target > 65535) throw new InvalidDataException("Invalid relay port");
+                            if (fields[1] == "TCP" && target != ((IPEndPoint)tcp.LocalEndpoint).Port) tcpTarget = target;
+                            else if (fields[1] == "UDP" && target != ((IPEndPoint)udp.Client.LocalEndPoint).Port) udpTarget = target;
+                            else throw new InvalidDataException("Invalid relay route");
+                        }
+                        else if (fields.Length == 2 && fields[0] == "SCENARIO" && scripted && rt.Scenario == null)
+                        {
+                            var plan = ProtocolScenario.FromJson(Format.Decode(fields[1])).Compile(kind == "Relay");
+                            rt.Scenario = new ScenarioEndpoint(plan, kind == "Relay", tcpTarget, udpTarget,
+                                () => rt.Settings.Paused, Emit);
+                        }
+                        else if (fields.Length == 3 && fields[0] == "SERVICE" && Format.Service(kind) && rt.Settings.Paused)
+                        {
+                            rt.Community = Format.Decode(fields[1]);
+                            rt.Offset = Format.Int(fields[2]);
+                        }
+                        else if (fields.Length == 2 && fields[0] == "OIDS" && kind == "SNMP" && rt.Settings.Paused)
+                        {
+                            rt.SnmpOids = SnmpAgent.Compile(SnmpOidTable.Decode(fields[1]));
+                        }
+                        else if (fields.Length == 2 && fields[0] == "REPLY" && kind == "Traffic" && rt.Settings.Paused)
+                        {
+                            rt.ReplyOnReceive = fields[1] == "1";
+                        }
+                        else if (fields.Length == 5 && fields[0] == "LINK" && Format.Protocol(fields[1]) && kind == "Traffic")
+                        {
+                            int target = Format.Int(fields[2]);
+                            if (target < 1 || target > 65535 || routes.Count >= Format.MaxLinks || !routes.Add(fields[1] + " " + target))
+                                throw new InvalidDataException("Invalid route");
+                            string protocol = fields[1];
+                            bool raw = fields[3] == "raw";
+                            string community = fields[4] == "-" ? "" : Format.Decode(fields[4]);
+                            Start(() => SendLoop(rt, protocol, target, raw, community));
+                        }
+                        else throw new InvalidDataException("Invalid control message");
+                    }
+                }
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(Format.Encode(ex.Message)); return 1; }
+            finally { if (tcp != null) tcp.Stop(); }
+        }
+
+        private static void ReceiveTcp(TcpListener listener, Runtime rt, bool rawTcp, bool scripted)
+        {
+            while (true)
+            {
+                TcpClient client;
+                try { client = listener.AcceptTcpClient(); }
+                catch (SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+                if (!rt.Connections.WaitOne(0)) { client.Close(); continue; }
+                Start(() => {
+                    try {
+                        using (client)
+                        using (var stream = client.GetStream())
+                        {
+                            int remotePort = ((IPEndPoint)client.Client.RemoteEndPoint).Port;
+                            if (scripted)
+                            {
+                                rt.Scenario?.ServeTcp(stream, remotePort);
+                                return;
+                            }
+                            if (rawTcp)
+                            {
+                                var buffer = new byte[Format.MaxData];
+                                int read;
+                                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    var chunk = new byte[read]; Buffer.BlockCopy(buffer, 0, chunk, 0, read);
+                                    Emit("RX", "TCP", remotePort, chunk);
+                                    var settings = rt.Settings;
+                                    if (rt.ReplyOnReceive && !settings.Paused)
+                                    {
+                                        stream.Write(settings.Data, 0, settings.Data.Length);
+                                        Emit("TX", "TCP", remotePort, settings.Data);
+                                    }
+                                }
+                                return;
+                            }
+                            var header = new byte[4];
+                            while (ReadAll(stream, header))
+                            {
+                                int length = IPAddress.NetworkToHostOrder(BitConverter.ToInt32(header, 0));
+                                if (length < 1 || length > Format.MaxData) break;
+                                var data = new byte[length];
+                                if (!ReadAll(stream, data)) break;
+                                Emit("RX", "TCP", remotePort, data);
+                            }
+                        }
+                    } catch (IOException) { } catch (SocketException) { } catch (ObjectDisposedException) { }
+                    finally { rt.Connections.Release(); }
+                });
+            }
+        }
+
+        private static bool ReadAll(Stream stream, byte[] data)
+        {
+            int offset = 0;
+            while (offset < data.Length)
+            {
+                int read = stream.Read(data, offset, data.Length - offset);
+                if (read == 0) return false;
+                offset += read;
+            }
+            return true;
+        }
+
+        private static void ReceiveUdp(UdpClient client, Runtime rt, string kind)
+        {
+            while (true)
+            {
+                IPEndPoint remote = null;
+                try
+                {
+                    var bytes = client.Receive(ref remote);
+                    if (Format.Scripted(kind))
+                    {
+                        rt.Scenario?.ServeUdp(client, remote, bytes);
+                        continue;
+                    }
+                    if (kind == "Traffic")
+                    {
+                        if (bytes.Length > 0 && bytes.Length <= Format.MaxData)
+                        {
+                            Emit("RX", "UDP", remote.Port, bytes);
+                            var settings = rt.Settings;
+                            if (rt.ReplyOnReceive && !settings.Paused)
+                            {
+                                client.Send(settings.Data, settings.Data.Length, remote);
+                                Emit("TX", "UDP", remote.Port, settings.Data);
+                            }
+                        }
+                        continue;
+                    }
+                    if (!IPAddress.IsLoopback(remote.Address)) continue;
+                    var current = rt.Settings;
+                    if (current.Paused) continue;
+                    var received = DateTime.UtcNow;
+                    byte[] reply = kind == "SNMP"
+                        ? SnmpAgent.Respond(bytes, rt.Community, Encoding.ASCII.GetString(current.Data), (uint)(rt.Uptime.ElapsedMilliseconds / 10), rt.SnmpOids)
+                        : TimeServer.Respond(bytes, received, rt.Offset);
+                    if (reply == null) continue;
+                    Emit("RX", kind, remote.Port, Format.Utf8.GetBytes("要求 " + bytes.Length + " B"));
+                    client.Send(reply, reply.Length, remote);
+                    Emit("TX", kind, remote.Port, Format.Utf8.GetBytes("応答 " + reply.Length + " B"));
+                }
+                catch (SocketException ex) {
+                    if (ex.SocketErrorCode != SocketError.ConnectionReset) return;
+                }
+                catch (ObjectDisposedException) { return; }
+            }
+        }
+
+        private static void ReadTcpReplies(TcpClient client, int port)
+        {
+            try
+            {
+                var stream = client.GetStream();
+                var buffer = new byte[Format.MaxData];
+                int count;
+                while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    var data = new byte[count];
+                    Buffer.BlockCopy(buffer, 0, data, 0, count);
+                    Emit("RX", "TCP", port, data);
+                }
+            }
+            catch (IOException) { } catch (SocketException) { } catch (InvalidOperationException) { }
+        }
+
+        private static void ReadUdpReplies(UdpClient client, int port)
+        {
+            IPEndPoint source = null;
+            while (true)
+            {
+                try
+                {
+                    byte[] data = client.Receive(ref source);
+                    if (data.Length > 0 && data.Length <= Format.MaxData) Emit("RX", "UDP", port, data);
+                }
+                catch (SocketException ex) { if (ex.SocketErrorCode != SocketError.ConnectionReset) return; }
+                catch (ObjectDisposedException) { return; }
+            }
+        }
+
+        private static void SendLoop(Runtime rt, string protocol, int port, bool rawTcp, string community)
+        {
+            TcpClient tcp = null;
+            UdpClient udp = null;
+            // Each link has independent timing; sleep in short slices so live edits take effect promptly.
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            long due = 0;
+            Transmission last = null;
+            bool errorReported = false;
+            int requestId = 0;
+            var destination = new IPEndPoint(IPAddress.Loopback, port);
+            while (true)
+            {
+                var current = rt.Settings;
+                if (current != last) { last = current; due = timer.ElapsedMilliseconds; }
+                if (current.Paused || timer.ElapsedMilliseconds < due) { Thread.Sleep(25); continue; }
+                due = timer.ElapsedMilliseconds + current.Interval;
+                try
+                {
+                    if (protocol == "TCP")
+                    {
+                        if (tcp == null)
+                        {
+                            tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true, SendTimeout = 500 };
+                            tcp.Connect(destination);
+                            if (rawTcp)
+                            {
+                                var connection = tcp;
+                                Start(() => ReadTcpReplies(connection, port));
+                            }
+                        }
+                        var stream = tcp.GetStream();
+                        if (rawTcp) stream.Write(current.Data, 0, current.Data.Length);
+                        else
+                        {
+                            var frame = new byte[4 + current.Data.Length];
+                            Buffer.BlockCopy(BitConverter.GetBytes(IPAddress.HostToNetworkOrder(current.Data.Length)), 0, frame, 0, 4);
+                            Buffer.BlockCopy(current.Data, 0, frame, 4, current.Data.Length);
+                            stream.Write(frame, 0, frame.Length);
+                        }
+                    }
+                    else if (protocol == "UDP")
+                    {
+                        if (udp == null)
+                        {
+                            udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                            if (rawTcp)
+                            {
+                                udp.Connect(destination);
+                                var connection = udp;
+                                Start(() => ReadUdpReplies(connection, port));
+                            }
+                        }
+                        if (rawTcp) udp.Send(current.Data, current.Data.Length);
+                        else udp.Send(current.Data, current.Data.Length, destination);
+                    }
+                    else
+                    {
+                        // A single outstanding probe per line; connected UDP rejects another source.
+                        using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                        {
+                            probe.Client.ReceiveTimeout = 600;
+                            probe.Connect(destination);
+                            int id = ++requestId & int.MaxValue;
+                            byte[] packet = protocol == "SNMP" ? SnmpAgent.Request(community, id) : TimeServer.Request();
+                            probe.Send(packet, packet.Length);
+                            Emit("TX", protocol, port, Format.Utf8.GetBytes(protocol == "SNMP" ? "GET sysName.0" : "時刻問い合わせ"));
+                            IPEndPoint endpoint = null;
+                            var response = probe.Receive(ref endpoint);
+                            var detail = protocol == "SNMP" ? SnmpAgent.DescribeResponse(response, community, id) : "応答 " + response.Length + " B";
+                            Emit("RX", protocol, port, Format.Utf8.GetBytes(detail));
+                        }
+                    }
+                    if (!Format.Service(protocol)) Emit("TX", protocol, port, current.Data);
+                    errorReported = false;
+                }
+                catch (Exception ex)
+                {
+                    if (tcp != null) { tcp.Close(); tcp = null; }
+                    if (udp != null) { udp.Close(); udp = null; }
+                    if (!errorReported) Console.WriteLine("WARN " + protocol + " " + port + " " + Format.Encode(ex.Message));
+                    errorReported = true;
+                    due = timer.ElapsedMilliseconds + Math.Max(current.Interval, 1000);
+                }
+            }
+        }
+    }
+}

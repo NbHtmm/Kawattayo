@@ -24,3 +24,6 @@ communication-map.json*
 hooks.json*
 logs/
 trial-packet-work/
+
+traffic-definitions/
+*.tlcapture.json

@@ -1,0 +1,165 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Globalization;
+using System.Numerics;
+using System.Linq;
+using System.Text;
+
+namespace TrafficLab;
+
+internal static class PortableCodecGenerator
+{
+    private const string prefix = "TrafficLab.CodeGen.";
+
+    internal static byte[] Generate(IReadOnlyList<MessageFormat> definitions)
+    {
+        // All backends use the same validated layouts with local, fully qualified length references.
+        var messages = ProtocolDocument.Resolve(definitions);
+        var names = new NamedCodeGenerator(definitions, messages);
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Add(zip, "c/protocol_codec.h", (names.HasNames ? "﻿" : "") + Template("protocol_codec.h")
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxData))
+                .Replace("@MAX_FIELDS@", Format.Num(FormatSchema.MaxLeaves))
+                .Replace("@FORMAT_CONSTANTS@", CConstants(messages))
+                .Replace("@NAMED_TYPES@", names.C()));
+            Add(zip, "c/protocol_codec.c", Template("protocol_codec.c").Replace("@FORMAT_TABLE@", CTable(messages)));
+            Add(zip, "c/build-windows.cmd", Template("build-windows.cmd").Replace("\r\n", "\n").Replace("\n", "\r\n"));
+            Add(zip, "python/protocol_codec.py", Template("protocol_codec.py")
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxData)).Replace("@FORMAT_TABLE@", PythonTable(messages))
+                + names.Python());
+            Add(zip, "csharp/ProtocolCodec.g.cs", CodecSourceGenerator.Emit(messages, names));
+            Add(zip, "protocol.tlproto.json", ProtocolDocument.Write(definitions));
+            Add(zip, "README.md", Template("README.md"));
+        }
+        return buffer.ToArray();
+    }
+
+    private static string Template(string name)
+    {
+        using var stream = typeof(PortableCodecGenerator).Assembly.GetManifestResourceStream(prefix + name)
+            ?? throw new InvalidDataException($"生成用テンプレート「{name}」がありません。");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static void Add(ZipArchive zip, string path, string text)
+    {
+        var entry = zip.CreateEntry(path);
+        entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        using var writer = new StreamWriter(entry.Open(), Format.Utf8);
+        writer.Write(text);
+    }
+
+    private static string Symbol(string name)
+    {
+        var result = new StringBuilder();
+        foreach (char c in name)
+            result.Append(char.IsAsciiLetterOrDigit(c) ? char.ToUpperInvariant(c) : '_');
+        return result.ToString().Trim('_') is { Length: > 0 } token ? token : "ITEM";
+    }
+
+    private static string CConstants(MessageFormat[] items)
+    {
+        var code = new StringBuilder("enum {\n");
+        for (int i = 0; i < items.Length; i++)
+            code.AppendLine($"    TL_FORMAT_{Format.Num(i)}_{Symbol(items[i].Name)} = {Format.Num(i)},");
+        code.AppendLine($"    TL_FORMAT_COUNT = {Format.Num(items.Length)}\n}};");
+        for (int i = 0; i < items.Length; i++)
+        {
+            code.AppendLine("enum {");
+            for (int j = 0; j < items[i].Fields.Count; j++)
+                code.AppendLine($"    TL_FIELD_{Format.Num(i)}_{Format.Num(j)}_{Symbol(items[i].Fields[j].Name)} = {Format.Num(j)},");
+            code.AppendLine($"    TL_FIELDS_{Format.Num(i)}_COUNT = {Format.Num(items[i].Fields.Count)}\n}};");
+        }
+        return code.ToString();
+    }
+
+    // Emit non-ASCII UTF-8 bytes with fixed-width escapes so the C compiler's current
+    // source/execution encoding cannot change metadata or allow injected tokens.
+    private static string CName(string value)
+    {
+        var code = new StringBuilder().Append('"');
+        foreach (byte b in Format.Utf8.GetBytes(value))
+        {
+            if (b is >= 32 and <= 126 && b is not (34 or 63 or 92)) code.Append((char)b);
+            else code.Append('\\').Append(Convert.ToString(b, 8).PadLeft(3, '0')).Append("\" \"");
+        }
+        return code.Append('"').ToString();
+    }
+
+    internal static string PyName(string value)
+    {
+        var code = new StringBuilder().Append('"');
+        foreach (var rune in value.EnumerateRunes())
+        {
+            int v = rune.Value;
+            if (v is >= 32 and <= 126 && v is not (34 or 92)) code.Append((char)v);
+            else code.Append("\\U").Append(v.ToString("X8", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return code.Append('"').ToString();
+    }
+
+    private static int Width(MessageField f) => f.Kind == "UInt" ? f.Bits : f.Bytes;
+
+    private static string CTable(MessageFormat[] items)
+    {
+        var code = new StringBuilder();
+        for (int i = 0; i < items.Length; i++)
+        {
+            var fields = items[i].Fields;
+            for (int j = 0; j < fields.Count; j++)
+            {
+                var conditions = fields[j].Conditions;
+                if (conditions.Length == 0) continue;
+                code.AppendLine($"static const tl_condition conditions_{i}_{j}[] = {{");
+                foreach (var (key, value) in conditions)
+                {
+                    int index = fields.FindIndex(f => f.Name == key);
+                    byte[] digits = BigInteger.Parse(value, CultureInfo.InvariantCulture).ToByteArray(isUnsigned: true);
+                    string literal = string.Concat(digits.Select(b => "\\" + Convert.ToString(b, 8).PadLeft(3, '0')));
+                    code.AppendLine($"    {{ {index}, {{ (const uint8_t *)\"{literal}\", {digits.Length} }} }},");
+                }
+                code.AppendLine("};");
+            }
+            code.AppendLine($"static const tl_field_info fields_{Format.Num(i)}[] = {{");
+            for (int j = 0; j < fields.Count; j++)
+            {
+                var f = fields[j];
+                int source = fields.FindIndex(p => f.LengthFrom != null && p.Name == f.LengthFrom);
+                int target = fields.FindIndex(p => p.LengthFrom == f.Name);
+                code.AppendLine($"    {{ {CName(f.Name)}, TL_{f.Kind.ToUpperInvariant()}, {Format.Num(Width(f))}, " +
+                    $"{Format.Num(source)}, {Format.Num(target)}, {(f.LittleEndian ? 1 : 0)}, " +
+                    $"{(f.Conditions.Length == 0 ? "NULL" : $"conditions_{i}_{j}")}, {f.Conditions.Length} }},");
+            }
+            code.AppendLine("};");
+        }
+        code.AppendLine("static const tl_format_info formats[] = {");
+        for (int i = 0; i < items.Length; i++)
+            code.AppendLine($"    {{ {CName(items[i].Name)}, fields_{Format.Num(i)}, TL_FIELDS_{Format.Num(i)}_COUNT }},");
+        return code.AppendLine("};").ToString();
+    }
+
+    private static string PythonTable(MessageFormat[] items)
+    {
+        var code = new StringBuilder("{\n");
+        foreach (var format in items)
+        {
+            code.AppendLine($"    {PyName(format.Name)}: (");
+            foreach (var field in format.Fields)
+            {
+                string predecessor = field.LengthFrom == null ? "None" : PyName(field.LengthFrom);
+                var dependent = format.Fields.Find(p => p.LengthFrom == field.Name);
+                string target = dependent == null ? "None" : PyName(dependent.Name);
+                string conditions = string.Concat(field.Conditions.Select(c => $"({PyName(c.Field)}, {c.EqualsValue}), "));
+                code.AppendLine($"        ({PyName(field.Name)}, {PyName(field.Kind)}, {Format.Num(Width(field))}, " +
+                    $"{predecessor}, {target}, {(field.LittleEndian ? "True" : "False")}, ({conditions.TrimEnd()})),");
+            }
+            code.AppendLine("    ),");
+        }
+        return code.Append('}').ToString();
+    }
+}

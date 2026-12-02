@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using System.Diagnostics;
 namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
@@ -35,7 +36,29 @@ internal sealed partial class DesktopWindow
         FocusTool(collector);
     }
 
-    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace, ShowCommunicationMap);
+    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace, ShowCommunicationMap, ShowTrafficLab);
+
+    private void ShowTrafficLab()
+    {
+        if (__closing) return;
+        try
+        {
+            using var process = Process.Start(TrafficLabIntegration.PrepareLaunch(AppContext.BaseDirectory));
+            if (process is null) throw new IOException("通信模擬を起動できませんでした。");
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        {
+            AppLog.Warning("traffic_lab.launch_failed", e);
+            var error = new Window { Title = "通信模擬", Width = 510, SizeToContent = SizeToContent.Height };
+            var close = new Button { Content = "閉じる" };
+            close.Click += (_, _) => error.Close();
+            error.Content = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(16), Children =
+            {
+                new TextBlock { Text = e.Message, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, close
+            } };
+            error.Show();
+        }
+    }
 
     /// @brief 通信マップは独立ウィンドウとし、更新監視を閉じない。
     private void ShowCommunicationMap()

@@ -9,6 +9,7 @@ internal sealed record MapReplayPacket(int Number, DateTimeOffset? Time, string 
     byte[] PayloadPreview, int CapturedPayloadLength)
 {
     internal string? FullPayloadSha256 { get; init; }
+    internal byte[]? CompleteMessagePayload { get; init; }
     internal string FlowKey => Source is null || Destination is null ? "" :
         string.CompareOrdinal(Source.ToString(), Destination.ToString()) <= 0
             ? $"{Protocol}|{Source}|{Destination}"
@@ -25,6 +26,7 @@ internal static class MapReplayPcapReader
     private const long MaxScanBytes = 1024L * 1024 * 1024;
     internal const int MaxPackets = 100_000;
     internal const int PreviewBytes = 512;
+    private const int MessageBytes = 1200;
 
     private sealed record Interface(ushort Link, uint SnapLength, double TicksPerUnit, long OffsetSeconds);
 
@@ -197,7 +199,7 @@ internal static class MapReplayPcapReader
     private static MapReplayPacket Decode(int number, DateTimeOffset? time, uint original, ushort link, ReadOnlySpan<byte> frame)
     {
         int ipOffset = IpOffset(link, frame);
-        if (ipOffset < 0 || !TryIp(frame[ipOffset..], out var source, out var destination, out int protocol, out var transport))
+        if (ipOffset < 0 || !TryIp(frame[ipOffset..], out var source, out var destination, out int protocol, out var transport, out bool complete))
             return new(number, time, "未解析", null, null, original, frame.Length, Preview(frame), frame.Length);
 
         string name = protocol switch { 6 => "TCP", 17 => "UDP", 1 => "ICMP", 58 => "ICMPv6", _ => $"IP {protocol}" };
@@ -219,14 +221,22 @@ internal static class MapReplayPcapReader
         if (protocol == 17)
         {
             int udpLength = BinaryPrimitives.ReadUInt16BigEndian(transport[4..]);
+            complete &= udpLength >= headerLength && udpLength <= transport.Length;
             if (udpLength >= headerLength && udpLength < transport.Length) transport = transport[..udpLength];
         }
         var payload = transport[headerLength..];
+        byte[] preview = Preview(payload);
+        byte[]? fullMessage = null;
+        if (complete && frame.Length == original && protocol is 6 or 17 && payload.Length is > 0 and <= MessageBytes)
+        {
+            fullMessage = payload.Length == preview.Length ? preview : payload.ToArray();
+        }
         return new(number, time, name, new(source, sourcePort), new(destination, destinationPort), original,
-            frame.Length, Preview(payload), payload.Length)
+            frame.Length, preview, payload.Length)
         {
             // 表示は最大512バイトのまま、別PC照合用の長いペイロードだけハッシュを保存する。
-            FullPayloadSha256 = frame.Length == original && payload.Length > PreviewBytes && protocol is 6 or 17
+            CompleteMessagePayload = fullMessage,
+            FullPayloadSha256 = complete && frame.Length == original && payload.Length > PreviewBytes && protocol is 6 or 17
                 ? Convert.ToHexString(SHA256.HashData(payload)) : null
         };
     }
@@ -249,34 +259,43 @@ internal static class MapReplayPcapReader
     }
 
     private static bool TryIp(ReadOnlySpan<byte> ip, out IPAddress source, out IPAddress destination,
-        out int protocol, out ReadOnlySpan<byte> transport)
+        out int protocol, out ReadOnlySpan<byte> transport, out bool complete)
     {
         source = destination = IPAddress.None;
         protocol = 0;
         transport = default;
+        complete = false;
         if (ip.IsEmpty) return false;
         int version = ip[0] >> 4;
         if (version == 4 && ip.Length >= 20)
         {
             int start = (ip[0] & 15) * 4;
-            int end = Math.Min(ip.Length, BinaryPrimitives.ReadUInt16BigEndian(ip[2..]));
+            int total = BinaryPrimitives.ReadUInt16BigEndian(ip[2..]);
+            int end = Math.Min(ip.Length, total);
             int fragment = BinaryPrimitives.ReadUInt16BigEndian(ip[6..]);
             if (start < 20 || start > end || (fragment & 0x1fff) != 0) return false;
             source = new(ip.Slice(12, 4));
             destination = new(ip.Slice(16, 4));
             protocol = ip[9];
             transport = ip[start..end];
+            complete = total <= ip.Length && (fragment & 0x2000) == 0;
             return true;
         }
         if (version != 6 || ip.Length < 40) return false;
         int offset = 40;
         int length = BinaryPrimitives.ReadUInt16BigEndian(ip[4..]);
         int limit = length == 0 ? ip.Length : Math.Min(ip.Length, offset + length);
+        complete = length > 0 && offset + length <= ip.Length;
         protocol = ip[6];
         for (int count = 0; protocol is 0 or 43 or 44 or 51 or 60; count++)
         {
             if (count == 16 || limit - offset < 8) return false;
-            if (protocol == 44 && (BinaryPrimitives.ReadUInt16BigEndian(ip[(offset + 2)..]) & 0xfff8) != 0) return false;
+            if (protocol == 44)
+            {
+                int fragment = BinaryPrimitives.ReadUInt16BigEndian(ip[(offset + 2)..]);
+                if ((fragment & 0xfff8) != 0) return false;
+                complete &= (fragment & 1) == 0;
+            }
             int extension = protocol switch { 44 => 8, 51 => (ip[offset + 1] + 2) * 4, _ => (ip[offset + 1] + 1) * 8 };
             protocol = ip[offset];
             offset += extension;

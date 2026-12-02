@@ -312,7 +312,8 @@
           "Avalonia.Skia": "[12.1.4, )",
           "Avalonia.Themes.Fluent": "[12.1.4, )",
           "Avalonia.Win32": "[12.1.4, )",
-          "Kawattayo.Windows": "[1.0.0, )"
+          "Kawattayo.Windows": "[1.0.0, )",
+          "TrafficLab.Core": "[1.0.0, )"
         }
       },
       "kawattayo.core": {
@@ -323,6 +324,9 @@
         "dependencies": {
           "Kawattayo.Core": "[1.0.0, )"
         }
+      },
+      "trafficlab.core": {
+        "type": "Project"
       }
     }
   }
