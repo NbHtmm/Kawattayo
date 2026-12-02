@@ -49,6 +49,16 @@ try {
     # 既にビルドした実行ファイルを渡せるようにし、不足があればZIPを作る前に止める。
     $CliPublishDirectory = (Resolve-Path -LiteralPath $CliPublishDirectory).ProviderPath;
     $netLicense = Join-Path $root 'avalonia/DotNet-LICENSE.txt'
+    # リポジトリ用の相対リンクと、配布 ZIP 内の配置を分ける。
+    $docs = Join-Path $root ('build/package-docs-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($docs)
+    function Write-PackageGuide([string]$name) {
+        $source = Join-Path $root "docs/$name"
+        $target = Join-Path $docs $name
+        $text = ([IO.File]::ReadAllText($source)).Replace('../tool/support-capture/README.md', 'support-capture/README.md')
+        [IO.File]::WriteAllText($target, $text)
+        return $target
+    }
     $entries = [ordered]@{
         'かわったよ.exe' = Join-Path $PublishDirectory 'Kawattayo.Avalonia.exe'
         'Kawattayo-cli.exe' = Join-Path $CliPublishDirectory 'Kawattayo-cli.exe'
@@ -57,7 +67,8 @@ try {
         'libSkiaSharp.dll' = Join-Path $PublishDirectory 'libSkiaSharp.dll'
         'ランチャー連携.md' = Join-Path $root 'avalonia/Launcher.md'
         'icons/collector.ico' = Join-Path $root 'src/Assets/collector.ico'
-        '使い方.md' = Join-Path $root 'docs/QUICKSTART.md'
+        '使い方.md' = Write-PackageGuide 'QUICKSTART.md'
+        'communication-map.md' = Write-PackageGuide 'communication-map.md'
         'images/monitor.png' = Join-Path $root 'docs/images/monitor.png'
         'support-capture/README.md' = Join-Path $root 'tool/support-capture/README.md'
         'support-capture/capture-pktmon.bat' = Join-Path $root 'tool/support-capture/capture-pktmon.bat'

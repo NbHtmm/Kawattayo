@@ -13,13 +13,14 @@ internal sealed partial class CommunicationMapWindow
     private readonly Button _captureStart = new() { Content = "キャプチャ開始" };
     private readonly Button _captureStop = new() { Content = "停止して保存", IsEnabled = false };
     private readonly Button _captureFolders = new() { Content = "採取フォルダを開く…" };
-    private readonly Button _captureOpen = new() { Content = "記録を開く…" };
+    private readonly Button _captureOpen = new() { Content = "記録ファイルを開く…" };
     private readonly Button _captureSwitch = new() { Content = "記録表示", IsEnabled = false };
-    private readonly TextBlock _captureMode = Label("ライブ");
+    private readonly TextBlock _captureMode = Label("ライブ観測");
     private readonly SelectableTextBlock _captureStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
     private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
     private readonly CheckBox _captureOwners = new() { Content = "ETWも記録する（EXEとの照合）" };
+    private readonly TextBlock _replayZoomLabel = Label("100%");
     private readonly Expander _captureOptions = new() { Header = "キャプチャ設定" };
     private readonly MapPacketReplayView _packetReplay;
     private Control? _liveToolbar;
@@ -43,8 +44,14 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(_captureStart, "管理者権限で、このPCの観測可能なパケットを記録します。通信本文が含まれる場合があります。");
         _captureStart.Click += async (_, _) => await StartFullCapture(WindowsCommandRunner.Shared,
             Path.Combine(AppContext.BaseDirectory, "captures"));
-        _packetReplay.Toolbar.Children.Add(ActionButton("−", () => SetZoom(_zoom / 1.15)));
-        _packetReplay.Toolbar.Children.Add(ActionButton("＋", () => SetZoom(_zoom * 1.15)));
+        var zoomOut = ActionButton("−", () => SetZoom(_zoom / 1.15));
+        var zoomIn = ActionButton("＋", () => SetZoom(_zoom * 1.15));
+        ToolTip.SetTip(zoomOut, "トポロジーを縮小");
+        ToolTip.SetTip(zoomIn, "トポロジーを拡大");
+        _replayZoomLabel.VerticalAlignment = VerticalAlignment.Center;
+        _packetReplay.Toolbar.Children.Add(zoomOut);
+        _packetReplay.Toolbar.Children.Add(_replayZoomLabel);
+        _packetReplay.Toolbar.Children.Add(zoomIn);
         _packetReplay.Toolbar.Children.Add(ActionButton("全体表示", FitMap));
         _captureStop.Click += (_, _) => RequestCaptureStop();
         _captureOpen.Click += async (_, _) => await OpenPacketRecording();
@@ -53,7 +60,7 @@ internal sealed partial class CommunicationMapWindow
 
         var commands = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(8, 6) };
         foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOpen, _captureFolders, _captureSwitch,
-                     _packetReplay.Toolbar, _captureOptions })
+                     _captureOptions })
         {
             item.VerticalAlignment = VerticalAlignment.Center;
             commands.Children.Add(item);
@@ -72,7 +79,8 @@ internal sealed partial class CommunicationMapWindow
             limits
         } };
         _captureStatus.Margin = new Thickness(8, 2, 8, 6);
-        return Card(new StackPanel { Children = { commands, _captureStatus } });
+        _packetReplay.Toolbar.Margin = new Thickness(8, 0, 8, 6);
+        return Card(new StackPanel { Children = { commands, _packetReplay.Toolbar, _captureStatus } });
     }
 
     /// @brief ライブの選択・ズームを残したまま、同じウィンドウの表示だけ切り替える。
@@ -111,6 +119,11 @@ internal sealed partial class CommunicationMapWindow
         _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureFolders.IsEnabled = _captureOptions.IsEnabled = idle;
         _captureStop.IsEnabled = stage == CaptureStage.Recording;
         _captureSwitch.IsEnabled = idle && _packetReplay.HasRecording;
+        _captureSwitch.IsVisible = _packetReplay.HasRecording;
+        _captureStart.IsVisible = !_showingReplay && stage == CaptureStage.Idle;
+        _captureStop.IsVisible = !_showingReplay && stage == CaptureStage.Recording;
+        _captureOptions.IsVisible = !_showingReplay && stage == CaptureStage.Idle;
+        _packetReplay.Toolbar.IsVisible = _showingReplay;
         _packetReplay.Toolbar.IsEnabled = idle && _showingReplay;
         _packetReplay.Body.IsEnabled = idle;
         _captureSwitch.Content = _showingReplay ? "ライブに戻る" : "記録表示";
@@ -119,7 +132,7 @@ internal sealed partial class CommunicationMapWindow
             CaptureStage.Starting => "開始中",
             CaptureStage.Recording => "● キャプチャ中",
             CaptureStage.Finalizing => "保存・変換中",
-            _ => _showingReplay ? "記録再生" : "ライブ"
+            _ => _showingReplay ? "記録再生" : "ライブ観測"
         };
     }
 

@@ -12,22 +12,19 @@ internal sealed class CaptureRegistrationEditor : Form
 {
     internal const string DirectoryVariable = "KAWATTAYO_TRAFFICLAB_REGISTRATIONS";
 
-    private readonly DataGridView rows = new() {
-        Dock = DockStyle.Fill, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-        AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false
-    };
+    private readonly DataGridView rows = CaptureDialogStyle.Grid();
 
     private readonly Dictionary<string, CaptureFieldMatch[]> identifiers = new(StringComparer.Ordinal);
 
     internal CaptureRegistrationEditor(IReadOnlyList<MessageFormat> definitions, string directory)
     {
         var expanded = ProtocolDocument.Resolve(definitions);
-        TitleAndLayout();
+        CaptureDialogStyle.Initialize(this, "通信マップにメッセージを登録", new Size(840, 430), new Size(600, 350));
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "メッセージ", ReadOnly = true, FillWeight = 40 });
         rows.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "通信", DataSource = new[] { "両方", "TCP", "UDP" }, FillWeight = 18 });
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "どちらかのポート", FillWeight = 22 });
         rows.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "先頭の16進データ", FillWeight = 30 });
-        rows.Columns.Add(new DataGridViewButtonColumn { HeaderText = "ヘッダの識別条件", FillWeight = 24 });
+        rows.Columns.Add(new DataGridViewButtonColumn { HeaderText = "ヘッダの識別条件", FillWeight = 24, FlatStyle = FlatStyle.Flat });
         foreach (var definition in expanded)
         {
             int row = rows.Rows.Add(definition.Names?.Japanese ?? definition.Names?.English ?? definition.Name, "両方", "", "", "選択…");
@@ -40,11 +37,10 @@ internal sealed class CaptureRegistrationEditor : Form
         };
         var info = new Label { Text = "「選択…」でヘッダ内の項目にチェックし、メッセージIDなどの値を入力します。\n" +
             "ポートや先頭バイトの条件も併用できます。複数指定した条件はすべて一致が必要です。",
-            AutoSize = false, Dock = DockStyle.Top, Height = 52 };
+            AutoSize = false, Dock = DockStyle.Top, Height = 56, ForeColor = Graph.Ink };
         var save = new Button { Text = "登録して閉じる", AutoSize = true };
         var cancel = new Button { Text = "キャンセル", AutoSize = true, DialogResult = DialogResult.Cancel };
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
-        buttons.Controls.AddRange([cancel, save]);
+        var buttons = CaptureDialogStyle.Actions(cancel, save);
         Controls.Add(rows);
         Controls.Add(buttons);
         Controls.Add(info);
@@ -59,15 +55,6 @@ internal sealed class CaptureRegistrationEditor : Form
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         identifiers[definition.Name] = dialog.Selected;
         row.Cells[4].Value = dialog.Selected.Length == 0 ? "選択…" : $"{dialog.Selected.Length} 項目…";
-    }
-
-    private void TitleAndLayout()
-    {
-        Text = "通信マップにメッセージを登録";
-        StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(840, 430);
-        MinimumSize = new Size(550, 350);
-        Padding = new Padding(12);
     }
 
     private void Save(IReadOnlyList<MessageFormat> definitions, string directory)

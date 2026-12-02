@@ -14,7 +14,7 @@ Logman を開始できない場合は警告を出してパケットだけ残し�
 
 | ファイル | 何を採取するか | 主な成果物 |
 |---|---|---|
-| `capture-pktmon.bat` | パケットを全長で採取。再生用にはまずこちら | 原本 `capture.etl` と、変換に成功した場合は `capture.pcapng` |
+| `capture-pktmon.bat` | パケットを全長で採取。Windows 標準コマンドで変換できる | 原本 `capture.etl` と、変換に成功した場合は `capture.pcapng` |
 | `capture-netsh-trace.bat` | パケットを切り詰めず採取。追加の診断シナリオは指定しない | `capture.etl` |
 | `capture-logman.bat` | 通信とプロセスの ETW イベント。パケット本文は記録しない | `capture.etl` |
 
@@ -35,7 +35,7 @@ Logman を開始できない場合は警告を出してパケットだけ残し�
 
 ## 担当者向け：再生・EXEとの照合
 
-- `capture.pcapng` は「かわったよ」の「記録を開く…」で読み込みます。Pktmon の変換に失敗しても ETL 原本は残ります。
+- `capture.pcapng` は「かわったよ」の「記録ファイルを開く…」で読み込みます。Pktmon の変換に失敗しても ETL 原本は残ります。
 - Netsh のパケットを含む ETL は [Microsoft の etl2pcapng](https://github.com/microsoft/etl2pcapng#usage) で PCAPNG へ変換できます。このバッチでは通信・プロセスの照合用イベントを明示指定しないので、EXE 名が入る前提では使えません。変換結果の PID コメントは記録時の実行コンテキストであり、送受信元の PID と同じとは限りません。
-- Logman の ETL は ETW の診断原本です。「かわったよ」では直接読み込めません。ETWとパケットを照合する用途なら、同じ再現・期間の記録が必要です。別々に再現した記録を機械的に対応付けないでください。
+- Logman の ETL はパケット本文を含まないため、単独では再生できません。同じ採取元・同じ再現のパケット記録と同じフォルダに置き、「採取フォルダを開く…」で読み込むと、対応する EXE の照合に使われます。別の再現で取ったものは同じ採取として混ぜないでください。
 - 新規採取で packet-owners.jsonl は作りません。パケット原本（ETL / PCAPNG / PCAP）だけで IP・ポートを使って再生できます。EXE 名も必要な場合は、通信とプロセスの ETW、およびあれば採取開始時の processes-at-start.json を同じ機器フォルダに置きます。以前の packet-owners.jsonl は引き続き読み込めます。

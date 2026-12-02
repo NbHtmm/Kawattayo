@@ -39,7 +39,7 @@ internal sealed partial class CommunicationMapWindow
         if (_mapDrag is not null) return;
         _zoom = Math.Clamp(Math.Round(value, 2), .15, 2.5);
         _zoomLayer.LayoutTransform = new ScaleTransform(_zoom, _zoom);
-        _zoomLabel.Text = $"{_zoom:P0}";
+        _zoomLabel.Text = _replayZoomLabel.Text = $"{_zoom:P0}";
         UpdateBoundaryGrip();
         _scopeBackdrop?.InvalidateVisual();
         Avalonia.Threading.Dispatcher.UIThread.Post(UpdateSelfHover, Avalonia.Threading.DispatcherPriority.Loaded);
