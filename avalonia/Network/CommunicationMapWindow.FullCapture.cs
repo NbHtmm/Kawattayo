@@ -8,151 +8,283 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    private Button CaptureAllButton()
-    {
-        var button = new Button { Content = "PC全体を記録…" };
-        AutomationProperties.SetAutomationId(button, "MapCaptureAll");
-        button.Click += async (_, _) => await CreateFullCaptureWindow().ShowDialog(this);
-        return button;
-    }
+    private enum CaptureStage { Idle, Starting, Recording, Finalizing }
 
-    private Button ReplayCaptureButton()
-    {
-        var button = ActionButton("記録を再生…", () => ShowPacketReplay());
-        AutomationProperties.SetAutomationId(button, "MapReplayCapture");
-        return button;
-    }
+    private readonly Button _captureStart = new() { Content = "キャプチャ開始" };
+    private readonly Button _captureStop = new() { Content = "停止して保存", IsEnabled = false };
+    private readonly Button _captureOpen = new() { Content = "記録を開く…" };
+    private readonly Button _captureSwitch = new() { Content = "記録表示", IsEnabled = false };
+    private readonly TextBlock _captureMode = Label("ライブ");
+    private readonly SelectableTextBlock _captureStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
+    private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
+    private readonly CheckBox _captureOwners = new() { Content = "ETWも記録する（EXEとの照合）" };
+    private readonly Expander _captureOptions = new() { Header = "キャプチャ設定" };
+    private readonly MapPacketReplayView _packetReplay;
+    private Control? _captureLiveBody;
+    private TrialPacketCapture? _activeCapture;
+    private CaptureStage _captureStage;
+    private bool _showingReplay;
+    private bool _openingRecording;
 
-    private void ShowPacketReplay(string? path = null)
+    /// @brief ライブ画面と再生画面で操作バーを共有する。
+    private Control BuildCaptureCommands()
     {
-        var sets = _preferences.Groups.Select(pair => new MapReplaySet(pair.Key,
-            pair.Value.Where(member => !IsExternalKey(member)).ToArray(),
-            pair.Value.Where(IsExternalKey).Select(member => member["remote:".Length..]).ToArray())).ToArray();
-        new MapPacketReplayWindow(path, sets) { RequestedThemeVariant = ActualThemeVariant }.Show(this);
-    }
+        AutomationProperties.SetAutomationId(_captureStart, "MapCaptureAll");
+        AutomationProperties.SetAutomationId(_captureStop, "MapCaptureStop");
+        AutomationProperties.SetAutomationId(_captureOpen, "MapReplayOpen");
+        AutomationProperties.SetAutomationId(_captureSwitch, "MapCaptureSwitch");
+        AutomationProperties.SetAutomationId(_captureMode, "MapCaptureMode");
+        AutomationProperties.SetAutomationId(_captureOwners, "MapFullCaptureOwners");
+        _captureMode.VerticalAlignment = VerticalAlignment.Center;
+        _captureStart.Classes.Add("map-accent");
+        ToolTip.SetTip(_captureStart, "管理者権限で、このPCの観測可能なパケットを記録します。通信本文が含まれる場合があります。");
+        _captureStart.Click += async (_, _) => await StartFullCapture(WindowsCommandRunner.Shared,
+            Path.Combine(AppContext.BaseDirectory, "captures"));
+        _captureStop.Click += (_, _) => RequestCaptureStop();
+        _captureOpen.Click += async (_, _) => await OpenPacketRecording();
+        _captureSwitch.Click += (_, _) => SetReplayVisible(!_showingReplay);
 
-    private Window CreateFullCaptureWindow()
-    {
-        var dialog = new Window
+        var commands = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(8, 6) };
+        foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOpen, _captureSwitch,
+                     _packetReplay.Toolbar, _captureOptions })
         {
-            Title = "PC全体の通信を記録", Width = 560, SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, RequestedThemeVariant = ActualThemeVariant
-        };
-        AutomationProperties.SetAutomationId(dialog, "MapFullCaptureWindow");
-        var minutes = new TextBox { Text = "5", Width = 90 };
-        var size = new TextBox { Text = "256", Width = 90 };
-        var owners = new CheckBox { Content = "ETWも記録する（パケットとEXEを照合するため）" };
-        AutomationProperties.SetAutomationId(owners, "MapFullCaptureOwners");
-        var status = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
-        var start = new Button { Content = "記録開始" };
-        var stop = new Button { Content = "停止して保存", IsEnabled = false };
-        var replay = new Button { Content = "保存した記録を再生", IsEnabled = false };
-        TrialPacketCapture? active = null;
-        string? replayPath = null;
-        bool busy = false;
+            item.VerticalAlignment = VerticalAlignment.Center;
+            commands.Children.Add(item);
+        }
 
-        start.Click += async (_, _) =>
+        var limits = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(0, 4) };
+        foreach (var item in new Control[] { Label("上限"), _captureMinutes, Label("分"), _captureSize,
+                     Label("MiB（空欄で上限なし）"), _captureOwners })
         {
-            if (busy) return;
-            PacketCaptureOptions options;
-            try { options = PacketCaptureOptions.Parse(minutes.Text ?? "", size.Text ?? "", "", "", ""); }
-            catch (ArgumentException e) { status.Text = e.Message; return; }
-            bool recordOwners = owners.IsChecked == true;
-            SetBusy(true);
-            replayPath = null;
-            replay.IsEnabled = false;
-            var root = Path.Combine(AppContext.BaseDirectory, "captures");
-            string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
-                + "-" + Guid.NewGuid().ToString("N")[..12];
-            string pending = Path.Combine(root, ".pending-" + id);
-            string saved = Path.Combine(root, id);
-            Task<string>? ownership = null;
-            try
-            {
-                status.Text = "記録を開始しています…";
-                if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < options.RequiredFreeSpace)
-                    throw new IOException("記録用の空き容量が不足しています。");
-                active = await TrialPacketCapture.Start(WindowsCommandRunner.Shared, pending, CancellationToken.None, options);
-                if (recordOwners) ownership = MapPacketOwnership.Record(pending, active.Completion);
-                stop.IsEnabled = true;
-                status.Text = "記録中。終了するときは「停止して保存」を押してください。";
-                await active.Completion;
-                stop.IsEnabled = false;
-                status.Text = "ETLを保存してPCAPNGに変換しています…";
-                string metadata = ownership is null ? "EXE情報は記録していません。" : await ownership;
-                var artifacts = await active.Save(saved);
-                string ownerFile = Path.Combine(pending, MapPacketOwnership.FileName);
-                if (File.Exists(ownerFile))
-                {
-                    try
-                    {
-                        File.Move(ownerFile, Path.Combine(saved, MapPacketOwnership.FileName), overwrite: false);
-                        if (!Directory.EnumerateFileSystemEntries(pending).Any()) Directory.Delete(pending, recursive: false);
-                    }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                    {
-                        AppLog.Warning("map.full_capture.owner_archive_failed", e);
-                        metadata += Environment.NewLine + "EXE情報の一時保存先：" + ownerFile;
-                    }
-                }
-                bool hasPcap = artifacts.Any(a => a.Status == "収集済み" &&
-                    a.Relative.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(saved, a.Relative)));
-                if (hasPcap) replayPath = saved;
-                status.Text = (artifacts.Any(a => a.Status == "収集失敗")
-                    ? "一部を保存・変換できませんでした。" : "保存しました。") +
-                    Environment.NewLine + saved + Environment.NewLine + metadata;
-            }
-            catch (Exception e) when (IsCaptureError(e))
-            {
-                AppLog.Warning("map.full_capture.failed", e);
-                if (ownership is not null) await ownership;
-                status.Text = e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : "");
-            }
-            finally
-            {
-                active = null;
-                stop.IsEnabled = false;
-                SetBusy(false);
-            }
-        };
-        stop.Click += (_, _) => Stop();
-        replay.Click += (_, _) =>
+            item.VerticalAlignment = VerticalAlignment.Center;
+            limits.Children.Add(item);
+        }
+        _captureOptions.Content = new StackPanel { Children =
         {
-            if (replayPath is not { } path) return;
-            dialog.Close();
-            ShowPacketReplay(path);
-        };
-        dialog.Closing += (_, e) =>
-        {
-            if (!busy) return;
-            e.Cancel = true;
-            if (stop.IsEnabled) Stop();
-        };
-        dialog.Content = new StackPanel { Margin = new Thickness(20), Spacing = 10, Children =
-        {
-            SectionTitle("PC全体の通信をキャプチャ"),
-            Hint("管理者権限が必要です。Pktmonで、このPC上の観測可能な通信を記録します。記録には本文や機密情報が含まれる場合があります。"),
-            Hint("ETWを併用するとEXEで絞れます。照合できなかったパケットは所有者不明として扱います。"),
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { Label("上限"), minutes, Label("分"), size, Label("MiB（空欄で上限なし）") } },
-            owners,
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { start, stop, replay } },
-            status
+            Hint("管理者権限が必要です。許可された環境でのみ取得してください。記録に通信本文や機密情報が含まれる場合があります。"),
+            limits
         } };
-        return dialog;
+        _captureStatus.Margin = new Thickness(8, 2, 8, 6);
+        return Card(new StackPanel { Children = { commands, _captureStatus } });
+    }
 
-        void SetBusy(bool value)
+    /// @brief ライブの選択・ズームを残したまま、同じウィンドウの表示だけ切り替える。
+    private void SetReplayVisible(bool show)
+    {
+        _showingReplay = show && _packetReplay.HasRecording;
+        if (!_showingReplay)
         {
-            busy = value;
-            start.IsEnabled = minutes.IsEnabled = size.IsEnabled = owners.IsEnabled = !value;
-            replay.IsEnabled = !value && replayPath is not null;
+            _packetReplay.Pause();
         }
+        _packetReplay.Body.IsVisible = _showingReplay;
+        if (_captureLiveBody is not null)
+        {
+            _captureLiveBody.IsVisible = !_showingReplay;
+        }
+        SetCaptureState(_captureStage);
+    }
 
-        void Stop()
+    private void SetCaptureState(CaptureStage stage)
+    {
+        _captureStage = stage;
+        bool idle = stage == CaptureStage.Idle && !_openingRecording;
+        _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureOptions.IsEnabled = idle;
+        _captureStop.IsEnabled = stage == CaptureStage.Recording;
+        _captureSwitch.IsEnabled = idle && _packetReplay.HasRecording;
+        _packetReplay.Toolbar.IsEnabled = idle && _showingReplay;
+        _packetReplay.Body.IsEnabled = idle;
+        _captureSwitch.Content = _showingReplay ? "ライブに戻る" : "記録表示";
+        _captureMode.Text = stage switch
         {
-            active?.RequestStop();
-            stop.IsEnabled = false;
-            status.Text = "停止しています。保存が終わるまでお待ちください。";
+            CaptureStage.Starting => "開始中",
+            CaptureStage.Recording => "● キャプチャ中",
+            CaptureStage.Finalizing => "保存・変換中",
+            _ => _showingReplay ? "記録再生" : "ライブ"
+        };
+    }
+
+    private void SetCaptureStatus(string message)
+    {
+        _captureStatus.Text = message;
+        _captureStatus.IsVisible = !string.IsNullOrWhiteSpace(message);
+    }
+
+    private IReadOnlyList<MapReplaySet> GetReplaySets() => _preferences.Groups.Select(pair => new MapReplaySet(pair.Key,
+        pair.Value.Where(member => !IsExternalKey(member)).ToArray(),
+        pair.Value.Where(IsExternalKey).Select(member => member["remote:".Length..]).ToArray())).ToArray();
+
+    private async Task OpenPacketRecording()
+    {
+        if (_captureStage != CaptureStage.Idle || _openingRecording)
+        {
+            return;
         }
+        _openingRecording = true;
+        SetCaptureState(_captureStage);
+        try
+        {
+            var result = await _packetReplay.PickFiles();
+            if (_closed)
+            {
+                return;
+            }
+            if (result.Loaded)
+            {
+                SetCaptureStatus("");
+                SetReplayVisible(true);
+            }
+            else if (result.Error is { } error)
+            {
+                SetCaptureStatus(error);
+            }
+        }
+        finally
+        {
+            _openingRecording = false;
+            if (!_closed)
+            {
+                SetCaptureState(_captureStage);
+            }
+        }
+    }
+
+    private async Task StartFullCapture(ICommandRunner commands, string root)
+    {
+        if (_captureStage != CaptureStage.Idle || _openingRecording)
+        {
+            return;
+        }
+        PacketCaptureOptions options;
+        try
+        {
+            options = PacketCaptureOptions.Parse(_captureMinutes.Text ?? "", _captureSize.Text ?? "", "", "", "");
+        }
+        catch (ArgumentException e)
+        {
+            _captureOptions.IsExpanded = true;
+            SetCaptureStatus(e.Message);
+            return;
+        }
+        _captureOptions.IsExpanded = false;
+        SetReplayVisible(false);
+        SetCaptureState(CaptureStage.Starting);
+        SetCaptureStatus("記録を開始しています…");
+        await RecordFullCapture(options, _captureOwners.IsChecked == true, commands, root);
+    }
+
+    /// @brief 停止、時間・容量上限のいずれでも、保存が完了してから再生へ移る。
+    private async Task RecordFullCapture(PacketCaptureOptions options, bool recordOwners, ICommandRunner commands, string root)
+    {
+        string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
+            + "-" + Guid.NewGuid().ToString("N")[..12];
+        string pending = Path.Combine(root, ".pending-" + id);
+        string saved = Path.Combine(root, id);
+        Task<string>? ownership = null;
+        try
+        {
+            if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < options.RequiredFreeSpace)
+            {
+                throw new IOException("記録用の空き容量が不足しています。");
+            }
+            var active = await TrialPacketCapture.Start(commands, pending, CancellationToken.None, options);
+            _activeCapture = active;
+            if (recordOwners)
+            {
+                ownership = MapPacketOwnership.Record(pending, active.Completion);
+            }
+            SetCaptureState(CaptureStage.Recording);
+            SetCaptureStatus("このPCの通信を記録しています。");
+            await active.Completion;
+            SetCaptureState(CaptureStage.Finalizing);
+            SetCaptureStatus("ETLを保存してPCAPNGに変換しています…");
+            string metadata = ownership is null ? "EXE情報は記録していません。" : await ownership;
+            var artifacts = await active.Save(saved);
+            metadata = ArchiveCaptureOwnership(pending, saved, metadata);
+            bool hasPcap = artifacts.Any(a => a.Status == "収集済み" &&
+                a.Relative.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(saved, a.Relative)));
+            string summary = (artifacts.Any(a => a.Status == "収集失敗")
+                ? "一部を保存・変換できませんでした。" : "保存しました。") +
+                Environment.NewLine + saved + Environment.NewLine + metadata;
+            await FinishCaptureReplay(hasPcap ? saved : null, summary);
+        }
+        catch (Exception e) when (IsCaptureError(e))
+        {
+            AppLog.Warning("map.full_capture.failed", e);
+            // 収集の途中で失敗しても、起動済みセッションを残さない。
+            _activeCapture?.RequestStop();
+            if (ownership is not null)
+            {
+                    await ownership;
+            }
+            SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : ""));
+        }
+        finally
+        {
+            _activeCapture = null;
+            SetCaptureState(CaptureStage.Idle);
+        }
+    }
+
+    private async Task FinishCaptureReplay(string? saved, string summary)
+    {
+        SetCaptureStatus(summary);
+        if (saved is null)
+        {
+            return;
+        }
+        if (await _packetReplay.OpenSaved(saved))
+        {
+            SetReplayVisible(true);
+        }
+        else
+        {
+            SetCaptureStatus(summary + Environment.NewLine + _packetReplay.Status);
+        }
+    }
+
+    private static string ArchiveCaptureOwnership(string pending, string saved, string metadata)
+    {
+        string ownerFile = Path.Combine(pending, MapPacketOwnership.FileName);
+        if (!File.Exists(ownerFile))
+        {
+            return metadata;
+        }
+        try
+        {
+            File.Move(ownerFile, Path.Combine(saved, MapPacketOwnership.FileName), overwrite: false);
+            if (!Directory.EnumerateFileSystemEntries(pending).Any())
+            {
+                Directory.Delete(pending, recursive: false);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warning("map.full_capture.owner_archive_failed", e);
+            metadata += Environment.NewLine + "EXE情報の一時保存先：" + ownerFile;
+        }
+        return metadata;
+    }
+
+    private void RequestCaptureStop()
+    {
+        if (_captureStage != CaptureStage.Recording)
+        {
+            return;
+        }
+        _activeCapture?.RequestStop();
+        SetCaptureState(CaptureStage.Finalizing);
+        SetCaptureStatus("停止しています。保存が終わるまでお待ちください。");
+    }
+
+    private void ProtectCaptureOnClose(object? sender, WindowClosingEventArgs args)
+    {
+        // Pktmonを動かしたまま閉じない。停止・保存後は通常通り閉じられる。
+        if (_captureStage == CaptureStage.Idle)
+        {
+            return;
+        }
+        args.Cancel = true;
+        RequestCaptureStop();
     }
 }

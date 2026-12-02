@@ -49,6 +49,8 @@ internal sealed partial class CommunicationMapWindow : Window
         {
             _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
         }
+        _packetReplay = new MapPacketReplayView(this, GetReplaySets);
+        SetReplayVisible(false);
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
@@ -72,7 +74,15 @@ internal sealed partial class CommunicationMapWindow : Window
             args.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
-        Closed += (_, _) => { _closed = true; _timer.Stop(); StopObservation(); _traceWork?.Cancel(); };
+        Closing += ProtectCaptureOnClose;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _timer.Stop();
+            StopObservation();
+            _traceWork?.Cancel();
+            _packetReplay.Close();
+        };
     }
 
     private Control BuildBody()
@@ -106,7 +116,6 @@ internal sealed partial class CommunicationMapWindow : Window
         var observe = ObservationButton();
         observe.Classes.Add("map-accent");
         foreach (var control in new Control[] { _observationBadge, observe, pause,
-                     CaptureAllButton(), ReplayCaptureButton(),
                      ActionButton("再整列", ResetMapArrangement), _externalToggle, _udpToggle,
                      ActionButton("−", () => SetZoom(_zoom / 1.15)), _zoomLabel,
                      ActionButton("＋", () => SetZoom(_zoom * 1.15)), ActionButton("等倍", () => SetZoom(1)),
@@ -142,13 +151,18 @@ internal sealed partial class CommunicationMapWindow : Window
         _gateways.Margin = new Thickness(2, 4, 0, 0);
         _status.Classes.Add("map-muted");
         _status.Margin = new Thickness(2, 2, 0, 5);
-        var panel = new Grid { RowDefinitions = new("Auto,Auto,*,Auto,Auto"), Margin = new Thickness(8, 5, 8, 5) };
+        var panel = new Grid { RowDefinitions = new("Auto,Auto,*,Auto,Auto") };
         SetRow(panel, Card(toolbar), 0);
         SetRow(panel, _status, 1);
         SetRow(panel, split, 2);
         SetRow(panel, _historyPane, 3);
         SetRow(panel, _gateways, 4);
-        return panel;
+        _captureLiveBody = panel;
+        var shell = new Grid { RowDefinitions = new("Auto,*"), Margin = new Thickness(8, 5, 8, 5) };
+        SetRow(shell, BuildCaptureCommands(), 0);
+        SetRow(shell, panel, 1);
+        SetRow(shell, _packetReplay.Body, 1);
+        return shell;
     }
 
     private static void AddColumn(Grid grid, Control item, int column)

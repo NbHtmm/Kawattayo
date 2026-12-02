@@ -9,68 +9,136 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
+    /// @brief OSをキャプチャせず、開始から実画面のコマ送りまでを通す。
     private async Task VerifyCaptureReplayEntryPointsForSmoke(string directory)
     {
-        var buttons = this.GetVisualDescendants().OfType<Button>().ToArray();
-        var capture = buttons.Single(button => AutomationProperties.GetAutomationId(button) == "MapCaptureAll");
-        var playback = buttons.Single(button => AutomationProperties.GetAutomationId(button) == "MapReplayCapture");
+        SetCaptureState(CaptureStage.Idle);
+        CheckCaptureSmoke(_captureLiveBody!.IsVisible && !_packetReplay.Body.IsVisible &&
+            _captureStart.IsEnabled && !_captureStop.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
+            _captureOwners.IsChecked != true, "初期状態がライブではないか、記録前の操作が有効です。");
 
-        // ダイアログを開くだけにし、システムのPktmonやETWは起動しない。
-        capture.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-        var dialog = OwnedWindows.Single(window => AutomationProperties.GetAutomationId(window) == "MapFullCaptureWindow");
-        try
-        {
-            var etw = Find<CheckBox>(dialog, "MapFullCaptureOwners");
-            if (etw.IsChecked == true) throw new InvalidOperationException("PC全体のETW記録が既定でオンです。");
-        }
-        finally { dialog.Close(); }
-
-        playback.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-        OwnedWindows.OfType<MapPacketReplayWindow>().Single().Close();
-
-        string fixture = Path.Combine(directory, "synthetic-map-replay.pcapng");
-        WriteReplayFixture(fixture);
-        // 1件目だけ架空EXEの送信として照合できる記録を置く。
+        string root = Path.Combine(directory, "synthetic-map-capture");
+        var fake = new SyntheticCaptureRunner();
         const string testExe = @"C:\Demo\Sampler.exe";
-        long stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1).UtcTicks;
-        var owner = new MapReplayOwnerEvent(stamp, "UDP", "192.0.2.1", 1234, "192.0.2.2", 5678,
-            true, 42, stamp - 1, "Sampler.exe", testExe);
-        File.WriteAllText(fixture + ".owners.jsonl",
-            System.Text.Json.JsonSerializer.Serialize(owner, MapPacketOwnershipJson.Default.MapReplayOwnerEvent));
-        var window = new MapPacketReplayWindow(fixture, [new("サンプル", [testExe], [])]);
-        window.Show(this);
+        const string replaySet = "再生試験セット";
+        _preferences.Groups.Add(replaySet, [testExe]);
+        var record = StartFullCapture(fake, root);
         try
         {
-            var list = Find<ListBox>(window, "MapReplayPacketList");
-            var next = Find<Button>(window, "MapReplayNext");
-            var previous = Find<Button>(window, "MapReplayPrevious");
-            var payload = Find<SelectableTextBlock>(window, "MapReplayPayload");
-            for (int attempt = 0; !next.IsEnabled && attempt < 100; attempt++) await Task.Delay(20);
-            var graph = window.GetVisualDescendants().OfType<MapReplayGraphView>().Single();
-            var first = Highlighted(graph);
-            if (list.SelectedIndex != 0 || payload.Text?.Contains("41", StringComparison.Ordinal) != true)
-                throw new InvalidOperationException("PCAPNGの先頭パケットを表示できません。");
+            CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled &&
+                !_captureStart.IsEnabled && !_captureOpen.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
+                _captureLiveBody.IsVisible, "キャプチャ中の操作状態が正しくありません。");
+
+            _captureStop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await fake.ConversionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            CheckCaptureSmoke(_captureStage == CaptureStage.Finalizing && !_captureStop.IsEnabled &&
+                !_packetReplay.Toolbar.IsEnabled && _captureLiveBody.IsVisible, "保存中に再生が有効です。");
+            fake.AllowConversion.TrySetResult();
+            await record.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var list = FindReplayControl<ListBox>("MapReplayPacketList");
+            var play = FindReplayControl<Button>("MapReplayPlay");
+            var next = FindReplayControl<Button>("MapReplayNext");
+            var previous = FindReplayControl<Button>("MapReplayPrevious");
+            var payload = FindReplayControl<SelectableTextBlock>("MapReplayPayload");
+            var filter = FindReplayControl<ComboBox>("MapReplayScope");
+            var graph = this.GetVisualDescendants().OfType<MapReplayGraphView>().Single();
+            var first = HighlightedReplayLine(graph);
+            CheckCaptureSmoke(_captureStage == CaptureStage.Idle && _packetReplay.Body.IsVisible &&
+                !_captureLiveBody.IsVisible && _packetReplay.Toolbar.IsEnabled && play.IsEnabled &&
+                next.IsEnabled && !previous.IsEnabled && list.SelectedIndex == 0 &&
+                payload.Text?.Contains("41", StringComparison.Ordinal) == true,
+                "停止・保存後に同じ画面で再生やコマ送りができません。");
             next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (list.SelectedIndex != 1 || payload.Text?.Contains("42", StringComparison.Ordinal) != true ||
-                ReferenceEquals(first, Highlighted(graph)))
-                throw new InvalidOperationException("コマ送りで一覧と本文が同期しません。");
+            CheckCaptureSmoke(list.SelectedIndex == 1 && payload.Text?.Contains("42", StringComparison.Ordinal) == true &&
+                !ReferenceEquals(first, HighlightedReplayLine(graph)), "コマ送りで一覧と本文が同期しません。");
             previous.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (list.SelectedIndex != 0 || !ReferenceEquals(first, Highlighted(graph)))
-                throw new InvalidOperationException("前のパケットと通信線に戻れません。");
-            var filter = Find<ComboBox>(window, "MapReplayScope");
-            filter.SelectedIndex = 2;
-            if (list.ItemCount != 1 || list.SelectedIndex != 0 || next.IsEnabled)
-                throw new InvalidOperationException("表示セットで記録済みのEXEに絞れません。");
+            CheckCaptureSmoke(list.SelectedIndex == 0 && ReferenceEquals(first, HighlightedReplayLine(graph)),
+                "前のパケットと通信線に戻れません。");
+            filter.SelectedItem = filter.Items.Single(item => item?.ToString() == "セット: " + replaySet);
+            CheckCaptureSmoke(list.ItemCount == 1 && list.SelectedIndex == 0 && !next.IsEnabled,
+                "表示セットで記録済みのEXEに絞れません。");
+
+            _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckCaptureSmoke(_captureLiveBody.IsVisible && !_packetReplay.Body.IsVisible &&
+                !_packetReplay.Toolbar.IsEnabled, "同じ画面のライブ表示へ戻れません。");
+            _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckCaptureSmoke(_packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
+                "記録の選択を保持して再表示できません。");
         }
-        finally { window.Close(); }
+        finally
+        {
+            RequestCaptureStop();
+            fake.AllowConversion.TrySetResult();
+            await record;
+            SetReplayVisible(false);
+            _preferences.Groups.Remove(replaySet);
+        }
+    }
 
-        static Avalonia.Controls.Shapes.Path Highlighted(MapReplayGraphView view) =>
-            view.Children.OfType<Avalonia.Controls.Shapes.Path>().Single(stroke => stroke.StrokeThickness == 3.5);
+    private T FindReplayControl<T>(string id) where T : Control
+    {
+        var replayControls = _packetReplay.Body.GetVisualDescendants()
+            .Concat(_packetReplay.Toolbar.GetVisualDescendants());
+        return replayControls.OfType<T>().Single(control => AutomationProperties.GetAutomationId(control) == id);
+    }
 
-        static T Find<T>(Window window, string id) where T : Control => window.GetVisualDescendants().OfType<T>()
-            .Single(control => AutomationProperties.GetAutomationId(control) == id);
+    private static void CheckCaptureSmoke(bool condition, string reason)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException(reason);
+        }
+    }
+
+    private static Avalonia.Controls.Shapes.Path HighlightedReplayLine(MapReplayGraphView view) =>
+        view.Children.OfType<Avalonia.Controls.Shapes.Path>().Single(stroke => stroke.StrokeThickness == 3.5);
+
+    private sealed class SyntheticCaptureRunner : ICommandRunner
+    {
+        private string? _etl;
+        internal TaskCompletionSource ConversionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource AllowConversion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<CommandResult> RunAsync(ProcessCommand command, TimeSpan timeout, CancellationToken stop,
+            bool captureOutput, int maxOutputCharacters, bool stopProcessOnCancellation)
+        {
+            string message = "";
+            // Pktmonの応答と生成ファイルだけを模擬する。実際の通信には触れない。
+            switch (command.Arguments[0])
+            {
+                case "status":
+                    message = _etl is null ? "Packet Monitor is not running." : "Log file: " + _etl;
+                    break;
+                case "filter":
+                    message = "No packet filters are specified.";
+                    break;
+                case "start":
+                    _etl = command.Arguments[7];
+                    File.WriteAllBytes(_etl, [1]);
+                    break;
+                case "stop":
+                    _etl = null;
+                    break;
+                case "etl2pcap":
+                    ConversionStarted.TrySetResult();
+                    await AllowConversion.Task.WaitAsync(timeout, stop);
+                    string file = command.Arguments[3];
+                    WriteReplayFixture(file);
+                    long stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1).UtcTicks;
+                    var owner = new MapReplayOwnerEvent(stamp, "UDP", "192.0.2.1", 1234, "192.0.2.2", 5678,
+                        true, 42, stamp - 1, "Sampler.exe", @"C:\Demo\Sampler.exe");
+                    File.WriteAllText(file + ".owners.jsonl",
+                        System.Text.Json.JsonSerializer.Serialize(owner, MapPacketOwnershipJson.Default.MapReplayOwnerEvent));
+                    break;
+                default:
+                    throw new InvalidOperationException("予期しないコマンドです。");
+            }
+            return new CommandResult(0, message, "");
+        }
+
+        public void Launch(ProcessCommand command) => throw new NotSupportedException();
     }
 
     private static void WriteReplayFixture(string path)

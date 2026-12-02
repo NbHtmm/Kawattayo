@@ -11,7 +11,7 @@ using Avalonia.Threading;
 namespace ShareFileWatch;
 
 /// @brief 保存された通信だけを再生し、パケットをネットワークへ再送信しない。
-internal sealed class MapPacketReplayWindow : Window
+internal sealed class MapPacketReplayView
 {
     private sealed record Scope(string Label, Func<MapReplayRow, bool> Include)
     {
@@ -19,7 +19,12 @@ internal sealed class MapPacketReplayWindow : Window
     }
 
     private static readonly FilePickerFileType Captures = new("PCAPNG") { Patterns = ["*.pcapng"] };
-    private readonly IReadOnlyList<MapReplaySet> _sets;
+    private readonly Window _owner;
+    private readonly Func<IReadOnlyList<MapReplaySet>> _getSets;
+    internal Control Body { get; }
+    internal WrapPanel Toolbar { get; }
+    internal bool HasRecording => _recording is not null;
+    internal string Status => _status.Text ?? "";
     private readonly ComboBox _filter = new() { Width = 255, MaxDropDownHeight = 350, IsEnabled = false };
     private readonly ListBox _packets = new();
     private readonly MapReplayGraphView _graph = new();
@@ -40,16 +45,10 @@ internal sealed class MapPacketReplayWindow : Window
     private bool _refresh;
     private bool _closed;
 
-    internal MapPacketReplayWindow(string? initialPath = null, IReadOnlyList<MapReplaySet>? sets = null)
+    internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets)
     {
-        _sets = sets ?? [];
-        Title = "通信マップ · 記録再生";
-        Width = 1220;
-        Height = 800;
-        MinWidth = 775;
-        MinHeight = 540;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        AutomationProperties.SetAutomationId(this, "MapPacketReplayWindow");
+        _owner = owner;
+        _getSets = getSets;
         AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
         AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
         AutomationProperties.SetAutomationId(_next, "MapReplayNext");
@@ -58,9 +57,6 @@ internal sealed class MapPacketReplayWindow : Window
         AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
 
-        var open = new Button { Content = "記録を開く…" };
-        AutomationProperties.SetAutomationId(open, "MapReplayOpen");
-        open.Click += async (_, _) => await PickFiles();
         _play.Click += (_, _) => TogglePlayback();
         _previous.Click += (_, _) => { StopPlayback(); Seek(_index - 1); };
         _next.Click += (_, _) => { StopPlayback(); Seek(_index + 1); };
@@ -75,7 +71,7 @@ internal sealed class MapPacketReplayWindow : Window
         _graph.FlowClicked += ShowNearestPacket;
 
         var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
-        top.Children.Add(open);
+        Toolbar = top;
         top.Children.Add(_previous);
         top.Children.Add(_play);
         top.Children.Add(_next);
@@ -118,22 +114,12 @@ internal sealed class MapPacketReplayWindow : Window
         Add(detail, 0, 2);
 
         var layout = new DockPanel { Margin = new Thickness(14) };
-        DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(_status, Dock.Bottom);
-        top.Margin = new Thickness(0, 0, 0, 8);
         _status.Margin = new Thickness(0, 8, 0, 0);
-        layout.Children.Add(top);
         layout.Children.Add(_status);
         layout.Children.Add(grid);
-        Content = layout;
-        Closed += (_, _) =>
-        {
-            _closed = true;
-            StopPlayback();
-            _load?.Cancel();
-        };
-        if (initialPath is not null)
-            Opened += async (_, _) => await LoadFiles(() => MapReplaySession.ExpandPath(initialPath));
+        Body = layout;
+        AutomationProperties.SetAutomationId(layout, "MapReplayBody");
 
         void Add(Control item, int row, int column)
         {
@@ -143,27 +129,43 @@ internal sealed class MapPacketReplayWindow : Window
         }
     }
 
-    private async Task PickFiles()
+    internal async Task<(bool Loaded, string? Error)> PickFiles()
     {
         try
         {
-            var selected = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            var selected = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
                 Title = "通信記録を開く（分割された PCAPNG は複数選択）",
                 AllowMultiple = true,
                 FileTypeFilter = [Captures]
             });
-            if (selected.Count == 0) return;
+            // キャンセルでライブ表示や読み込み済みの記録を切り替えない。
+            if (selected.Count == 0)
+            {
+                return (false, null);
+            }
             var files = selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
-            await LoadFiles(() => files);
+            bool loaded = await LoadFiles(() => files);
+            return (loaded, loaded || _closed ? null : Status);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
-            _status.Text = "記録の選択に失敗しました: " + e.Message;
+            return (false, "記録の選択に失敗しました: " + e.Message);
         }
     }
 
-    private async Task LoadFiles(Func<string[]> getFiles)
+    internal Task<bool> OpenSaved(string path) => LoadFiles(() => MapReplaySession.ExpandPath(path));
+
+    internal void Close()
+    {
+        _closed = true;
+        StopPlayback();
+        _load?.Cancel();
+    }
+
+    internal void Pause() => StopPlayback();
+
+    private async Task<bool> LoadFiles(Func<string[]> getFiles)
     {
         StopPlayback();
         _load?.Cancel();
@@ -173,15 +175,24 @@ internal sealed class MapPacketReplayWindow : Window
         try
         {
             var recording = await Task.Run(() => MapReplaySession.Load(getFiles(), cancellation.Token), cancellation.Token);
-            if (_closed || cancellation.IsCancellationRequested) return;
+            // 閉じた画面へ古い読み込み結果を反映しない。
+            if (_closed || cancellation.IsCancellationRequested)
+            {
+                return false;
+            }
             _recording = recording;
             ResetScopes();
+            return true;
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             if (!_closed && !cancellation.IsCancellationRequested)
                 _status.Text = "通信記録を読み込めません: " + e.Message;
+            return false;
         }
         finally
         {
@@ -198,7 +209,7 @@ internal sealed class MapPacketReplayWindow : Window
             .OrderBy(owner => owner.Name, StringComparer.OrdinalIgnoreCase).ThenBy(owner => owner.Pid);
         foreach (var owner in owners)
             scopes.Add(new(owner.Label, row => row.SourceOwner?.Key == owner.Key || row.DestinationOwner?.Key == owner.Key));
-        foreach (var set in _sets)
+        foreach (var set in _getSets())
             scopes.Add(new("セット: " + set.Name, row => row.Matches(set)));
         _filter.ItemsSource = scopes;
         _filter.IsEnabled = scopes.Count > 1;
