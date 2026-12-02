@@ -141,8 +141,9 @@ internal sealed partial class CommunicationMapWindow
         // 初期化でペインが未構築の場合は、後の組み立てで同じ設定を反映する。
         if (_historyPane is not null)
         {
-            _historyPane.IsVisible = display.ShowTimeline;
+            _historyPane.IsVisible = !_showingReplay && display.ShowTimeline;
         }
-        Render(true);
+        if (_showingReplay) RefreshReplayTopology(reset: true);
+        else Render(true);
     }
 }

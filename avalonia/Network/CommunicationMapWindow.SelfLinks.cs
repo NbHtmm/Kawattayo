@@ -71,7 +71,12 @@ internal sealed partial class CommunicationMapWindow
         var pointed = _mapDrag is null && _selfPointer is { } pointer && this.TranslatePoint(pointer, _canvas) is { } point
             ? _selfPins.Values.FirstOrDefault(pin => Math.Abs(pin.Center.X - point.X) <= 6 &&
                 Math.Abs(pin.Center.Y - point.Y) <= 6) : null;
-        IReadOnlyList<SelfWire> wires = pointed is null ? [] : pointed.Wires;
+        IReadOnlyList<SelfWire> wires;
+        if (_showingReplay)
+            wires = _selfPins.Values.SelectMany(pin => pin.Wires)
+                .Where(wire => wire.Key == _replaySelected).DistinctBy(wire => wire.Key).ToArray();
+        else
+            wires = pointed is null ? [] : pointed.Wires;
         if (_selfOverlay.Children.Count == wires.Count && wires.Select((wire, i) => (wire, i)).All(item =>
                 _selfOverlay.Children[item.i] is Polyline line && line.Points.SequenceEqual(item.wire.Path) &&
                 Equals(line.Stroke, SelfWireBrush(item.wire))))
@@ -79,9 +84,13 @@ internal sealed partial class CommunicationMapWindow
 
         _selfOverlay.Children.Clear();
         foreach (var wire in wires)
-            _selfOverlay.Children.Add(new Polyline { Points = wire.Path, Stroke = SelfWireBrush(wire), StrokeThickness = 2.35,
+            _selfOverlay.Children.Add(new Polyline { Points = wire.Path, Stroke = SelfWireBrush(wire), StrokeThickness = _showingReplay ? 4 : 2.35,
                 StrokeJoin = PenLineJoin.Round, IsHitTestVisible = false });
     }
 
-    private IBrush SelfWireBrush(SelfWire wire) => _idleSelfWires.Contains(wire.Key) ? MapBrush(Muted) : ProtocolBrush(wire.Protocol);
+    private IBrush SelfWireBrush(SelfWire wire)
+    {
+        if (_showingReplay && wire.Key == _replaySelected) return MapBrush(SelectionColor);
+        return _idleSelfWires.Contains(wire.Key) ? MapBrush(Muted) : ProtocolBrush(wire.Protocol);
+    }
 }

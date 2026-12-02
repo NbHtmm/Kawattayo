@@ -34,9 +34,12 @@ internal sealed class MapPacketReplayView
     internal string Status => _status.Text ?? "";
     private readonly ComboBox _filter = new() { Width = 255, MaxDropDownHeight = 350, IsEnabled = false };
     private readonly ListBox _packets = new();
-    private readonly MapReplayGraphView _graph = new();
+    private MapReplayTopology _topology = new([]);
+    internal event Action? TopologyChanged;
+    internal MapReplayTopology Topology => _topology;
+    internal int PacketIndex => _index;
+    internal string? CurrentFlow => _index >= 0 && _filtered[_index].FlowKey is { Length: > 0 } key ? key : null;
     private readonly TextBlock _status = new() { Text = "PCAPNG を開いてください。", TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _diagramSummary = new() { Text = "通信図", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _current = new() { Text = "パケットを選択してください。", TextWrapping = TextWrapping.Wrap };
     private readonly SelectableTextBlock _payload = new() { FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.NoWrap };
     private readonly Button _play = new() { Content = "▶ 再生", IsEnabled = false };
@@ -78,7 +81,6 @@ internal sealed class MapPacketReplayView
             StopPlayback();
             Seek(_packets.SelectedIndex, scroll: false);
         };
-        _graph.FlowClicked += ShowNearestPacket;
 
         var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
         Toolbar = top;
@@ -87,14 +89,6 @@ internal sealed class MapPacketReplayView
         top.Children.Add(_next);
         top.Children.Add(_filter);
         top.Children.Add(_reloadMessages);
-
-        var graphHost = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(_diagramSummary, Dock.Top);
-        _diagramSummary.Margin = new Thickness(0, 0, 0, 6);
-        graphHost.Children.Add(_diagramSummary);
-        graphHost.Children.Add(new ScrollViewer { Content = _graph,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
 
         var listHost = new DockPanel { LastChildFill = true };
         var packetHeading = new TextBlock { Text = "パケット一覧", Margin = new Thickness(0, 0, 0, 6) };
@@ -112,21 +106,19 @@ internal sealed class MapPacketReplayView
         detail.Children.Add(heading);
         detail.Children.Add(new TabControl { SelectedIndex = 0, ItemsSource = new[]
         {
-            new TabItem { Header = "デコード", Content = new ScrollViewer { Content = _decoded } },
-            new TabItem { Header = "16進／ASCII", Content = new ScrollViewer { Content = _payload,
+            new TabItem { Header = ReplayTabHeader("デコード"), Content = new ScrollViewer { Content = _decoded } },
+            new TabItem { Header = ReplayTabHeader("16進／ASCII"), Content = new ScrollViewer { Content = _payload,
                 HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto } },
         } });
         _decoded.Text = "パケットを選択してください。";
 
-        var grid = new Grid { RowDefinitions = new RowDefinitions("3*,5,2*"), ColumnDefinitions = new ColumnDefinitions("3*,5,2*") };
-        Add(graphHost, 0, 0);
-        Add(listHost, 2, 0);
-        Add(new GridSplitter { ResizeDirection = GridResizeDirection.Rows }, 1, 0);
-        var vertical = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
-        Grid.SetRowSpan(vertical, 3);
-        Add(vertical, 0, 1);
-        Grid.SetRowSpan(detail, 3);
-        Add(detail, 0, 2);
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3*,6,2*") };
+        grid.Children.Add(listHost);
+        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
+        Grid.SetColumn(splitter, 1);
+        grid.Children.Add(splitter);
+        Grid.SetColumn(detail, 2);
+        grid.Children.Add(detail);
 
         var layout = new DockPanel { Margin = new Thickness(14) };
         DockPanel.SetDock(_status, Dock.Bottom);
@@ -137,13 +129,12 @@ internal sealed class MapPacketReplayView
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
         AutomationProperties.SetAutomationId(layout, "MapReplayBody");
 
-        void Add(Control item, int row, int column)
-        {
-            Grid.SetRow(item, row);
-            Grid.SetColumn(item, column);
-            grid.Children.Add(item);
-        }
     }
+
+    private static TextBlock ReplayTabHeader(string text) => new()
+    {
+        Text = text, Classes = { "map-muted" }
+    };
 
     internal async Task<(bool Loaded, string? Error)> PickFiles(bool folders = false)
     {
@@ -303,7 +294,7 @@ internal sealed class MapPacketReplayView
         _flowIndices = _filtered.Select((row, index) => (Key: row.FlowKey, Index: index))
             .Where(entry => entry.Key.Length != 0).GroupBy(entry => entry.Key)
             .ToDictionary(group => group.Key, group => group.Select(entry => entry.Index).ToArray(), StringComparer.Ordinal);
-        _graph.SetRows(_filtered);
+        _topology = new MapReplayTopology(_filtered);
         _refresh = true;
         try
         {
@@ -336,7 +327,6 @@ internal sealed class MapPacketReplayView
             _current.Text = _filtered.Length == 0 ? "対象パケットがありません。" : "パケットを選択してください。";
             _payload.Text = "";
             _decoded.Text = "パケットを選択してください。";
-            _graph.ShowFlow(null);
         }
         else
         {
@@ -353,14 +343,11 @@ internal sealed class MapPacketReplayView
                 $"取得 {packet.CapturedLength} / 元 {packet.OriginalLength} byte";
             _payload.Text = Hex(packet);
             ShowDecoded(packet);
-            _graph.ShowFlow(row.FlowKey);
         }
-        _diagramSummary.Text = $"通信図 · 表示 {_graph.VisibleFlows:N0} / {_graph.TotalFlows:N0} 本" +
-            (_graph.TotalFlows > _graph.VisibleFlows ? " · 現在のパケットの線は優先表示" : "") +
-            " · 黄: 現在のパケット";
         _previous.IsEnabled = _index > 0;
         _next.IsEnabled = _index + 1 < _filtered.Length;
         _play.IsEnabled = _filtered.Length > 1;
+        TopologyChanged?.Invoke();
     }
 
     internal async Task ReloadMessages(string directory, bool showStatus = true)
@@ -411,12 +398,18 @@ internal sealed class MapPacketReplayView
         _decoded.Text = result.ToString();
     }
 
-    private void ShowNearestPacket(string key)
+    internal void ShowNearestPacket(string key)
     {
         if (!_flowIndices.TryGetValue(key, out var indices)) return;
         StopPlayback();
         int at = Array.BinarySearch(indices, _index);
-        if (at < 0) at = Math.Max(0, ~at - 1);
+        if (at < 0)
+        {
+            int insertion = ~at;
+            if (insertion == 0) at = 0;
+            else if (insertion == indices.Length) at = indices.Length - 1;
+            else at = _index - indices[insertion - 1] <= indices[insertion] - _index ? insertion - 1 : insertion;
+        }
         Seek(indices[at]);
     }
 

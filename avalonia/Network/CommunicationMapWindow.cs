@@ -50,11 +50,12 @@ internal sealed partial class CommunicationMapWindow : Window
             _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
         }
         _packetReplay = new MapPacketReplayView(this, GetReplaySets);
-        SetReplayVisible(false);
+        _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
         Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commands.ToArray());
+        SetReplayVisible(false);
         ApplyDisplayPreferences();
         UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
@@ -137,9 +138,11 @@ internal sealed partial class CommunicationMapWindow : Window
         AutomationProperties.SetAutomationId(_status, "MapStatus");
 
         var split = new Grid { ColumnDefinitions = new("182,8,*,8,236") };
-        AddColumn(split, ProcessPane(), 0);
+        var processes = ProcessPane();
+        var details = DetailPane();
+        AddColumn(split, processes, 0);
         AddColumn(split, GraphPane(), 2);
-        AddColumn(split, DetailPane(), 4);
+        AddColumn(split, details, 4);
 
         _timeline.Background = Brushes.Transparent;
         _timeline.FontFamily = new FontFamily("Consolas, Yu Gothic UI");
@@ -152,16 +155,33 @@ internal sealed partial class CommunicationMapWindow : Window
         _status.Classes.Add("map-muted");
         _status.Margin = new Thickness(2, 2, 0, 5);
         var panel = new Grid { RowDefinitions = new("Auto,Auto,*,Auto,Auto") };
-        SetRow(panel, Card(toolbar), 0);
+        _liveToolbar = Card(toolbar);
+        SetRow(panel, _liveToolbar, 0);
         SetRow(panel, _status, 1);
         SetRow(panel, split, 2);
         SetRow(panel, _historyPane, 3);
         SetRow(panel, _gateways, 4);
-        _captureLiveBody = panel;
-        var shell = new Grid { RowDefinitions = new("Auto,*"), Margin = new Thickness(8, 5, 8, 5) };
+        var shell = new Grid { RowDefinitions = new("Auto,*,0,0"), Margin = new Thickness(8, 5, 8, 5) };
         SetRow(shell, BuildCaptureCommands(), 0);
         SetRow(shell, panel, 1);
-        SetRow(shell, _packetReplay.Body, 1);
+        var replaySplitter = new GridSplitter { ResizeDirection = GridResizeDirection.Rows, IsVisible = false };
+        SetRow(shell, replaySplitter, 2);
+        SetRow(shell, _packetReplay.Body, 3);
+
+        _setReplayPanelLayout = replay =>
+        {
+            _liveToolbar.IsVisible = _status.IsVisible = _gateways.IsVisible =
+                processes.IsVisible = details.IsVisible = !replay;
+            _historyPane.IsVisible = !replay && _preferences.Display.ShowTimeline;
+            int[] widths = replay ? [0, 0, 0, 0] : [182, 8, 8, 236];
+            int[] columns = [0, 1, 3, 4];
+            for (int i = 0; i < columns.Length; i++)
+                split.ColumnDefinitions[columns[i]].Width = new GridLength(widths[i]);
+            replaySplitter.IsVisible = replay;
+            shell.RowDefinitions[2].Height = new GridLength(replay ? 6 : 0);
+            shell.RowDefinitions[3].Height = replay ? new GridLength(0.8, GridUnitType.Star) : new GridLength(0);
+            _updateScopeHeadings?.Invoke();
+        };
         return shell;
     }
 
@@ -249,7 +269,7 @@ internal sealed partial class CommunicationMapWindow : Window
 
     private void Render(bool force = false, bool reset = false)
     {
-        if (_snapshot is not { } data || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true)
+        if (_showingReplay || _snapshot is not { } data || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true)
         {
             return;
         }

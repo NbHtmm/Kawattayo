@@ -60,7 +60,8 @@ internal sealed partial class CommunicationMapWindow
             {
                 UpdateObservationStatus();
             }
-            Render(true);
+            if (_showingReplay) RefreshReplayTopology(reset: true);
+            else Render(true);
         };
     }
 
@@ -155,7 +156,8 @@ internal sealed partial class CommunicationMapWindow
         _scopeBackdrop = backdrop;
         void UpdateScopes()
         {
-            bool showRemote = _externalToggle.IsChecked == true;
+            bool showRemote = ShowExternalZone;
+            if (local.Child is TextBlock label) label.Text = _showingReplay ? "記録した端点" : "内部（このPC）";
             remote.IsVisible = showRemote;
             scope.ColumnDefinitions[1].Width = showRemote ? GridLength.Star : new GridLength(0);
             UpdateScopeLayout(_externalZoneStart);
@@ -189,6 +191,15 @@ internal sealed partial class CommunicationMapWindow
         AddLegend(legend, "灰色＝通信休止・過去の接続", Muted);
         AddLegend(legend, "S / C 推定した役割", Muted);
         AddLegend(legend, "紫枠＝別ホスト", RemoteScopeColor);
+        var replayLegend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal, IsVisible = false };
+        AddLegend(replayLegend, "強調線・矢印＝選択したパケットとその向き", SelectionColor);
+        AddLegend(replayLegend, "ほかの線＝ここまでに記録された通信", Muted);
+        _updateScopeHeadings = () =>
+        {
+            UpdateScopes();
+            legend.IsVisible = !_showingReplay;
+            replayLegend.IsVisible = _showingReplay;
+        };
         var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
         var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,
             Children = { SectionTitle("接続トポロジー"), _mapCount } };
@@ -196,7 +207,7 @@ internal sealed partial class CommunicationMapWindow
         SetRow(panel, heading, 0);
         SetRow(panel, view, 1);
         SetRow(panel, _traceStrip, 2);
-        SetRow(panel, legend, 3);
+        SetRow(panel, new Grid { Children = { legend, replayLegend } }, 3);
         return Card(panel);
     }
 
@@ -207,7 +218,7 @@ internal sealed partial class CommunicationMapWindow
     private void UpdateScopeLayout(int boundary)
     {
         _externalZoneStart = boundary;
-        _localScopeColumn.Width = _externalToggle.IsChecked == true ? new GridLength(boundary) : GridLength.Star;
+        _localScopeColumn.Width = ShowExternalZone ? new GridLength(boundary) : GridLength.Star;
         _scopeBackdrop?.InvalidateVisual();
         UpdateBoundaryGrip();
     }
@@ -266,7 +277,7 @@ internal sealed partial class CommunicationMapWindow
             var area = new Rect(Bounds.Size);
             context.FillRectangle(_owner.MapBrush(LocalZone), area);
             int boundary = _owner._externalZoneStart;
-            if (_owner._externalToggle.IsChecked == true && boundary > 0 && area.Width > boundary)
+            if (_owner.ShowExternalZone && boundary > 0 && area.Width > boundary)
             {
                 context.FillRectangle(_owner.MapBrush(RemoteZone), new Rect(boundary, 0, area.Width - boundary, area.Height));
                 context.DrawLine(new Pen(_owner.MapBrush(RemoteScopeColor)), new Point(boundary + .5, 0), new Point(boundary + .5, area.Height));

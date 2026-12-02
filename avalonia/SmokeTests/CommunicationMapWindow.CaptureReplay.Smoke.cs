@@ -13,12 +13,13 @@ internal sealed partial class CommunicationMapWindow
     private async Task VerifyCaptureReplayEntryPointsForSmoke(string directory)
     {
         SetCaptureState(CaptureStage.Idle);
-        CheckCaptureSmoke(_captureLiveBody!.IsVisible && !_packetReplay.Body.IsVisible &&
+        CheckCaptureSmoke(_liveToolbar!.IsVisible && !_packetReplay.Body.IsVisible &&
             _captureStart.IsEnabled && !_captureStop.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
             _captureOwners.IsChecked != true, "初期状態がライブではないか、記録前の操作が有効です。");
 
         string root = Path.Combine(directory, "synthetic-map-capture");
         var fake = new SyntheticCaptureRunner();
+        double liveZoom = _zoom;
         const string testExe = @"C:\Demo\Sampler.exe";
         const string replaySet = "再生試験セット";
         _preferences.Groups.Add(replaySet, [testExe]);
@@ -36,12 +37,12 @@ internal sealed partial class CommunicationMapWindow
         {
             CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled &&
                 !_captureStart.IsEnabled && !_captureOpen.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
-                _captureLiveBody.IsVisible, "キャプチャ中の操作状態が正しくありません。");
+                _liveToolbar.IsVisible, "キャプチャ中の操作状態が正しくありません。");
 
             _captureStop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await fake.ConversionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             CheckCaptureSmoke(_captureStage == CaptureStage.Finalizing && !_captureStop.IsEnabled &&
-                !_packetReplay.Toolbar.IsEnabled && _captureLiveBody.IsVisible, "保存中に再生が有効です。");
+                !_packetReplay.Toolbar.IsEnabled && _liveToolbar.IsVisible, "保存中に再生が有効です。");
             fake.AllowConversion.TrySetResult();
             await record.WaitAsync(TimeSpan.FromSeconds(10));
             string saved = Directory.EnumerateDirectories(root).Single();
@@ -62,28 +63,31 @@ internal sealed partial class CommunicationMapWindow
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var payload = FindReplayControl<SelectableTextBlock>("MapReplayPayload");
             var filter = FindReplayControl<ComboBox>("MapReplayScope");
-            var graph = this.GetVisualDescendants().OfType<MapReplayGraphView>().Single();
-            var first = HighlightedReplayLine(graph);
+            var first = _replaySelected;
+            CheckCaptureSmoke(first is not null && SharedCanvasShowsReplay(first) && _displayRoutes.Count == 1,
+                "記録の先頭だけが共通トポロジーに表示されません。");
             CheckCaptureSmoke(_captureStage == CaptureStage.Idle && _packetReplay.Body.IsVisible &&
-                !_captureLiveBody.IsVisible && _packetReplay.Toolbar.IsEnabled && play.IsEnabled &&
+                !_liveToolbar.IsVisible && _packetReplay.Toolbar.IsEnabled && play.IsEnabled &&
                 next.IsEnabled && !previous.IsEnabled && list.SelectedIndex == 0 &&
                 payload.Text?.Contains("41", StringComparison.Ordinal) == true,
                 "停止・保存後に同じ画面で再生やコマ送りができません。");
             next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(list.SelectedIndex == 1 && payload.Text?.Contains("42", StringComparison.Ordinal) == true &&
-                !ReferenceEquals(first, HighlightedReplayLine(graph)), "コマ送りで一覧と本文が同期しません。");
+                _replaySelected is { } second && first != second && SharedCanvasShowsReplay(second) && _displayRoutes.Count == 2,
+                "コマ送りで一覧・本文・共通トポロジーが同期しません。");
             previous.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            CheckCaptureSmoke(list.SelectedIndex == 0 && ReferenceEquals(first, HighlightedReplayLine(graph)),
+            CheckCaptureSmoke(list.SelectedIndex == 0 && first == _replaySelected && _displayRoutes.Count == 1,
                 "前のパケットと通信線に戻れません。");
             filter.SelectedItem = filter.Items.Single(item => item?.ToString() == "セット: " + replaySet);
             CheckCaptureSmoke(list.ItemCount == 1 && list.SelectedIndex == 0 && !next.IsEnabled,
                 "表示セットで記録済みのEXEに絞れません。");
 
+            SetZoom(1.18);
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            CheckCaptureSmoke(_captureLiveBody.IsVisible && !_packetReplay.Body.IsVisible &&
+            CheckCaptureSmoke(_zoom == liveZoom && _liveToolbar.IsVisible && !_packetReplay.Body.IsVisible &&
                 !_packetReplay.Toolbar.IsEnabled, "同じ画面のライブ表示へ戻れません。");
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            CheckCaptureSmoke(_packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
+            CheckCaptureSmoke(_zoom == 1.18 && _packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
                 "記録の選択を保持して再表示できません。");
             await VerifyMultipleCaptureFoldersForSmoke(directory, list, filter);
             var definitions = Directory.CreateDirectory(Path.Combine(directory, "definition-fixture"));
@@ -102,6 +106,17 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(decoded.Text?.Contains("DemoMessage", StringComparison.Ordinal) == true &&
                 decoded.Text?.Contains("code = 65", StringComparison.Ordinal) == true,
                 "登録したメッセージ名と値が通信マップに表示されません。");
+            SetCaptureStatus("");
+            FitMap();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var content = (Control)Content!;
+            using (var image = new Avalonia.Media.Imaging.RenderTargetBitmap(
+                new Avalonia.PixelSize((int)Math.Ceiling(content.Bounds.Width), (int)Math.Ceiling(content.Bounds.Height))))
+            {
+                image.Render(content);
+                image.Save(Path.Combine(directory, "communication-map-replay-topology.png"),
+                    Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+            }
             next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(decoded.Text?.Contains("一致しません", StringComparison.Ordinal) == true,
                 "一致しないパケットにもデコード結果が表示されています。");
@@ -148,8 +163,9 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private static Avalonia.Controls.Shapes.Path HighlightedReplayLine(MapReplayGraphView view) =>
-        view.Children.OfType<Avalonia.Controls.Shapes.Path>().Single(stroke => stroke.StrokeThickness == 3.5);
+    private bool SharedCanvasShowsReplay(string key) =>
+        this.GetVisualDescendants().Contains(_canvas) && _edgeHits.ContainsValue(key) &&
+        _canvas.Children.OfType<Avalonia.Controls.Shapes.Polyline>().Any(line => line.StrokeThickness == 4);
 
     private sealed class SyntheticCaptureRunner : ICommandRunner
     {

@@ -22,7 +22,8 @@ internal sealed partial class CommunicationMapWindow
     private readonly CheckBox _captureOwners = new() { Content = "ETWも記録する（EXEとの照合）" };
     private readonly Expander _captureOptions = new() { Header = "キャプチャ設定" };
     private readonly MapPacketReplayView _packetReplay;
-    private Control? _captureLiveBody;
+    private Control? _liveToolbar;
+    private Action<bool>? _setReplayPanelLayout;
     private TrialPacketCapture? _activeCapture;
     private CaptureStage _captureStage;
     private bool _showingReplay;
@@ -42,6 +43,9 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(_captureStart, "管理者権限で、このPCの観測可能なパケットを記録します。通信本文が含まれる場合があります。");
         _captureStart.Click += async (_, _) => await StartFullCapture(WindowsCommandRunner.Shared,
             Path.Combine(AppContext.BaseDirectory, "captures"));
+        _packetReplay.Toolbar.Children.Add(ActionButton("−", () => SetZoom(_zoom / 1.15)));
+        _packetReplay.Toolbar.Children.Add(ActionButton("＋", () => SetZoom(_zoom * 1.15)));
+        _packetReplay.Toolbar.Children.Add(ActionButton("全体表示", FitMap));
         _captureStop.Click += (_, _) => RequestCaptureStop();
         _captureOpen.Click += async (_, _) => await OpenPacketRecording();
         _captureFolders.Click += async (_, _) => await OpenPacketRecording(folders: true);
@@ -74,16 +78,29 @@ internal sealed partial class CommunicationMapWindow
     /// @brief ライブの選択・ズームを残したまま、同じウィンドウの表示だけ切り替える。
     private void SetReplayVisible(bool show)
     {
-        _showingReplay = show && _packetReplay.HasRecording;
-        if (!_showingReplay)
+        bool replay = show && _packetReplay.HasRecording;
+        bool changing = replay != _showingReplay;
+        if (changing)
         {
-            _packetReplay.Pause();
+            EndMapDrag();
+            SaveTopologyViewport();
         }
-        _packetReplay.Body.IsVisible = _showingReplay;
-        if (_captureLiveBody is not null)
+        _showingReplay = replay;
+        if (!replay) _packetReplay.Pause();
+        _packetReplay.Body.IsVisible = replay;
+        _setReplayPanelLayout?.Invoke(replay);
+        if (replay)
         {
-            _captureLiveBody.IsVisible = !_showingReplay;
+            _traceWork?.Cancel();
+            RefreshReplayTopology();
         }
+        else if (changing)
+        {
+            if (_snapshot is not null) Render(force: true);
+            else DrawGraph(new MapGraph([], [], 0), reset: false);
+            _ = QueueTrace();
+        }
+        if (changing) RestoreTopologyViewport();
         SetCaptureState(_captureStage);
     }
 

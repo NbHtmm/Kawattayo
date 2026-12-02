@@ -26,7 +26,7 @@ internal sealed partial class CommunicationMapWindow
     private async Task QueueTrace()
     {
         long now = Environment.TickCount64;
-        if (_closed || _paused || !_preferences.Display.TraceVisibleHosts || _graph is not { } graph || _traceWork is not null ||
+        if (_closed || _showingReplay || _paused || !_preferences.Display.TraceVisibleHosts || _graph is not { } graph || _traceWork is not null ||
             _externalToggle.IsChecked != true || now < _nextTraceTick)
         {
             return;
@@ -130,6 +130,7 @@ internal sealed partial class CommunicationMapWindow
         _traceMarkers.Clear();
         _traceStrip.Children.Clear();
         _traceStrip.IsVisible = false;
+        if (_showingReplay) return;
         var (edge, target) = TraceSelection();
         if (!_preferences.Display.TraceVisibleHosts || target is null)
         {

@@ -350,7 +350,7 @@ internal sealed partial class CommunicationMapWindow
     private void UpdateBoundaryGrip()
     {
         if (_boundaryGrip is not { } grip) return;
-        grip.IsVisible = _externalToggle.IsChecked == true && !_preferencesBlocked && _externalZoneStart > 0;
+        grip.IsVisible = ShowExternalZone && !_preferencesBlocked && _externalZoneStart > 0;
         // 倍率が変わってもクリック帯を必要以上に広げず、交差する通信線の操作を妨げない。
         grip.Width = 12 / _zoom;
         grip.Margin = new Thickness(Math.Max(0, _externalZoneStart + .5 - grip.Width / 2), 0, 0, 0);

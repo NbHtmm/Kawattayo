@@ -36,6 +36,13 @@ internal sealed partial class CommunicationMapWindow
         }
         int? boundary = arrangement?.Boundary ?? _preferences.MapBoundary;
         if (_temporaryBoundary is int expanded) boundary = Math.Max(boundary ?? _lastDrawing?.ExternalZoneStart ?? 0, expanded);
+        DrawMapDrawing(graph, RouteTopology(graph, _layout, reset, boundary, positions, sizes));
+    }
+
+    private MapDrawing RouteTopology(MapGraph graph, CommunicationMapLayout layout, bool reset, int? boundary,
+        Dictionary<string, MapPoint>? positions, Dictionary<string, MapBoxSize>? sizes)
+    {
+        sizes ??= new(StringComparer.Ordinal);
         var ports = MapPortPresentation.Create(graph, _bundles);
         foreach (var node in ports.Diagram.Nodes)
         {
@@ -44,9 +51,8 @@ internal sealed partial class CommunicationMapWindow
             sizes[node.Key] = new(Math.Max(size.Width, 208), Math.Max(size.Height, 86));
         }
         var normal = WithoutSelfLinks(ports.Diagram);
-        var drawing = CommunicationRoutes.Route(normal, _layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
+        return CommunicationRoutes.Route(normal, layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
             boundary, positions, _preferences.Display.StraightOnly, sizes);
-        DrawMapDrawing(graph, drawing);
     }
 
     private void DrawMapDrawing(MapGraph graph, MapDrawing drawing)
@@ -64,7 +70,7 @@ internal sealed partial class CommunicationMapWindow
         _canvas.Height = drawing.Height;
         if (graph.Nodes.Length == 0)
         {
-            AddAt(new Point(25, 40), Label("左の一覧からプロセスを選択してください。"));
+            AddAt(new Point(25, 40), Label(_showingReplay ? "この時点までに描画できる接続はありません。" : "左の一覧からプロセスを選択してください。"));
             UpdateTraceOverlay();
             return;
         }
@@ -88,7 +94,7 @@ internal sealed partial class CommunicationMapWindow
             foreach (var bridge in routes[edge.Key].Bridges)
             {
                 Point[] curve = ToCanvasPoints(bridge);
-                string background = _externalToggle.IsChecked == true && bridge[0].X >= drawing.ExternalZoneStart
+                string background = ShowExternalZone && bridge[0].X >= drawing.ExternalZoneStart
                     ? RemoteZone : LocalZone;
                 AddEdgeStroke(curve, MapBrush(background), 8);
                 DrawEdgeStroke(edge, curve, focused && !IsHighlighted(edge));
@@ -120,6 +126,12 @@ internal sealed partial class CommunicationMapWindow
 
     private IBrush DrawEdgeStroke(MapEdge edge, Point[] path, bool dimmed)
     {
+        if (_showingReplay && _replaySelected == edge.Key)
+        {
+            IBrush highlight = MapBrush(SelectionColor);
+            AddEdgeStroke(path, highlight, 4);
+            return highlight;
+        }
         IBrush color = edge.IsIdle ? MapBrush(Muted) : ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
@@ -143,11 +155,12 @@ internal sealed partial class CommunicationMapWindow
         {
             if (args.GetCurrentPoint(hit).Properties.IsLeftButtonPressed)
             {
-                Select(edge.Key, args.KeyModifiers.HasFlag(KeyModifiers.Control));
+                if (_showingReplay) _packetReplay.ShowNearestPacket(edge.Key);
+                else Select(edge.Key, args.KeyModifiers.HasFlag(KeyModifiers.Control));
                 args.Handled = true;
             }
         };
-        ToolTip.SetTip(hit, EdgeEndpoints(graph, edge) + "\n" + EdgeActivity(edge));
+        ToolTip.SetTip(hit, EdgeEndpoints(graph, edge) + "\n" + (_showingReplay ? "記録したパケットへ移動" : EdgeActivity(edge)));
         _edgeHits.Add(hit, edge.Key);
         _canvas.Children.Add(hit);
     }
@@ -207,7 +220,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void DrawNode(MapNode node, MapBox box, IEnumerable<MapPin> inactive, bool hasOmissions)
     {
-        string displayName = NodeDisplayName(node);
+        string displayName = _showingReplay ? node.Name : NodeDisplayName(node);
         var name = SectionTitle(displayName);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.TextWrapping = TextWrapping.NoWrap;
@@ -266,7 +279,7 @@ internal sealed partial class CommunicationMapWindow
             name.Foreground = MapBrush(Muted);
             label += "（以前に検出）";
         }
-        bool movable = !_preferencesBlocked;
+        bool movable = !_showingReplay && !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
         string tip = label;
         if (counts.Length != 0) tip += "\n" + summaryText;
@@ -274,7 +287,7 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(button, tip);
         button.Click += (_, _) => Select(node.Key);
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
-        var member = IsExternal(node) ? node.Key : node.Process?.Path;
+        var member = _showingReplay ? null : IsExternal(node) ? node.Key : node.Process?.Path;
         if (member is not null)
         {
             button.ContextRequested += (_, e) =>
@@ -377,6 +390,7 @@ internal sealed partial class CommunicationMapWindow
 
     private bool IsHighlighted(MapEdge edge)
     {
+        if (_showingReplay) return _replaySelected == edge.Key;
         if (IsLineSelected(edge.Key) || edge.LeftNode == _selected || edge.RightNode == _selected) return true;
         if (_selected is null) return false;
         return _bundles.Members(edge).Any(member => _selected == member.LeftNode + "/" + member.LeftPin ||
@@ -385,6 +399,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void Select(string? key, bool extend = false)
     {
+        if (_showingReplay) return;
         if (key is not null && extend && _graph?.Edges.Any(e => e.Key == key) == true)
         {
             if (_selected is { } primary && _graph.Edges.Any(e => e.Key == primary))
