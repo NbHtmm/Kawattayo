@@ -44,6 +44,14 @@ internal sealed partial class CommunicationMapWindow
             Setters = { new Setter(Border.BackgroundProperty, DesktopAppearance.Resource(Surface)),
                 new Setter(Border.BorderBrushProperty, DesktopAppearance.Resource(Divider)) }
         });
+        Styles.Add(new Style(s => s.Is<Border>().Class("map-table-header"))
+        {
+            Setters = { new Setter(Border.BackgroundProperty, DesktopAppearance.Resource(CanvasSurface)) }
+        });
+        Styles.Add(new Style(s => s.Is<Border>().Class("map-table-row"))
+        {
+            Setters = { new Setter(Border.BorderBrushProperty, DesktopAppearance.Resource(Divider)) }
+        });
         Styles.Add(new Style(s => s.Is<TextBlock>().Class("map-muted"))
         {
             Setters = { new Setter(TextBlock.ForegroundProperty, DesktopAppearance.Resource(Muted)) }

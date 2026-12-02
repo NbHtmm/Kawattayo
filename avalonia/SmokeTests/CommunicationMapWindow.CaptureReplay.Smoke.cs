@@ -103,17 +103,37 @@ internal sealed partial class CommunicationMapWindow
                 """
                 {"format":"trafficlab-capture-registration","version":2,
                  "definition":{"format":"trafficlab-protocol","version":3,"messages":[
-                   {"name":"DemoMessage","fields":[{"name":"code","kind":"uint","bits":8,"isHeader":true}]}
+                   {"name":"StatusResponse","fields":[
+                     {"name":"messageKind","kind":"uint","bits":2,"isHeader":true},
+                     {"name":"responseRequested","kind":"uint","bits":1,"isHeader":true},
+                     {"name":"sequenceNumber","kind":"uint","bits":5,"isHeader":true}]}
                  ]},
-                 "rules":[{"message":"DemoMessage","protocol":"UDP","fields":[{"field":"code","value":"0x41"}]}]}
+                 "rules":[{"message":"StatusResponse","protocol":"UDP","fields":[
+                   {"field":"messageKind","value":"1"},
+                   {"field":"sequenceNumber","value":"1"}]}]}
                 """);
             tabs.SelectedIndex = 0;
             await _packetReplay.ReloadMessages(definitions.FullName);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            var decoded = FindReplayControl<SelectableTextBlock>("MapReplayDecoded");
-            CheckCaptureSmoke(decoded.Text?.Contains("DemoMessage", StringComparison.Ordinal) == true &&
-                decoded.Text?.Contains("code = 65", StringComparison.Ordinal) == true,
-                "登録したメッセージ名と値が通信マップに表示されません。");
+            var decoded = FindReplayControl<StackPanel>("MapReplayDecoded");
+            var fields = decoded.GetVisualDescendants().OfType<SelectableTextBlock>()
+                .Select(control => control.Text).ToArray();
+            CheckCaptureSmoke(fields.SequenceEqual(
+                ["StatusResponse", "messageKind", "1", "responseRequested", "0", "sequenceNumber", "1"]),
+                "登録したメッセージ名と各フィールドが別セルに表示されません。");
+            var listCells = list.GetVisualDescendants().OfType<TextBlock>().Select(cell => cell.Text).ToArray();
+            var selectedRow = (MapReplayRow)list.SelectedItem!;
+            CheckCaptureSmoke(listCells.Contains($"{selectedRow.Machine}:{selectedRow.Packet.Number}") &&
+                listCells.Contains("192.0.2.1:1234") &&
+                listCells.Contains("192.0.2.2:5678") && listCells.Contains("43"),
+                "パケット番号・送信元・宛先・サイズが別の列に表示されません。");
+            tabs.SelectedIndex = 2;
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            var info = FindReplayControl<SelectableTextBlock>("MapReplayPacketInfo");
+            CheckCaptureSmoke(info.Text?.Contains("宛先: 192.0.2.2:5678", StringComparison.Ordinal) == true &&
+                info.Text.Contains("capture.pcapng #1", StringComparison.Ordinal),
+                "パケット情報タブで宛先と記録ファイル名を確認できません。");
+            tabs.SelectedIndex = 0;
             SetCaptureStatus("");
             FitMap();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
@@ -128,7 +148,8 @@ internal sealed partial class CommunicationMapWindow
             SaveReplayScreenshot(content, directory, "communication-map-replay-narrow.png");
             Width = originalWidth;
             next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            CheckCaptureSmoke(decoded.Text?.Contains("一致しません", StringComparison.Ordinal) == true,
+            CheckCaptureSmoke(decoded.Children.OfType<TextBlock>().SingleOrDefault()?.Text?
+                .Contains("一致しません", StringComparison.Ordinal) == true,
                 "一致しないパケットにもデコード結果が表示されています。");
             string opposite = Path.Combine(directory, "flow-direction.pcapng");
             WriteReplayFixture(opposite, reverseSecond: true);
