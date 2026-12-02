@@ -63,6 +63,8 @@ try {
         'support-capture/capture-netsh-trace.bat' = Join-Path $root 'tool/support-capture/capture-netsh-trace.bat'
         'support-capture/capture-logman.bat' = Join-Path $root 'tool/support-capture/capture-logman.bat'
         'support-capture/capture-support.ps1' = Join-Path $root 'tool/support-capture/capture-support.ps1'
+        'support-capture/capture-support.bat' = Join-Path $root 'tool/support-capture/capture-support.bat'
+        'support-capture/process-providers.txt' = Join-Path $root 'tool/support-capture/process-providers.txt'
         'LICENSE.txt' = Join-Path $root 'LICENSE'
         'licenses/Avalonia-LICENSE.txt' = Join-Path $root 'avalonia/Avalonia-LICENSE.txt'
         'licenses/MicroCom-LICENSE.txt' = Join-Path $root 'avalonia/MicroCom-LICENSE.txt'

@@ -27,4 +27,4 @@ Windows 11 x64 用の共有ファイル更新監視アプリです。ZIP を書�
 
 ## サポートから通信ログ採取を依頼されたら
 
-配布 ZIP の [support-capture/README.md](support-capture/README.md) を開き、案内されたバッチを1つ実行してください。「かわったよ」の起動は不要です。
+配布 ZIP の [support-capture/README.md](support-capture/README.md) を開き、通常は capture-support.bat を1本実行し、問題を再現したら Enter を押してください。「かわったよ」の起動は不要です。

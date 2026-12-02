@@ -1,0 +1,2 @@
+Microsoft-Windows-Kernel-Network 0x30 4
+Microsoft-Windows-Kernel-Process 0x10 4

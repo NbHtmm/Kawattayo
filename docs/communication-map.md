@@ -56,7 +56,7 @@ EXE名が必要なら、記録前に「ETWも記録する」をオンにしま�
 
 ## お客さまのPCで通信診断ログを採取する
 
-配布 ZIP の `support-capture` フォルダに、Pktmon・netsh trace・logman の採取バッチと手順書が入っています。「かわったよ」を起動できない環境でも、Windows 標準ツールで採取できます。再生用は Pktmon が第一候補です。バッチ版は PCAPNG または ETL を保存し、EXE 照合用の `packet-owners.jsonl` は生成しません。詳細は[通信診断ログ採取手順](../tool/support-capture/README.md)を参照してください。
+配布 ZIP の `support-capture` フォルダに、パケットと EXE 照合用情報を同時に取る capture-support.bat と、必要時に使う個別の採取バッチが入っています。「かわったよ」を起動できない環境でも、Windows 標準ツールで採取できます。再生用は Pktmon が第一候補です。バッチ版は PCAPNG または ETL を保存し、EXE 照合用の `packet-owners.jsonl` は生成しません。詳細は[通信診断ログ採取手順](../tool/support-capture/README.md)を参照してください。
 
 ## 自動経路調査（任意）
 
