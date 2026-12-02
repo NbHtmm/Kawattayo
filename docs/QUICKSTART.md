@@ -24,3 +24,7 @@ Windows 11 x64 用の共有ファイル更新監視アプリです。ZIP を書�
 更新フックは、設定が移っても実行許可を移行先のフォルダや Windows ユーザーに引き継ぎません。移行先で内容を確認し、使うものだけ有効にして保存してください。
 
 通信マップ設定を以前から使っていて EXE の横に communication-map.json がまだない場合は、終了中に %LOCALAPPDATA%\Kawattayo\communication-map.json を元の EXE の横へコピーしてから、フォルダ全体を移します。すでに EXE の横にある設定は上書きしないでください。旧フック設定を使っていた場合は、移動前に元の場所で新しい EXE を起動し、必要なフックを確認・保存すると hooks.json を作成できます。
+
+## サポートから通信ログ採取を依頼されたら
+
+配布 ZIP の [support-capture/README.md](support-capture/README.md) を開き、案内されたバッチを1つ実行してください。「かわったよ」の起動は不要です。
