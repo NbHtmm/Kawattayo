@@ -41,11 +41,21 @@ public sealed class MapReplayCrossMachineTests
         Assert.All(result, row => Assert.False(row.CrossMachineInferred));
     }
 
+    [Fact]
+    public void Link_DoesNotTreatCompleteCaptureOfAFragmentAsCompletePayload()
+    {
+        var a = Row("A", "Sender.exe", true, 0);
+        var b = Row("B", "Receiver.exe", false, 9);
+        b = b with { Packet = b.Packet with { IsTransportPayloadComplete = false } };
+        var result = MapReplayCrossMachine.Link([a, b], TestContext.Current.CancellationToken);
+        Assert.All(result, row => Assert.False(row.CrossMachineInferred));
+    }
+
     private static MapReplayRow Row(string host, string exe, bool source, int delay)
     {
         var time = DateTimeOffset.UnixEpoch.AddMilliseconds(delay);
         var packet = new MapReplayPacket(1, time, "UDP", new(IPAddress.Parse("192.0.2.1"), 3000),
-            new(IPAddress.Parse("192.0.2.2"), 4000), 43, 43, [4], 1);
+            new(IPAddress.Parse("192.0.2.2"), 4000), 43, 43, [4], 1) { IsTransportPayloadComplete = true };
         var owner = new MapReplayOwner(42, time.AddSeconds(-10).UtcTicks, exe, null)
             { Machine = host, MachineLabel = host };
         return new("capture", packet, source ? owner : null, source ? null : owner) { Machine = host };

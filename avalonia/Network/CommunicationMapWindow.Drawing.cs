@@ -74,7 +74,7 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
-        bool focused = graph.Edges.Any(IsHighlighted);
+        bool focused = !_showingReplay && graph.Edges.Any(IsHighlighted);
         var routes = _preferences.Display.StraightOnly
             ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
             : MapLineBridges.Decorate(drawing);
@@ -102,6 +102,13 @@ internal sealed partial class CommunicationMapWindow
             }
         }
         BuildSelfPinGeometry(graph, drawing);
+        if (_showingReplay)
+        {
+            _replayHighlight.Width = drawing.Width;
+            _replayHighlight.Height = drawing.Height;
+            _canvas.Children.Add(_replayHighlight);
+            PaintReplayHighlight();
+        }
         _canvas.Children.Add(_selfOverlay);
         foreach (var node in ports.Diagram.Nodes)
         {
@@ -120,18 +127,12 @@ internal sealed partial class CommunicationMapWindow
 
     private static Point[] ToCanvasPoints(MapPoint[] points) => points.Select(p => new Point(p.X, p.Y)).ToArray();
 
-    private void AddEdgeStroke(Point[] path, IBrush brush, double width, double opacity = 1) =>
-        _canvas.Children.Add(new Polyline { Points = path, Stroke = brush, StrokeThickness = width,
+    private void AddEdgeStroke(Point[] path, IBrush brush, double width, double opacity = 1, Canvas? target = null) =>
+        (target ?? _canvas).Children.Add(new Polyline { Points = path, Stroke = brush, StrokeThickness = width,
             StrokeJoin = PenLineJoin.Round, Opacity = opacity, IsHitTestVisible = false });
 
     private IBrush DrawEdgeStroke(MapEdge edge, Point[] path, bool dimmed)
     {
-        if (_showingReplay && _replaySelected == edge.Key)
-        {
-            IBrush highlight = MapBrush(SelectionColor);
-            AddEdgeStroke(path, highlight, 4);
-            return highlight;
-        }
         IBrush color = edge.IsIdle ? MapBrush(Muted) : ProtocolBrush(edge.Protocol);
         if (dimmed && color is ISolidColorBrush brush)
         {
@@ -170,6 +171,7 @@ internal sealed partial class CommunicationMapWindow
         var path = ToCanvasPoints(points);
         var color = DrawEdgeStroke(edge, path, dimmed);
         AddEdgeHit(graph, edge, path);
+        if (_showingReplay) return; // 再生では選択中の1本だけに矢印を重ねる。
         // 矢印と役割はアーチではなく、元のピンから出る方向に揃える。
         path = ToCanvasPoints(original);
         if ((edge.Data & MapDataDirection.ToRight) != 0)
@@ -187,7 +189,7 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private void DrawArrow(Point tip, Point from, IBrush brush)
+    private void DrawArrow(Point tip, Point from, IBrush brush, Canvas? target = null)
     {
         var delta = tip - from;
         var length = Math.Sqrt(delta.X * delta.X + delta.Y * delta.Y);
@@ -199,7 +201,7 @@ internal sealed partial class CommunicationMapWindow
         var sideways = new Vector(-forward.Y, forward.X);
         var head = tip - forward * 6;
         var tail = head - forward * 8;
-        _canvas.Children.Add(new Polygon
+        (target ?? _canvas).Children.Add(new Polygon
         {
             Points = new[] { head, tail + sideways * 4, tail - sideways * 4 },
             Fill = brush, IsHitTestVisible = false
@@ -390,7 +392,7 @@ internal sealed partial class CommunicationMapWindow
 
     private bool IsHighlighted(MapEdge edge)
     {
-        if (_showingReplay) return _replaySelected == edge.Key;
+        if (_showingReplay) return false;
         if (IsLineSelected(edge.Key) || edge.LeftNode == _selected || edge.RightNode == _selected) return true;
         if (_selected is null) return false;
         return _bundles.Members(edge).Any(member => _selected == member.LeftNode + "/" + member.LeftPin ||

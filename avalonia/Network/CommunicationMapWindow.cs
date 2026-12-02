@@ -164,10 +164,15 @@ internal sealed partial class CommunicationMapWindow : Window
         var shell = new Grid { RowDefinitions = new("Auto,*,0,0"), Margin = new Thickness(8, 5, 8, 5) };
         SetRow(shell, BuildCaptureCommands(), 0);
         SetRow(shell, panel, 1);
-        var replaySplitter = new GridSplitter { ResizeDirection = GridResizeDirection.Rows, IsVisible = false };
+        var replaySplitter = new GridSplitter { ResizeDirection = GridResizeDirection.Rows,
+            ResizeBehavior = GridResizeBehavior.PreviousAndNext, IsVisible = false };
+        replaySplitter.Bind(BackgroundProperty, DesktopAppearance.Resource(Divider));
+        ToolTip.SetTip(replaySplitter, "ドラッグして通信図とパケット一覧の高さを調整");
         SetRow(shell, replaySplitter, 2);
         SetRow(shell, _packetReplay.Body, 3);
 
+        double replayRatio = 0.8;
+        bool replayPanelsShown = false;
         _setReplayPanelLayout = replay =>
         {
             _liveToolbar.IsVisible = _status.IsVisible = _gateways.IsVisible =
@@ -177,9 +182,17 @@ internal sealed partial class CommunicationMapWindow : Window
             int[] columns = [0, 1, 3, 4];
             for (int i = 0; i < columns.Length; i++)
                 split.ColumnDefinitions[columns[i]].Width = new GridLength(widths[i]);
+            // 再生中に調整した上下比率は再生へ戻ると復元し、ライブには持ち込まない。
+            if (replayPanelsShown && !replay && shell.RowDefinitions[1].ActualHeight > 0 && shell.RowDefinitions[3].ActualHeight > 0)
+                replayRatio = Math.Clamp(shell.RowDefinitions[3].ActualHeight / shell.RowDefinitions[1].ActualHeight, 0.25, 4);
+            if (replay != replayPanelsShown)
+            {
+                shell.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
+                shell.RowDefinitions[2].Height = new GridLength(replay ? 6 : 0);
+                shell.RowDefinitions[3].Height = replay ? new GridLength(replayRatio, GridUnitType.Star) : new GridLength(0);
+                replayPanelsShown = replay;
+            }
             replaySplitter.IsVisible = replay;
-            shell.RowDefinitions[2].Height = new GridLength(replay ? 6 : 0);
-            shell.RowDefinitions[3].Height = replay ? new GridLength(0.8, GridUnitType.Star) : new GridLength(0);
             _updateScopeHeadings?.Invoke();
         };
         return shell;

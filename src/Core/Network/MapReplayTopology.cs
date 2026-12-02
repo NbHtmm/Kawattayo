@@ -2,83 +2,148 @@ using System.Net;
 
 namespace ShareFileWatch;
 
-/// @brief 選択した時点までに記録された接続を、ライブ描画と共通のグラフに変換する。
+/// @brief 記録を一度索引化し、現在位置までの接続だけを共通の描画モデルへ渡す。
 internal sealed class MapReplayTopology
 {
-    private readonly MapReplayRow[] _rows;
-    private readonly (int Index, MapReplayRow Row)[] _first;
+    private const int PacketKeyCacheLimit = 4096;
+    private readonly record struct PacketKey(string Protocol, IPEndPoint Source, IPEndPoint Destination,
+        MapReplayOwner? SourceOwner, MapReplayOwner? DestinationOwner, string? Machine);
+
+    private sealed record Endpoint(MapNode Node, MapPin Pin);
+    private sealed record Flow(int FirstIndex, MapEdge Edge, Endpoint Left, Endpoint Right, List<int> Positions);
+    private sealed record Shape(int Count, Flow? Replacement, MapNode[] Nodes, MapEdge[] Edges);
+    private readonly record struct Packet(Flow Flow, MapDataDirection Direction);
+
+    private readonly Packet?[] _packets;
+    private readonly Flow[] _first;
+    private readonly Dictionary<string, Flow> _byKey = new(StringComparer.Ordinal);
+    private Shape? _shape;
 
     internal MapReplayTopology(MapReplayRow[] rows)
     {
-        _rows = rows;
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        var first = new List<(int, MapReplayRow)>();
+        var first = new List<Flow>();
+        var packetKeys = new Dictionary<PacketKey, Packet>();
+        _packets = new Packet?[rows.Length];
         for (int i = 0; i < rows.Length; i++)
         {
-            string key = rows[i].FlowKey;
-            if (key.Length != 0 && keys.Add(key)) first.Add((i, rows[i]));
+            var row = rows[i];
+            if (row.Packet.Source is not { } source || row.Packet.Destination is not { } destination) continue;
+            var packetKey = new PacketKey(row.Packet.Protocol, source, destination, row.SourceOwner, row.DestinationOwner, row.Machine);
+            if (!packetKeys.TryGetValue(packetKey, out var packet))
+            {
+                packet = IndexPacket(i, row, first);
+                // 同じ通信が連続する記録では、文字列のフローIDを各パケットで再生成しない。
+                if (packetKeys.Count < PacketKeyCacheLimit) packetKeys.Add(packetKey, packet);
+            }
+            packet.Flow.Positions.Add(i);
+            _packets[i] = packet;
         }
         _first = first.ToArray();
     }
 
+    private Packet IndexPacket(int index, MapReplayRow row, List<Flow> first)
+    {
+        string key = row.FlowKey;
+        if (!_byKey.TryGetValue(key, out var flow))
+        {
+            flow = CreateFlow(index, key, row);
+            _byKey.Add(key, flow);
+            first.Add(flow);
+        }
+        return new(flow, Direction(flow, row));
+    }
+
+    internal string? FlowAt(int index) =>
+        index >= 0 && index < _packets.Length ? _packets[index]?.Flow.Edge.Key : null;
+
+    internal int? FindNearest(string key, int index)
+    {
+        if (!_byKey.TryGetValue(key, out var flow)) return null;
+        var positions = flow.Positions;
+        int at = positions.BinarySearch(index);
+        if (at >= 0) return positions[at];
+        int next = ~at;
+        if (next == 0) return positions[0];
+        if (next == positions.Count) return positions[^1];
+        return index - positions[next - 1] <= positions[next] - index ? positions[next - 1] : positions[next];
+    }
+
     internal MapGraph ObserveThrough(int index, int limit = 42)
     {
-        if (index < 0 || index >= _rows.Length) return new([], [], 0);
+        if (index < 0 || index >= _packets.Length) return new([], [], 0);
         int low = 0;
         int high = _first.Length;
         while (low < high)
         {
             int mid = low + (high - low) / 2;
-            if (_first[mid].Index <= index) low = mid + 1;
+            if (_first[mid].FirstIndex <= index) low = mid + 1;
             else high = mid;
         }
-        int visible = Math.Min(low, Math.Max(1, limit));
-        var samples = _first.Take(visible).Select(item => item.Row).ToList();
-        var current = _rows[index];
-        string currentKey = current.FlowKey;
-        if (currentKey.Length != 0 && samples.All(row => row.FlowKey != currentKey))
-        {
-            // 上限外でも選択パケットの線を必ず表示する。
-            if (samples.Count == visible && visible != 0) samples.RemoveAt(visible - 1);
-            samples.Add(current);
-        }
-        var nodes = new Dictionary<string, MapNode>(StringComparer.Ordinal);
-        var pins = new Dictionary<string, Dictionary<string, MapPin>>(StringComparer.Ordinal);
-        var edges = new List<MapEdge>();
-        foreach (var sample in samples)
-        {
-            string key = sample.FlowKey;
-            bool selected = key == currentKey;
-            var row = selected ? current : sample;
-            var packet = row.Packet;
-            string a = Add(row.SourceKey, row.SourceLabel, row.SourceOwner, packet.Source!, packet.Protocol);
-            string b = Add(row.DestinationKey, row.DestinationLabel, row.DestinationOwner, packet.Destination!, packet.Protocol);
-            string left = "replay:" + row.SourceKey;
-            string right = "replay:" + row.DestinationKey;
-            // 受信と送信の表示でピンの配置が反転しないよう、端点順を固定する。
-            bool reverse = string.CompareOrdinal(left + "/" + a, right + "/" + b) > 0;
-            var edge = reverse ? new MapEdge(key, right, b, left, a, MapServer.Unknown, packet.Protocol) :
-                new MapEdge(key, left, a, right, b, MapServer.Unknown, packet.Protocol);
-            if (selected) edge = edge with { Data = reverse ? MapDataDirection.ToLeft : MapDataDirection.ToRight };
-            edges.Add(edge);
-        }
-        return new(nodes.Values.Select(node => node with { Pins = pins[node.Key].Values.ToArray() }).ToArray(),
-            edges.ToArray(), low - edges.Count);
+        int observed = low;
+        int visible = Math.Min(observed, Math.Max(1, limit));
+        Packet? current = _packets[index];
+        Flow? replacement = null;
+        if (current is { } active && visible != 0 && active.Flow.FirstIndex > _first[visible - 1].FirstIndex)
+            replacement = active.Flow;
+        // 同じ接続を表示している間は、端点・ポートを作り直さない。矢印だけ差し替える。
+        if (_shape is not { } shape || shape.Count != visible || !ReferenceEquals(shape.Replacement, replacement))
+            _shape = shape = BuildShape(visible, replacement);
+        if (current is not { } selected) return new(shape.Nodes, shape.Edges, observed - visible);
+        var edges = (MapEdge[])shape.Edges.Clone();
+        int slot = Array.IndexOf(edges, selected.Flow.Edge);
+        if (slot >= 0) edges[slot] = edges[slot] with { Data = selected.Direction };
+        return new(shape.Nodes, edges, observed - visible);
+    }
 
-        string Add(string endpointKey, string label, MapReplayOwner? owner, IPEndPoint endpoint, string protocol)
+    private Shape BuildShape(int count, Flow? replacement)
+    {
+        var nodes = new Dictionary<string, (MapNode, Dictionary<string, MapPin>)>(StringComparer.Ordinal);
+        var edges = new MapEdge[count];
+        for (int i = 0; i < count; i++)
         {
-            string key = "replay:" + endpointKey;
-            if (!pins.TryGetValue(key, out var byPin))
-            {
-                MapProcess? process = owner is null ? null : new(owner.Pid, owner.Name, owner.Path, owner.Started);
-                string caption = owner?.Name ?? label;
-                if (owner is { Machine: { } machine }) caption = $"PC {machine} / {caption}";
-                nodes.Add(key, new(key, caption, process, []));
-                pins.Add(key, byPin = new(StringComparer.Ordinal));
-            }
-            string id = CommunicationMap.PinKey(protocol, endpoint);
-            byPin.TryAdd(id, new(id, endpoint, protocol, "記録で観測"));
-            return id;
+            // 上限外でも、現在のパケットの線だけは末尾と入れ替えて表示する。
+            Flow flow = i == count - 1 && replacement is not null ? replacement : _first[i];
+            edges[i] = flow.Edge;
+            Add(flow.Left);
+            Add(flow.Right);
         }
+        var result = nodes.Values.Select(node => node.Item1 with { Pins = node.Item2.Values.ToArray() }).ToArray();
+        return new(count, replacement, result, edges);
+
+        void Add(Endpoint endpoint)
+        {
+            if (!nodes.TryGetValue(endpoint.Node.Key, out var value))
+                nodes.Add(endpoint.Node.Key, value = (endpoint.Node, new(StringComparer.Ordinal)));
+            value.Item2.TryAdd(endpoint.Pin.Key, endpoint.Pin);
+        }
+    }
+
+    private static Flow CreateFlow(int index, string key, MapReplayRow row)
+    {
+        var packet = row.Packet;
+        var left = CreateEndpoint(row.SourceKey, row.SourceLabel, row.SourceOwner, packet.Source!, packet.Protocol);
+        var right = CreateEndpoint(row.DestinationKey, row.DestinationLabel, row.DestinationOwner, packet.Destination!, packet.Protocol);
+        // 逆方向のパケットを選んでも箱とピンの向きを固定する。
+        if (string.CompareOrdinal(left.Node.Key + "/" + left.Pin.Key, right.Node.Key + "/" + right.Pin.Key) > 0)
+            (left, right) = (right, left);
+        return new(index, new(key, left.Node.Key, left.Pin.Key, right.Node.Key, right.Pin.Key, MapServer.Unknown, packet.Protocol),
+            left, right, []);
+    }
+
+    private static Endpoint CreateEndpoint(string endpointKey, string label, MapReplayOwner? owner, IPEndPoint endpoint, string protocol)
+    {
+        MapProcess? process = owner is null ? null : new(owner.Pid, owner.Name, owner.Path, owner.Started);
+        string caption = owner?.Name ?? label;
+        if (owner is { Machine: { } machine }) caption = $"PC {machine} / {caption}";
+        return new(new("replay:" + endpointKey, caption, process, []),
+            new(CommunicationMap.PinKey(protocol, endpoint), endpoint, protocol, "記録で観測"));
+    }
+
+    private static MapDataDirection Direction(Flow flow, MapReplayRow row)
+    {
+        bool left = flow.Left.Pin.Endpoint.Equals(row.Packet.Source);
+        if (left && flow.Right.Pin.Endpoint.Equals(row.Packet.Source))
+            left = flow.Left.Node.Key == "replay:" + row.SourceKey;
+        return left ? MapDataDirection.ToRight : MapDataDirection.ToLeft;
     }
 }

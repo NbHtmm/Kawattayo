@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Threading;
 
 namespace ShareFileWatch;
@@ -7,8 +8,8 @@ internal sealed partial class CommunicationMapWindow
 {
     private readonly CommunicationMapLayout _replayLayout = new();
     private MapDrawing? _replayDrawing;
-    private MapReplayTopology? _lastReplayTopology;
-    private string[] _replayRoutes = [];
+    private MapNode[]? _replayNodes;
+    private readonly Canvas _replayHighlight = new() { IsHitTestVisible = false };
     private string? _replaySelected;
     private MapDataDirection _replayDirection;
     private Action? _updateScopeHeadings;
@@ -21,27 +22,44 @@ internal sealed partial class CommunicationMapWindow
     {
         if (!_showingReplay || _closed) return;
         var timeline = _packetReplay.Topology;
-        bool newScope = !ReferenceEquals(_lastReplayTopology, timeline);
         var graph = timeline.ObserveThrough(_packetReplay.PacketIndex);
         string? selected = _packetReplay.CurrentFlow;
         var direction = graph.Edges.FirstOrDefault(edge => edge.Key == selected)?.Data ?? MapDataDirection.None;
-        string[] routeKeys = graph.Edges.Select(edge => edge.Key).ToArray();
-        if (reset || newScope || _replayDrawing is null || !_replayRoutes.SequenceEqual(routeKeys, StringComparer.Ordinal))
+        if (reset || _replayDrawing is null || !ReferenceEquals(_replayNodes, graph.Nodes))
         {
             // ライブ側の配置・選択とは分け、同じ箱・ピン・配線の処理で描画する。
-            _lastReplayTopology = timeline;
-            _replayRoutes = routeKeys;
+            _replayNodes = graph.Nodes;
             _replayDrawing = RouteTopology(graph, _replayLayout, reset, null, null, null);
         }
         _mapCount.Text = graph.Nodes.Length == 0 ? "この時点までに表示できる端点はありません" :
             $"記録した端点 {graph.Nodes.Length}　/　ここまでに観測した通信線 {graph.Edges.Length}" +
             (graph.Omitted > 0 ? $"（ほか {graph.Omitted} 本）" : "");
-        if (!ReferenceEquals(_lastDrawing, _replayDrawing) || selected != _replaySelected || direction != _replayDirection)
-        {
-            _replaySelected = selected;
-            _replayDirection = direction;
+        bool changed = selected != _replaySelected || direction != _replayDirection;
+        _replaySelected = selected;
+        _replayDirection = direction;
+        if (!ReferenceEquals(_lastDrawing, _replayDrawing))
             DrawMapDrawing(graph, _replayDrawing);
+        else if (changed)
+        {
+            PaintReplayHighlight();
+            UpdateSelfHover();
         }
+    }
+
+    private void PaintReplayHighlight()
+    {
+        _replayHighlight.Children.Clear();
+        if (_replaySelected is not { } key || !_displayRoutes.TryGetValue(key, out var route) ||
+            _replayDrawing is not { } drawing || !drawing.Routes.TryGetValue(key, out var original) ||
+            original.Length < 2) return; // 自己通信の線は共用の自己通信レイヤーに表示する。
+
+        var tint = MapBrush(SelectionColor);
+        AddEdgeStroke(ToCanvasPoints(route), tint, 4, target: _replayHighlight);
+        var a = ToCanvasPoints(original);
+        if (_replayDirection == MapDataDirection.ToRight)
+            DrawArrow(a[^1], a[^2], tint, _replayHighlight);
+        else if (_replayDirection == MapDataDirection.ToLeft)
+            DrawArrow(a[0], a[1], tint, _replayHighlight);
     }
 
     private void SaveTopologyViewport()

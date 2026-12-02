@@ -9,6 +9,7 @@ internal sealed record MapReplayPacket(int Number, DateTimeOffset? Time, string 
     byte[] PayloadPreview, int CapturedPayloadLength)
 {
     internal string? FullPayloadSha256 { get; init; }
+    internal bool IsTransportPayloadComplete { get; init; }
     internal byte[]? CompleteMessagePayload { get; init; }
     internal string FlowKey => Source is null || Destination is null ? "" :
         string.CompareOrdinal(Source.ToString(), Destination.ToString()) <= 0
@@ -227,7 +228,8 @@ internal static class MapReplayPcapReader
         var payload = transport[headerLength..];
         byte[] preview = Preview(payload);
         byte[]? fullMessage = null;
-        if (complete && frame.Length == original && protocol is 6 or 17 && payload.Length is > 0 and <= MessageBytes)
+        bool completePayload = complete && frame.Length == original && protocol is 6 or 17;
+        if (completePayload && payload.Length is > 0 and <= MessageBytes)
         {
             fullMessage = payload.Length == preview.Length ? preview : payload.ToArray();
         }
@@ -236,7 +238,8 @@ internal static class MapReplayPcapReader
         {
             // 表示は最大512バイトのまま、別PC照合用の長いペイロードだけハッシュを保存する。
             CompleteMessagePayload = fullMessage,
-            FullPayloadSha256 = complete && frame.Length == original && payload.Length > PreviewBytes && protocol is 6 or 17
+            IsTransportPayloadComplete = completePayload,
+            FullPayloadSha256 = completePayload && payload.Length > PreviewBytes
                 ? Convert.ToHexString(SHA256.HashData(payload)) : null
         };
     }

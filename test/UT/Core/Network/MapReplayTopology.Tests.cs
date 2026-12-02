@@ -43,6 +43,37 @@ public sealed class MapReplayTopologyTests
         Assert.All(full.Edges, edge => Assert.Equal(edge.LeftNode, edge.RightNode));
     }
 
+    [Fact]
+    public void FindNearest_UsesTheClosestPacketOnTheSelectedLine()
+    {
+        var a = new IPEndPoint(IPAddress.Loopback, 1000);
+        var b = new IPEndPoint(IPAddress.Loopback, 2000);
+        var c = new IPEndPoint(IPAddress.Loopback, 3000);
+        var ab = Packet(a, b);
+        var ac = Packet(a, c);
+        var topology = new MapReplayTopology([ab, ac, ac, ab, ac, ab]);
+        Assert.Equal(ab.FlowKey, topology.FlowAt(0));
+        Assert.Null(topology.FlowAt(-1));
+        Assert.Equal(3, topology.FindNearest(ab.FlowKey, 2));
+        Assert.Equal(3, topology.FindNearest(ab.FlowKey, 4));
+        Assert.Equal(5, topology.FindNearest(ab.FlowKey, 99));
+        Assert.Null(topology.FindNearest("missing", 4));
+    }
+
+    [Fact]
+    public void ObserveThrough_RetainsASelectedFlowBeyondTheIndexCacheLimit()
+    {
+        var origin = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 9000);
+        var target = IPAddress.Parse("192.0.2.2");
+        var rows = Enumerable.Range(1, 4100).Select(port => Packet(origin, new IPEndPoint(target, port))).ToArray();
+        var topology = new MapReplayTopology(rows);
+        Assert.Equal(rows[^1].FlowKey, topology.FlowAt(rows.Length - 1));
+        var graph = topology.ObserveThrough(rows.Length - 1);
+        Assert.Equal(42, graph.Edges.Length);
+        Assert.Equal(rows.Length - graph.Edges.Length, graph.Omitted);
+        Assert.Equal(MapDataDirection.ToRight, graph.Edges.Single(edge => edge.Key == rows[^1].FlowKey).Data);
+    }
+
     private static MapReplayRow Packet(IPEndPoint source, IPEndPoint destination) =>
         new("test.pcap", new(1, DateTimeOffset.UnixEpoch, "UDP", source, destination, 20, 20, [0xA1], 1), null, null);
 }

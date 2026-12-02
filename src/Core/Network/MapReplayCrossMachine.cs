@@ -12,7 +12,8 @@ internal static class MapReplayCrossMachine
 
     internal static MapReplayRow[] Link(MapReplayRow[] rows, CancellationToken token)
     {
-        if (rows.Select(row => row.Machine).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).Count() < 2)
+        // 所有者が判明していない採取元の記録は、他端を確認する証拠にならない。
+        if (rows.Where(HasOwner).Select(row => row.Machine).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).Count() < 2)
         {
             return rows;
         }
@@ -22,7 +23,7 @@ internal static class MapReplayCrossMachine
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
-            if (!TryKey(row, out var key) || row.Packet.Time is not { } time || row.Machine is not { } machine) continue;
+            if (!HasOwner(row) || !TryKey(row, out var key) || row.Packet.Time is not { } time || row.Machine is not { } machine) continue;
             keys[i] = key;
             Add(candidates, key, true, row.SourceOwner, time.UtcTicks, machine);
             Add(candidates, key, false, row.DestinationOwner, time.UtcTicks, machine);
@@ -48,12 +49,14 @@ internal static class MapReplayCrossMachine
         return result;
     }
 
+    private static bool HasOwner(MapReplayRow row) => row.SourceOwner is not null || row.DestinationOwner is not null;
+
     private static bool TryKey(MapReplayRow row, out MatchKey key)
     {
         key = default;
         var p = row.Packet;
         if (p.Source is not { } s || p.Destination is not { } d || IsLocal(s.Address) || IsLocal(d.Address) ||
-            p.Protocol is not ("TCP" or "UDP") || p.CapturedLength != p.OriginalLength || p.PayloadPreview.Length == 0 ||
+            !p.IsTransportPayloadComplete || p.PayloadPreview.Length == 0 ||
             (p.FullPayloadSha256 is null && p.PayloadPreview.Length != p.CapturedPayloadLength))
         {
             return false;

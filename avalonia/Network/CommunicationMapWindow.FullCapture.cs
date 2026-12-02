@@ -49,10 +49,11 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(zoomOut, "トポロジーを縮小");
         ToolTip.SetTip(zoomIn, "トポロジーを拡大");
         _replayZoomLabel.VerticalAlignment = VerticalAlignment.Center;
-        _packetReplay.Toolbar.Children.Add(zoomOut);
-        _packetReplay.Toolbar.Children.Add(_replayZoomLabel);
-        _packetReplay.Toolbar.Children.Add(zoomIn);
-        _packetReplay.Toolbar.Children.Add(ActionButton("全体表示", FitMap));
+        _packetReplay.Toolbar.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 5,
+            Children = { zoomOut, _replayZoomLabel, zoomIn, ActionButton("全体表示", FitMap) }
+        });
         _captureStop.Click += (_, _) => RequestCaptureStop();
         _captureOpen.Click += async (_, _) => await OpenPacketRecording();
         _captureFolders.Click += async (_, _) => await OpenPacketRecording(folders: true);

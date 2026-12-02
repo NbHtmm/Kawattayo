@@ -5,6 +5,26 @@ namespace ShareFileWatch;
 
 public sealed class MapReplayPcapReaderTests
 {
+    [Fact]
+    public void Load_PrefersRecordedOwnersEvenIfLegacySidecarIsUnreadable()
+    {
+        var root = Directory.CreateTempSubdirectory("kw-packet-priority-");
+        try
+        {
+            using var record = MakeCapture(true, (0, Udp()));
+            string path = Path.Combine(root.FullName, "new-first.pcapng");
+            File.WriteAllBytes(path, record.ToArray());
+            File.WriteAllText(path + ".owners.jsonl", "{invalid");
+            long now = DateTimeOffset.UnixEpoch.UtcTicks;
+            MapReplayOwnerEvent ev = new(now, "UDP", "192.0.2.1", 40100, "198.51.100.2", 8080,
+                true, 42, now - 1, "Owner.exe", null);
+            var replay = MapReplaySession.LoadInputs([new(path, Events: [ev])], TestContext.Current.CancellationToken);
+            Assert.Equal("Owner.exe", Assert.Single(replay.Rows).SourceOwner?.Name);
+            Assert.False(replay.OwnershipWarning);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

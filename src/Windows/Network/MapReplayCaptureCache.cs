@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace ShareFileWatch;
@@ -51,9 +52,7 @@ internal static class MapReplayCaptureCache
             if (!IsDirectory(Path.GetDirectoryName(path)!) ||
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
             using var file = File.OpenRead(path);
-            if (file.Length is < 28 or > MaxBytes) return false;
-            using var reader = new BinaryReader(file);
-            return reader.ReadUInt32() == 0x0a0d0d0a;
+            return LooksComplete(file);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
@@ -71,7 +70,9 @@ internal static class MapReplayCaptureCache
             long length = new FileInfo(converted).Length;
             long used = Directory.EnumerateFiles(folder, "*.pcapng").Take(129).Sum(file => new FileInfo(file).Length);
             if (length <= 0 || length > MaxBytes || used > MaxBytes - length) return;
-            using (var source = File.OpenRead(converted))
+            using var source = File.OpenRead(converted);
+            if (!LooksComplete(source)) return;
+            source.Position = 0;
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
@@ -94,6 +95,37 @@ internal static class MapReplayCaptureCache
             }
         }
     }
+
+    private static bool LooksComplete(Stream file)
+    {
+        if (file.Length is < 28 or > MaxBytes || (file.Length & 3) != 0) return false;
+        Span<byte> header = stackalloc byte[12];
+        file.ReadExactly(header);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != 0x0a0d0d0a) return false;
+        uint bom = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
+        if (bom is not (0x1a2b3c4d or 0x4d3c2b1a)) return false;
+        uint sectionSize = ReadSize(header[4..], bom == 0x1a2b3c4d);
+        if (sectionSize < 28 || sectionSize > file.Length || (sectionSize & 3) != 0) return false;
+
+        Span<byte> trailer = stackalloc byte[4];
+        file.Position = file.Length - 4;
+        file.ReadExactly(trailer);
+        // 最後のセクションは先頭と異なるバイト順もあり得る。末尾のブロック長と先頭側の長さを両方照合する。
+        return FinalLengthMatches(file, ReadSize(trailer, true), true) ||
+            FinalLengthMatches(file, ReadSize(trailer, false), false);
+    }
+
+    private static bool FinalLengthMatches(Stream file, uint size, bool littleEndian)
+    {
+        if (size < 12 || size > file.Length || (size & 3) != 0) return false;
+        Span<byte> length = stackalloc byte[4];
+        file.Position = file.Length - size + 4;
+        file.ReadExactly(length);
+        return ReadSize(length, littleEndian) == size;
+    }
+
+    private static uint ReadSize(ReadOnlySpan<byte> bytes, bool littleEndian) => littleEndian
+        ? BinaryPrimitives.ReadUInt32LittleEndian(bytes) : BinaryPrimitives.ReadUInt32BigEndian(bytes);
 
     private static bool IsDirectory(string path) => (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory))
         == FileAttributes.Directory;

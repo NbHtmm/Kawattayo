@@ -14,7 +14,8 @@ internal sealed partial class CommunicationMapWindow
     {
         SetCaptureState(CaptureStage.Idle);
         CheckCaptureSmoke(_liveToolbar!.IsVisible && !_packetReplay.Body.IsVisible &&
-            _captureStart.IsEnabled && !_captureStop.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
+            _captureStart.IsEnabled && _captureStart.IsVisible && !_captureStop.IsEnabled && !_captureStop.IsVisible &&
+            !_packetReplay.Toolbar.IsEnabled && !_packetReplay.Toolbar.IsVisible &&
             _captureOwners.IsChecked != true, "初期状態がライブではないか、記録前の操作が有効です。");
 
         string root = Path.Combine(directory, "synthetic-map-capture");
@@ -35,7 +36,7 @@ internal sealed partial class CommunicationMapWindow
         });
         try
         {
-            CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled &&
+            CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled && _captureStop.IsVisible &&
                 !_captureStart.IsEnabled && !_captureOpen.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
                 _liveToolbar.IsVisible, "キャプチャ中の操作状態が正しくありません。");
 
@@ -67,7 +68,8 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(first is not null && SharedCanvasShowsReplay(first) && _displayRoutes.Count == 1,
                 "記録の先頭だけが共通トポロジーに表示されません。");
             CheckCaptureSmoke(_captureStage == CaptureStage.Idle && _packetReplay.Body.IsVisible &&
-                !_liveToolbar.IsVisible && _packetReplay.Toolbar.IsEnabled && play.IsEnabled &&
+                !_liveToolbar.IsVisible && _packetReplay.Toolbar.IsEnabled && _packetReplay.Toolbar.IsVisible &&
+                !_captureStart.IsVisible && !_captureOptions.IsVisible && play.IsEnabled &&
                 next.IsEnabled && !previous.IsEnabled && list.SelectedIndex == 0 &&
                 payload.Text?.Contains("41", StringComparison.Ordinal) == true,
                 "停止・保存後に同じ画面で再生やコマ送りができません。");
@@ -82,13 +84,19 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(list.ItemCount == 1 && list.SelectedIndex == 0 && !next.IsEnabled,
                 "表示セットで記録済みのEXEに絞れません。");
 
+            var replayLayout = (Grid)_packetReplay.Body.GetVisualParent()!;
+            replayLayout.RowDefinitions[3].Height = new Avalonia.Controls.GridLength(1.35, Avalonia.Controls.GridUnitType.Star);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             SetZoom(1.18);
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(_zoom == liveZoom && _liveToolbar.IsVisible && !_packetReplay.Body.IsVisible &&
-                !_packetReplay.Toolbar.IsEnabled, "同じ画面のライブ表示へ戻れません。");
+                !_packetReplay.Toolbar.IsEnabled && !_packetReplay.Toolbar.IsVisible && _captureStart.IsVisible,
+                "同じ画面のライブ表示へ戻れません。");
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(_zoom == 1.18 && _packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
                 "記録の選択を保持して再表示できません。");
+            CheckCaptureSmoke(Math.Abs(replayLayout.RowDefinitions[3].Height.Value - 1.35) < 0.02,
+                "上下の表示サイズがライブから再生へ戻ったときに復元されません。");
             await VerifyMultipleCaptureFoldersForSmoke(directory, list, filter);
             var definitions = Directory.CreateDirectory(Path.Combine(directory, "definition-fixture"));
             File.WriteAllText(Path.Combine(definitions.FullName, "test.tlcapture.json"),
@@ -110,16 +118,28 @@ internal sealed partial class CommunicationMapWindow
             FitMap();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var content = (Control)Content!;
-            using (var image = new Avalonia.Media.Imaging.RenderTargetBitmap(
-                new Avalonia.PixelSize((int)Math.Ceiling(content.Bounds.Width), (int)Math.Ceiling(content.Bounds.Height))))
-            {
-                image.Render(content);
-                image.Save(Path.Combine(directory, "communication-map-replay-topology.png"),
-                    Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-            }
+            SaveReplayScreenshot(content, directory, "communication-map-replay-topology.png");
+            double originalWidth = Width;
+            Width = 815;
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            CheckCaptureSmoke(_packetReplay.Toolbar.Children.Where(control => control.IsVisible)
+                .All(control => control.Bounds.Right <= _packetReplay.Toolbar.Bounds.Width + 1),
+                "狭い画面で再生操作がはみ出しています。");
+            SaveReplayScreenshot(content, directory, "communication-map-replay-narrow.png");
+            Width = originalWidth;
             next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(decoded.Text?.Contains("一致しません", StringComparison.Ordinal) == true,
                 "一致しないパケットにもデコード結果が表示されています。");
+            string opposite = Path.Combine(directory, "flow-direction.pcapng");
+            WriteReplayFixture(opposite, reverseSecond: true);
+            CheckCaptureSmoke(await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([opposite])),
+                "同じ線の逆方向の記録を開けません。");
+            var hitArea = _edgeHits.Keys.Single();
+            var arrow = _replayHighlight.Children.OfType<Avalonia.Controls.Shapes.Polygon>().Single();
+            next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var reversed = _replayHighlight.Children.OfType<Avalonia.Controls.Shapes.Polygon>().Single();
+            CheckCaptureSmoke(_edgeHits.ContainsKey(hitArea) && !arrow.Points.SequenceEqual(reversed.Points),
+                "同じ配線を維持したまま矢印だけが反転していません。");
         }
         finally
         {
@@ -130,6 +150,14 @@ internal sealed partial class CommunicationMapWindow
             _captureOwners.IsChecked = false;
             _preferences.Groups.Remove(replaySet);
         }
+    }
+
+    private static void SaveReplayScreenshot(Control content, string directory, string fileName)
+    {
+        using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(
+            new Avalonia.PixelSize((int)Math.Ceiling(content.Bounds.Width), (int)Math.Ceiling(content.Bounds.Height)));
+        image.Render(content);
+        image.Save(Path.Combine(directory, fileName), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
     }
 
     private async Task VerifyMultipleCaptureFoldersForSmoke(string directory, ListBox list, ComboBox filter)
@@ -144,7 +172,7 @@ internal sealed partial class CommunicationMapWindow
         bool loaded = await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([parent]));
         CheckCaptureSmoke(loaded && list.ItemCount == 4, "2台のパケットを同じ画面で表示できません。");
         filter.SelectedItem = filter.Items.Single(item => item?.ToString()?.EndsWith("Demo-B", StringComparison.Ordinal) == true);
-        CheckCaptureSmoke(list.ItemCount == 2 && list.Items.Cast<string>().All(row => row.StartsWith("PC ", StringComparison.Ordinal)),
+        CheckCaptureSmoke(list.ItemCount == 2 && list.Items.Cast<MapReplayRow>().All(row => row.MachineLabel?.EndsWith("Demo-B", StringComparison.Ordinal) == true),
             "観測元PCでパケットを絞れません。");
     }
 
@@ -165,7 +193,7 @@ internal sealed partial class CommunicationMapWindow
 
     private bool SharedCanvasShowsReplay(string key) =>
         this.GetVisualDescendants().Contains(_canvas) && _edgeHits.ContainsValue(key) &&
-        _canvas.Children.OfType<Avalonia.Controls.Shapes.Polyline>().Any(line => line.StrokeThickness == 4);
+        _replayHighlight.Children.OfType<Avalonia.Controls.Shapes.Polyline>().Any(line => line.StrokeThickness == 4);
 
     private sealed class SyntheticCaptureRunner : ICommandRunner
     {
@@ -212,7 +240,7 @@ internal sealed partial class CommunicationMapWindow
         public void Launch(ProcessCommand command) => throw new NotSupportedException();
     }
 
-    private static void WriteReplayFixture(string path)
+    private static void WriteReplayFixture(string path, bool reverseSecond = false)
     {
         using var output = new BinaryWriter(File.Create(path));
         output.Write(Convert.FromHexString("0A0D0D0A1C0000004D3C2B1A01000000FFFFFFFFFFFFFFFF1C000000"));
@@ -233,7 +261,12 @@ internal sealed partial class CommunicationMapWindow
             output.Write(frame);
             output.Write(new byte[padding]);
             output.Write(blockSize);
-            frame[37]++;
+            if (reverseSecond)
+            {
+                for (int i = 0; i < 4; i++) (frame[26 + i], frame[30 + i]) = (frame[30 + i], frame[26 + i]);
+                for (int i = 0; i < 2; i++) (frame[34 + i], frame[36 + i]) = (frame[36 + i], frame[34 + i]);
+            }
+            else frame[37]++;
             frame[^1]++;
         }
     }

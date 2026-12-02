@@ -100,7 +100,7 @@ internal sealed partial class CommunicationMapWindow
     private IBrush ProtocolBrush(string protocol) => MapBrush(protocol == "UDP" ? UdpColor : TcpColor);
 
     /// @brief ペイン間の余白と境界を統一する。
-    private static Border Card(Control child) => new()
+    internal static Border Card(Control child) => new()
     {
         Classes = { "map-card" }, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
         ClipToBounds = true, Child = child

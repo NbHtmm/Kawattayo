@@ -128,35 +128,17 @@ internal static class MapReplaySession
                 continue;
             }
             limited |= capture.Limited;
-            string ownerPath = original + ".owners.jsonl";
-            if (!File.Exists(ownerPath)) ownerPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(original))!, "packet-owners.jsonl");
-            if (!ownerFiles.TryGetValue(ownerPath, out var index))
-            {
-                try { index = File.Exists(ownerPath) ? ReadOwners(ownerPath, token) : null; }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
-                {
-                    index = null;
-                    warning = true;
-                }
-                ownerFiles.Add(ownerPath, index);
-            }
-            warning |= index?.Limited == true;
-            if (input.Events is { Length: > 0 } events)
-            {
-                if (!byEvents.TryGetValue(events, out var etl))
-                {
-                    byEvents.Add(events, etl = IndexEvents(events));
-                }
-                index = etl;
-            }
+            var index = ResolveOwners(input, original, ownerFiles, byEvents, token, ref warning);
+            string fileName = Path.GetFileName(original);
             foreach (var packet in capture.Packets)
             {
-                var key = DirectedKey(packet.Protocol, packet.Source, packet.Destination);
+                // EXEの証跡がない記録では、全パケット分の照合用キーを作らない。
+                var key = index is null ? null : DirectedKey(packet.Protocol, packet.Source, packet.Destination);
                 var source = Find(index, key, true, packet.Time?.UtcTicks);
                 var destination = Find(index, key, false, packet.Time?.UtcTicks);
                 if (source is not null) source = source with { Machine = input.Machine, MachineLabel = input.MachineLabel };
                 if (destination is not null) destination = destination with { Machine = input.Machine, MachineLabel = input.MachineLabel };
-                rows.Add(new(Path.GetFileName(original), packet, source, destination)
+                rows.Add(new(fileName, packet, source, destination)
                     { Machine = input.Machine, MachineLabel = input.MachineLabel });
             }
         }
@@ -168,6 +150,34 @@ internal static class MapReplaySession
         }
         return new MapReplayRecording(MapReplayCrossMachine.Link(ordered, token), limited, warning)
             { ImportWarnings = warnings.ToArray() };
+    }
+
+    private static OwnerIndex? ResolveOwners(MapReplayInput input, string original,
+        Dictionary<string, OwnerIndex?> ownerFiles, Dictionary<MapReplayOwnerEvent[], OwnerIndex> byEvents,
+        CancellationToken token, ref bool warning)
+    {
+        // ETL の照合イベントがあるときは、旧版の JSONL を読まずに原本を優先する。
+        if (input.Events is { Length: > 0 } events)
+        {
+            if (!byEvents.TryGetValue(events, out var etl))
+                byEvents.Add(events, etl = IndexEvents(events));
+            return etl;
+        }
+        string ownerPath = original + ".owners.jsonl";
+        if (!File.Exists(ownerPath))
+            ownerPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(original))!, "packet-owners.jsonl");
+        if (!ownerFiles.TryGetValue(ownerPath, out var index))
+        {
+            try { index = File.Exists(ownerPath) ? ReadOwners(ownerPath, token) : null; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
+            {
+                index = null;
+                warning = true;
+            }
+            ownerFiles.Add(ownerPath, index);
+        }
+        warning |= index?.Limited == true;
+        return index;
     }
 
     private static OwnerIndex IndexEvents(IEnumerable<MapReplayOwnerEvent> events)
