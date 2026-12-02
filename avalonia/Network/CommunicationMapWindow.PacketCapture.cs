@@ -28,18 +28,78 @@ internal sealed partial class CommunicationMapWindow
         }
         var button = new Button { Content = edges.Length == 1 ? "この線のパケット取得…" : $"選択した{edges.Length}本を取得…" };
         AutomationProperties.SetAutomationId(button, "MapCaptureSelectedLine");
-        button.Click += async (_, _) => await CreatePacketCaptureWindow(flows).ShowDialog(this);
+        button.Click += async (_, _) => await CreatePacketCaptureWindow(flows, allowApproximate: true).ShowDialog(this);
         _details.Children.Add(button);
         int unknown = candidates.Count(flow => flow is null);
         if (unknown > 0) _details.Children.Add(Hint($"両端を特定できない通信 {unknown} 件は取得対象外です。"));
     }
 
+    private void AddPinCaptureAction(MapPin pin)
+    {
+        if (PacketCaptureFlow.CreateEndpoint(pin.Endpoint, pin.Protocol) is not { } target)
+        {
+            _details.Children.Add(Hint("IPが未指定のピンは限定取得できません。EXEの箱から具体的なIPを選んでください。"));
+            return;
+        }
+        var button = new Button { Content = "このピンのパケット取得…" };
+        AutomationProperties.SetAutomationId(button, "MapCaptureSelectedPin");
+        button.Click += async (_, _) => await CreatePacketCaptureWindow([target]).ShowDialog(this);
+        _details.Children.Add(button);
+    }
+
+    private string? _captureExecutable;
+    private string? _captureAddress;
+
+    private void AddProcessCaptureAction(MapProcess process)
+    {
+        if (_snapshot is not { } snapshot || process.Path is not { Length: > 0 } executable)
+        {
+            _details.Children.Add(Hint("EXEの取得対象を特定できません。"));
+            return;
+        }
+        bool sameExecutable = string.Equals(_captureExecutable, executable, StringComparison.OrdinalIgnoreCase);
+        var targets = PacketCaptureFlow.ProcessEndpoints(snapshot, executable);
+        var addresses = targets.Select(flow => flow.LeftAddress).Distinct(StringComparer.Ordinal).ToArray();
+        _details.Children.Add(SectionTitle("EXEのパケット取得"));
+        var picker = new ComboBox { ItemsSource = addresses, PlaceholderText = "取得するIPを選択",
+            SelectedItem = sameExecutable ? addresses.FirstOrDefault(address => address == _captureAddress) : null,
+            IsEnabled = addresses.Length != 0 };
+        AutomationProperties.SetAutomationId(picker, "MapCaptureProcessAddress");
+        var button = new Button { Content = "選択したIPで取得…", IsEnabled = picker.SelectedItem is string };
+        AutomationProperties.SetAutomationId(button, "MapCaptureSelectedProcess");
+        var notice = Hint(snapshot.Incomplete ? "ソケット情報が一部未取得のため、EXEを限定できません。" :
+            addresses.Length == 0 ? "重複せずに特定できるソケットがありません。" :
+            "同じEXEパスのソケットから、選択IPの送受信を取得します。共有の可能性がある口は除外します。");
+        _details.Children.Add(picker);
+        _details.Children.Add(button);
+        _details.Children.Add(notice);
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedItem is not string address) return;
+            _captureExecutable = executable;
+            _captureAddress = address;
+            button.IsEnabled = true;
+        };
+        button.Click += async (_, _) =>
+        {
+            if (picker.SelectedItem is not string address || _snapshot is not { } current) return;
+            var selected = PacketCaptureFlow.ProcessEndpoints(current, executable)
+                .Where(flow => flow.LeftAddress == address).ToArray();
+            if (selected.Length == 0)
+            {
+                notice.Text = "対象が変わりました。通信マップを更新してIPを選び直してください。";
+                return;
+            }
+            await CreatePacketCaptureWindow(selected, processScope: true).ShowDialog(this);
+        };
+    }
+
     // 選択した時点の接続だけを対象にする。以後の地図更新で取得対象を変えない。
-    private static Window CreatePacketCaptureWindow(PacketCaptureFlow[] flows)
+    private static Window CreatePacketCaptureWindow(PacketCaptureFlow[] flows, bool allowApproximate = false, bool processScope = false)
     {
         var dialog = new Window
         {
-            Title = "通信線のパケット取得", Width = 620, MaxHeight = 700,
+            Title = "選択した通信のパケット取得", Width = 620, MaxHeight = 700,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         AutomationProperties.SetAutomationId(dialog, "MapPacketCaptureWindow");
@@ -55,7 +115,8 @@ internal sealed partial class CommunicationMapWindow
         var files = new ComboBox { IsEnabled = false };
         var wireshark = new TextBox { Text = FindWireshark(), PlaceholderText = "Wireshark.exe の場所" };
         var choose = new Button { Content = "参照…" };
-        var start = new Button { Content = "Pktmonで取得開始" };
+        var approximate = new CheckBox { Content = "対象外のパケットを含む可能性を了解して取得" };
+        var start = new Button { Content = "Pktmonで参考取得を開始" };
         var stop = new Button { Content = "停止して保存", IsEnabled = false };
         var live = new Button { Content = "Wiresharkでライブ取得を設定" };
         var open = new Button { Content = "Wiresharkで結果を開く", IsEnabled = false };
@@ -102,13 +163,14 @@ internal sealed partial class CommunicationMapWindow
         start.Click += async (_, _) =>
         {
             var selected = CheckedFlows();
-            if (busy || selected.Length is 0 or > TrialPacketCapture.MaxFlowFilters) return;
+            if (!allowApproximate || approximate.IsChecked != true || busy ||
+                selected.Length is 0 or > TrialPacketCapture.MaxFlowFilters) return;
             PacketCaptureOptions options;
             try { options = PacketCaptureOptions.Parse(minutes.Text ?? "", size.Text ?? "", "", "", ""); }
             catch (ArgumentException e) { status.Text = e.Message; return; }
 
             busy = true;
-            targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = false;
+            targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = approximate.IsEnabled = false;
             UpdateTargetButtons();
             open.IsEnabled = folder.IsEnabled = files.IsEnabled = false;
             status.Text = "取得を開始しています…";
@@ -153,7 +215,7 @@ internal sealed partial class CommunicationMapWindow
             {
                 active = null;
                 busy = false;
-                targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = true;
+                targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = approximate.IsEnabled = true;
                 UpdateTargetButtons();
                 stop.IsEnabled = false;
             }
@@ -179,19 +241,31 @@ internal sealed partial class CommunicationMapWindow
         {
             SectionTitle("取得する通信"), targetList, targetCount,
             Label("集約線の内訳も選べます。パケットには本文が含まれます。許可された環境で使用してください。"),
-            new Separator(), SectionTitle("Windows標準のPktmon（要管理者権限）"),
-            Label("両端のIP・ポートとプロトコルで絞り、EXEの隣の captures に保存します。同じ値を使う別の通信が含まれる場合があります。"),
-            Label("上限（空欄で指定なし）"), new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { minutes, Label("分"), size, Label("MiB（目安）") } },
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { start, stop, folder } },
-            new Separator(), SectionTitle("Wireshark連携"),
+            new Separator(), SectionTitle("Wiresharkで選択した通信だけ取得"),
             new DockPanel { LastChildFill = true, Children = { choose, wireshark } },
             Label("ライブ取得の開始・停止と保存はWireshark側で操作します。"),
             live, files, open, status
         } };
+        if (processScope)
+            body.Children.Insert(3, Hint("一覧取得時点のソケットで絞ります。取得開始後の新規ソケットは追従せず、同じ口が別のEXEに再利用された場合は区別できません。"));
+        if (allowApproximate)
+        {
+            body.Children.Add(new Separator());
+            body.Children.Add(new Expander { Header = "Pktmonで参考取得（要管理者権限）",
+                Content = new StackPanel { Spacing = 8, Children =
+                {
+                    Hint("両端のIPとポートの組み合わせまでは限定できないため、ファイルに別の通信が入る場合があります。Wiresharkで開くと選択した線だけを表示します。"),
+                    approximate, Label("上限（空欄で指定なし）"),
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
+                        Children = { minutes, Label("分"), size, Label("MiB（目安）") } },
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { start, stop, folder } }
+                } }
+            });
+        }
         DockPanel.SetDock(choose, Dock.Right);
         dialog.Content = new ScrollViewer { Content = body };
         foreach (var check in checks) check.IsCheckedChanged += (_, _) => UpdateTargetButtons();
+        approximate.IsCheckedChanged += (_, _) => UpdateTargetButtons();
         UpdateTargetButtons();
         return dialog;
 
@@ -201,8 +275,9 @@ internal sealed partial class CommunicationMapWindow
         {
             int count = CheckedFlows().Length;
             targetCount.Text = $"対象: {count} / {flows.Length} 件" +
-                (count > TrialPacketCapture.MaxFlowFilters ? $"（Pktmonは最大{TrialPacketCapture.MaxFlowFilters}件。対象を減らしてください）" : "");
-            start.IsEnabled = !busy && count is > 0 and <= TrialPacketCapture.MaxFlowFilters;
+                (allowApproximate && count > TrialPacketCapture.MaxFlowFilters ? $"（Pktmonは最大{TrialPacketCapture.MaxFlowFilters}件）" : "");
+            start.IsEnabled = allowApproximate && approximate.IsChecked == true && !busy &&
+                count is > 0 and <= TrialPacketCapture.MaxFlowFilters;
             live.IsEnabled = !busy && count > 0;
         }
 

@@ -477,6 +477,7 @@ internal sealed partial class CommunicationMapWindow
                 rename.Click += async (_, _) => await EditProcessName(process);
                 _details.Children.Add(rename);
             }
+            if (node.Key == _selected && !node.Historical) AddProcessCaptureAction(process);
             if (process.Path is { } path && SelectedGroup is { } group)
             {
                 bool member = _preferences.Groups[group].Contains(path, StringComparer.OrdinalIgnoreCase);
@@ -495,6 +496,7 @@ internal sealed partial class CommunicationMapWindow
             if (key == _selected)
             {
                 _details.Children.Add(Label(pin.Status));
+                AddPinCaptureAction(pin);
                 AddAliasEditor(node, pin);
                 foreach (var link in graph.Edges)
                 {
