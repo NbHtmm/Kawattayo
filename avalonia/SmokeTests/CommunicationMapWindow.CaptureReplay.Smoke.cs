@@ -26,6 +26,7 @@ internal sealed partial class CommunicationMapWindow
         const string replaySet = "再生試験セット";
         _preferences.Groups.Add(replaySet, [testExe]);
         _captureOwners.IsChecked = true;
+        VerifyCaptureSettingsForSmoke();
         var record = StartFullCapture(fake, root, (_, _) =>
         {
             var stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1);
@@ -47,6 +48,7 @@ internal sealed partial class CommunicationMapWindow
                 !_packetReplay.Toolbar.IsEnabled && _liveToolbar.IsVisible, "保存中に再生が有効です。");
             fake.AllowConversion.TrySetResult();
             await record.WaitAsync(TimeSpan.FromSeconds(10));
+            CheckCaptureSmoke(fake.NetshQueries == 1, "使用中のnetshを変更せずPktmonへ切り替えていません。");
             string saved = Directory.EnumerateDirectories(root).Single();
             CheckCaptureSmoke(Directory.EnumerateFiles(saved, "*.etl").Count() == 1 &&
                 !Directory.EnumerateFiles(saved, "*.pcapng").Any() &&
@@ -179,15 +181,40 @@ internal sealed partial class CommunicationMapWindow
         this.GetVisualDescendants().Contains(_canvas) && _edgeHits.ContainsValue(key) &&
         _replayHighlight.Children.OfType<Avalonia.Controls.Shapes.Polyline>().Any(line => line.StrokeThickness == 4);
 
+    /// @brief 既定の選択肢とチェック状態の永続化を、通常の記録設定から確認する。
+    private void VerifyCaptureSettingsForSmoke()
+    {
+        var flyout = (Flyout)_captureOptions.Flyout!;
+        var settings = (StackPanel)flyout.Content!;
+        var box = settings.Children.OfType<StackPanel>().Single(panel => panel.Children.OfType<CheckBox>().Count() == 3);
+        var checks = box.Children.OfType<CheckBox>().ToArray();
+        CheckCaptureSmoke(checks.All(check => check.IsChecked == true), "記録方式が既定ですべて有効になっていません。");
+        var save = box.Children.OfType<Button>().Single(button => Equals(button.Content, "方式を保存"));
+        checks[^1].IsChecked = false;
+        save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        CheckCaptureSmoke(!CommunicationMapSettings.Load(OrganizationPath).CaptureMethods.Logman,
+            "方式のチェック状態が保存されていません。");
+        checks[^1].IsChecked = true;
+        save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
     private sealed class SyntheticCaptureRunner : ICommandRunner
     {
         private string? _etl;
+        internal int NetshQueries { get; private set; }
         internal TaskCompletionSource ConversionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource AllowConversion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<CommandResult> RunAsync(ProcessCommand command, TimeSpan timeout, CancellationToken stop,
             bool captureOutput, int maxOutputCharacters, bool stopProcessOnCancellation)
         {
+            if (Path.GetFileName(command.Executable) == "netsh.exe")
+            {
+                CheckCaptureSmoke(command.Arguments.SequenceEqual(["trace", "show", "status"]),
+                    "既存のnetshセッションを変更しようとしました。");
+                NetshQueries++;
+                return new(0, @"Trace File: C:\fixture\foreign.etl", "");
+            }
             string message = "";
             // Pktmonの応答と生成ファイルだけを模擬する。実際の通信には触れない。
             switch (command.Arguments[0])

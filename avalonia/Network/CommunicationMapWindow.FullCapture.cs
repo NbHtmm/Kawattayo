@@ -25,10 +25,47 @@ internal sealed partial class CommunicationMapWindow
     private readonly MapPacketReplayView _packetReplay;
     private Control? _liveToolbar;
     private Action<bool>? _setReplayPanelLayout;
-    private TrialPacketCapture? _activeCapture;
+    private IMapCaptureSession? _activeCapture;
     private CaptureStage _captureStage;
     private bool _showingReplay;
     private bool _openingRecording;
+
+    private Control BuildCaptureMethodChoices()
+    {
+        var methods = _preferences.CaptureMethods;
+        var netsh = CaptureMethodCheck("netsh trace（パケット）", "MapCaptureMethodNetsh", methods.Netsh);
+        var pktmon = CaptureMethodCheck("Pktmon（従来方式・パケット）", "MapCaptureMethodPktmon", methods.Pktmon);
+        var logman = CaptureMethodCheck("Logman（パケットが取れない場合にイベントのみ）",
+            "MapCaptureMethodLogman", methods.Logman);
+        var notice = Hint("");
+        var apply = ActionButton("方式を保存", () =>
+        {
+            var previous = _preferences.CaptureMethods;
+            _preferences.CaptureMethods = new(netsh.IsChecked == true, pktmon.IsChecked == true, logman.IsChecked == true);
+            if (!PersistOrganization())
+            {
+                _preferences.CaptureMethods = previous;
+                notice.Text = "記録方式の設定を保存できませんでした。";
+                return;
+            }
+            notice.Text = "記録方式の設定を保存しました。";
+        });
+        // 実行設定と永続設定を混同しないように、方式だけ明示して保存する。
+        return new StackPanel { Spacing = 3, Children =
+        {
+            SectionTitle("自動切り替えで試す方式"), netsh, pktmon, logman,
+            Hint("パケットを優先します。既存セッションを停止せず、開始結果が不明な場合は切り替えません。"),
+            apply, notice
+        } };
+    }
+
+    private static CheckBox CaptureMethodCheck(string title, string id, bool enabled)
+    {
+        var check = new CheckBox { Content = Hint(title), IsChecked = enabled };
+        AutomationProperties.SetAutomationId(check, id);
+        AutomationProperties.SetName(check, title);
+        return check;
+    }
 
     /// @brief ライブ画面と再生画面で操作バーを共有する。
     private Control BuildCaptureCommands(Control liveToolbar)
@@ -88,6 +125,7 @@ internal sealed partial class CommunicationMapWindow
             MaxWidth = 360, Spacing = 7, Children =
             {
                 SectionTitle("キャプチャの記録設定"), limits, Hint("空欄にした項目は上限なし"), _captureOwners,
+                BuildCaptureMethodChoices(),
                 Hint("管理者権限が必要です。許可された環境でのみ取得してください。記録に通信本文や機密情報が含まれる場合があります。"), close
             }
         } };
@@ -238,20 +276,23 @@ internal sealed partial class CommunicationMapWindow
             {
                 throw new IOException("記録用の空き容量が不足しています。");
             }
-            var active = await TrialPacketCapture.Start(commands, pending, CancellationToken.None, options, recordOwners: recordOwners);
+            var active = await MapCaptureSelection.Start(_preferences.CaptureMethods, commands, pending, options,
+                recordOwners, ReportCaptureAttempt);
             _activeCapture = active;
             SetCaptureState(CaptureStage.Recording);
-            SetCaptureStatus("このPCの通信を記録しています。");
+            SetCaptureStatus(active.HasPackets ? $"{active.Method} でこのPCの通信を記録しています。" :
+                $"{active.Method}：パケットは取得せず、通信・プロセスのイベントだけを記録します。");
             await active.Completion;
             SetCaptureState(CaptureStage.Finalizing);
             SetCaptureStatus("ETLを保存して、再生用に読み込んでいます…");
-            var artifacts = await active.Save(saved, convertToPcap: false);
+            var artifacts = await active.Save(saved);
             bool hasEtl = artifacts.Any(a => a.Status == "収集済み" &&
                 a.Relative.EndsWith(".etl", StringComparison.OrdinalIgnoreCase));
-            string summary = (artifacts.Any(a => a.Status == "収集失敗")
-                ? "一部の原本を保存できませんでした。" : "ETL 原本を保存しました。") +
-                Environment.NewLine + saved;
-            await FinishCaptureReplay(hasEtl ? saved : null, summary, commands, inspect);
+            string summary = artifacts.Any(a => a.Status == "収集失敗")
+                ? "一部を保存できませんでした。"
+                : active.HasPackets ? "ETL 原本を保存しました。" : "イベントのETLを保存しました。パケット本文はありません。";
+            await FinishCaptureReplay(active.HasPackets && hasEtl ? saved : null,
+                $"{active.Method}：{summary}" + Environment.NewLine + saved, commands, inspect);
         }
         catch (Exception e) when (IsCaptureError(e))
         {
@@ -266,6 +307,14 @@ internal sealed partial class CommunicationMapWindow
             SetCaptureState(CaptureStage.Idle);
         }
     }
+
+    private void ReportCaptureAttempt(string status) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+    {
+        if (_captureStage == CaptureStage.Starting)
+        {
+            SetCaptureStatus(status);
+        }
+    });
 
     private async Task FinishCaptureReplay(string? saved, string summary, ICommandRunner commands,
         Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect)

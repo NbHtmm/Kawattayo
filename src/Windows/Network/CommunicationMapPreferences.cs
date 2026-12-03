@@ -26,6 +26,7 @@ internal sealed class CommunicationMapPreferences
         process.Path is { } path && ProcessNames.TryGetValue(path, out var name) && !string.IsNullOrWhiteSpace(name)
             ? name : process.Name;
 
+    public MapCaptureMethods CaptureMethods { get; set; } = new();
     public MapDisplayPreferences Display { get; set; } = new();
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, MapSetLayout> SetLayouts { get; set; } = new(StringComparer.Ordinal);
@@ -103,6 +104,7 @@ internal static class CommunicationMapSettings
             foreach (var key in layout.Positions.Keys.ToArray())
                 layout.Positions[key] = MapSetLayout.Clamp(layout.Positions[key]);
         }
+        prefs.CaptureMethods ??= new();
         prefs.Display = (prefs.Display ?? new()).Normalize();
         return prefs;
     }

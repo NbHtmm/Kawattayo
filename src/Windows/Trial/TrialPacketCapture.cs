@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace ShareFileWatch;
 
 /// @brief 試験専用のPktmonセッションを開始し、全長のパケットをローカルへ分割保存する。
-internal sealed class TrialPacketCapture
+internal sealed class TrialPacketCapture : IMapCaptureSession
 {
     private const string Stem = "packets";
     internal const int MaxFlowFilters = 32;
@@ -62,14 +62,22 @@ internal sealed class TrialPacketCapture
             throw new ArgumentException($"取得対象は1～{MaxFlowFilters}件です。");
         string[] names = Enumerable.Range(0, selected?.Length ?? (options.HasFilters ? 1 : 0))
             .Select(_ => "kw" + Guid.NewGuid().ToString("N")[..10]).ToArray();
-        var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
+        string status;
+        try
+        {
+            status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode is 2 or 3)
+        {
+            throw new MapCaptureUnavailable("Pktmonが見つかりません。");
+        }
         if (!IsIdle(status))
         {
             // 稼働中と形式不明を区別し、形式不明を停止中と見なさない。
             if (IsActive(status))
             {
                 AppLog.Warning("pktmon.status.active");
-                throw new IOException("Pktmonは別の監視で使用中です（カウンター計測を含む）。既存のセッションは変更しません。");
+                throw new MapCaptureUnavailable("Pktmonは別の監視で使用中です（カウンター計測を含む）。既存のセッションは変更しません。");
             }
             AppLog.Warning("pktmon.status.unrecognized");
             string reported = status.Length == 0 ? "出力なし" : status[..Math.Min(status.Length, 240)];
@@ -79,7 +87,7 @@ internal sealed class TrialPacketCapture
         if (!HasNoFilters(filters))
         {
             AppLog.Warning("pktmon.filter_list.not_empty_or_unrecognized");
-            throw new IOException("Pktmonフィルターが存在するか確認できません。既存のフィルターは変更しません。");
+            throw new MapCaptureUnavailable("Pktmonフィルターが存在するか確認できません。既存のフィルターは変更しません。");
         }
 
         Directory.CreateDirectory(directory);
@@ -336,6 +344,11 @@ internal sealed class TrialPacketCapture
 
     /// @brief 手動・自動のいずれでも、停止と後片付けが終わるまで待てる。
     internal Task Completion => _capture;
+    string IMapCaptureSession.Method => "Pktmon（従来方式）";
+    bool IMapCaptureSession.HasPackets => true;
+    Task IMapCaptureSession.Completion => Completion;
+    void IMapCaptureSession.RequestStop() => RequestStop();
+    Task<TrialArtifact[]> IMapCaptureSession.Save(string directory) => Save(directory, convertToPcap: false);
     internal void RequestStop() => _finish.TrySetResult();
     internal string RecoveryDirectory => _directory;
 

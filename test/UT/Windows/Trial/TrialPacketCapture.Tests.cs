@@ -153,7 +153,7 @@ public sealed class TrialPacketCaptureTests
     public async Task Start_RefusesAnActiveForeignSessionWithoutMutatingIt()
     {
         var runner = new FakeRunner { InitialStatus = @"Log file: C:\someone-else\packets.etl" };
-        var error = await Assert.ThrowsAsync<IOException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        var error = await Assert.ThrowsAsync<MapCaptureUnavailable>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
         Assert.Contains("別の監視で使用中", error.Message);
         Assert.Equal("status", Assert.Single(runner.Record)[0]);
     }
@@ -162,7 +162,7 @@ public sealed class TrialPacketCaptureTests
     public async Task Start_ReportsActiveCounterOnlySessionWithoutRunningAnyMutation()
     {
         var runner = new FakeRunner { InitialStatus = "収集されたデータ:\r\n    カウンター\r\nキャプチャの種類:\r\n    フロー パケットのみ" };
-        var error = await Assert.ThrowsAsync<IOException>(() =>
+        var error = await Assert.ThrowsAsync<MapCaptureUnavailable>(() =>
             TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
         Assert.Contains("別の監視で使用中", error.Message);
         Assert.Equal("status", Assert.Single(runner.Record)[0]);
@@ -198,7 +198,7 @@ public sealed class TrialPacketCaptureTests
     public async Task Start_RefusesAnExistingFilterWithoutChangingIt()
     {
         var runner = new FakeRunner { FilterText = "Filter 1: TCP 443" };
-        await Assert.ThrowsAsync<IOException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        await Assert.ThrowsAsync<MapCaptureUnavailable>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
         Assert.Equal(new[] { "status", "filter" }, runner.Record.Select(args => args[0]));
     }
 
