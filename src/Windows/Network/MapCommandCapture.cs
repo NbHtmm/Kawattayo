@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 
 namespace ShareFileWatch;
 
@@ -222,8 +223,11 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         CommandResult result;
         try
         {
-            result = await runner.RunAsync(new(Path.Combine(Environment.SystemDirectory, tool + ".exe"), args,
-                Environment.SystemDirectory), TimeSpan.FromSeconds(stage == "stop" ? 90 : 15), CancellationToken.None,
+            // netshはリダイレクト先へUTF-8を出力する。親のコンソールのコードページは使わない。
+            Encoding? encoding = tool == "netsh" ? Encoding.UTF8 : null;
+            var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, tool + ".exe"), args,
+                Environment.SystemDirectory, OutputEncoding: encoding, ErrorEncoding: encoding);
+            result = await runner.RunAsync(command, TimeSpan.FromSeconds(stage == "stop" ? 90 : 15), CancellationToken.None,
                 maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
         }
         catch (Win32Exception error) when (missingCanFallback && error.NativeErrorCode is 2 or 3)
@@ -235,10 +239,15 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             AppLog.Warning(eventName + ".failed", error);
             throw;
         }
+        string detail = (result.StandardError + Environment.NewLine + result.StandardOutput).Trim();
+        // セッションがないWindowsでは状態照会が1で返る。明示的な停止文言と揃う場合だけ受け入れる。
+        if (tool == "netsh" && args.SequenceEqual(NetshStatus) && result.ExitCode == 1 && NetshIdle(detail))
+        {
+            return detail;
+        }
         if (result.ExitCode != 0)
         {
             AppLog.Warning(eventName + ".exit_" + result.ExitCode.ToString(CultureInfo.InvariantCulture));
-            string detail = (result.StandardError + Environment.NewLine + result.StandardOutput).Trim();
             throw new IOException($"{tool} の {stage} が失敗しました（終了コード {result.ExitCode}）：{detail}");
         }
         return result.StandardOutput;

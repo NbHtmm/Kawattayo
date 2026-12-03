@@ -36,6 +36,47 @@ public sealed class MapCommandCaptureTests
         Assert.Contains(run.Seen, cmd => cmd.Arguments.Contains("provider=Microsoft-Windows-Kernel-Process"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartNetsh_AcceptsExitOneOnlyForAnExplicitJapaneseIdleMessage(bool writeToErrorStream)
+    {
+        using var fixture = new Fixture();
+        const string idle = "現在進行中のトレース セッションはありません。";
+        var run = new Runner { IdleResponse = writeToErrorStream ? new(1, "", idle) : new(1, idle, "") };
+        var session = await MapCommandCapture.StartNetsh(run, fixture.Pending, new(), false);
+        await session.Save(fixture.Saved);
+        Assert.All(run.Seen, cmd =>
+        {
+            Assert.Equal(65001, cmd.OutputEncoding?.CodePage);
+            Assert.Equal(65001, cmd.ErrorEncoding?.CodePage);
+        });
+    }
+
+    [Theory]
+    [InlineData(1, "アクセスが拒否されました。", "")]
+    [InlineData(1, "現在進行中のトレース セッションはありません。", "アクセスが拒否されました。")]
+    [InlineData(5, "現在進行中のトレース セッションはありません。", "")]
+    public async Task StartNetsh_DoesNotTreatOtherErrorsAsIdle(int code, string stdout, string stderr)
+    {
+        using var fixture = new Fixture();
+        var run = new Runner { IdleResponse = new(code, stdout, stderr) };
+        await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(new(), run, fixture.Pending, new(), false, _ => { }));
+        Assert.Equal(new[] { "trace", "show", "status" }, Assert.Single(run.Seen).Arguments);
+        Assert.False(Directory.Exists(fixture.Pending));
+    }
+
+    [Fact]
+    public async Task StopNetsh_WhenAlreadyStoppedAcceptsExitOneWithoutSendingStop()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner { IdleResponse = new(1, "There is no trace session currently in progress.", "") };
+        var session = await MapCommandCapture.StartNetsh(run, fixture.Pending, new(), false);
+        run.TraceFile = null;
+        await session.Save(fixture.Saved);
+        Assert.DoesNotContain(run.Seen, cmd => cmd.Arguments.SequenceEqual(["trace", "stop"]));
+    }
+
     [Fact]
     public async Task StopNetsh_DoesNotStopAReplacementTrace()
     {
@@ -123,6 +164,7 @@ public sealed class MapCommandCaptureTests
         internal bool DenyPreflight { get; init; }
         internal bool FailStart { get; init; }
         internal bool NetshMissing { get; init; }
+        internal CommandResult? IdleResponse { get; init; }
 
         public Task<CommandResult> RunAsync(ProcessCommand command, TimeSpan timeout, CancellationToken stop,
             bool captureOutput, int maxOutputCharacters, bool stopProcessOnCancellation)
@@ -133,8 +175,9 @@ public sealed class MapCommandCaptureTests
             {
                 ("netsh.exe", ["trace", "show", "status"]) when NetshMissing => throw new Win32Exception(2),
                 ("netsh.exe", ["trace", "show", "status"]) when DenyPreflight => new(5, "", "Access denied."),
-                ("netsh.exe", ["trace", "show", "status"]) => new(0, TraceFile is null
-                    ? "There is no trace session currently in progress." : "Trace File: " + TraceFile, ""),
+                ("netsh.exe", ["trace", "show", "status"]) when TraceFile is null =>
+                    IdleResponse ?? new(0, "There is no trace session currently in progress.", ""),
+                ("netsh.exe", ["trace", "show", "status"]) => new(0, "Trace File: " + TraceFile, ""),
                 ("netsh.exe", ["trace", "start", ..]) when FailStart => new(1, "", "start failed"),
                 ("netsh.exe", ["trace", "start", ..]) => CreateNetsh(args),
                 ("netsh.exe", ["trace", "stop"]) => new(0, "", ""),
