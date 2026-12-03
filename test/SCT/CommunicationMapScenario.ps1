@@ -176,22 +176,23 @@ function Test-SctMapCaptureOptions($Map,[int]$OwnerId,[string]$Install) {
     Invoke-SctMapButton $Map 'MapCaptureOptions'
     Set-SctMapText $root 'MapCaptureMinutes' 'invalid' $OwnerId
     Set-SctMapText $root 'MapCaptureSize' '64' $OwnerId
-    $toggle = (Get-SctMapControl $root 'MapFullCaptureOwners' '' $OwnerId).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    $toggle.Toggle()
     Invoke-SctMapButton $root 'MapCaptureOptionsClose' '' $OwnerId
 
     # 無効な設定はネイティブ採取を一切開始せず、修正用パネルに戻る。
     Invoke-SctMapButton $Map 'MapCaptureAll'
-    foreach ($method in @('Netsh','Pktmon','Logman','Wfp','Npcap')) {
-        $null = Get-SctMapControl $root ('MapStartCapture' + $method) '' $OwnerId
-    }
-    Invoke-SctMapButton $root 'MapStartCaptureNetsh' '' $OwnerId
+    $null = Get-SctMapControl $root 'MapPacketCaptureMethod' '' $OwnerId
+    $ownerMethod = Get-SctMapControl $root 'MapExeCaptureMethod' '' $OwnerId
+    $ownerDrop = $ownerMethod.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $ownerDrop.Expand()
+    $netshOwner = Get-SctMapControl $root 'MapOwnerOptionNetsh' '' $OwnerId
+    $netshOwner.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $ownerDrop.Collapse()
+    $null = Get-SctMapControl $root '' 'netsh の1セッションで両方を記録します。' $OwnerId
+    Invoke-SctMapButton $root 'MapCaptureConfirm' '' $OwnerId
     $message = Get-SctMapControl $Map 'MapCaptureStatus'
     if ($message.Current.Name -notmatch '時間|分') { throw "Expected time validation: $($message.Current.Name)" }
     if ((Get-SctMapText $root 'MapCaptureSize' $OwnerId) -ne '64' -or
         (Get-SctMapText $root 'MapCaptureMinutes' $OwnerId) -ne 'invalid') { throw 'Capture edits were lost.' }
-    $ownerOption = (Get-SctMapControl $root 'MapFullCaptureOwners' '' $OwnerId).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    if ($ownerOption.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw 'Owner option reset.' }
     Set-SctMapText $root 'MapCaptureMinutes' '5' $OwnerId
     Invoke-SctMapButton $root 'MapCaptureOptionsClose' '' $OwnerId
     Assert-SctMapLabel $Map 'MapCaptureMode' 'ライブ観測'

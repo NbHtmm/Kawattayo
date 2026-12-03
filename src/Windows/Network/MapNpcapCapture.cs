@@ -9,8 +9,7 @@ internal static partial class MapNpcapCapture
     private const int SnapshotLength = 262144;
     private const uint SafeDllSearch = 0x100 | 0x800; // DLL自身とSystem32だけから依存DLLを探す。
 
-    internal static async Task<IMapCaptureSession> Start(ICommandRunner runner, string directory,
-        PacketCaptureOptions options, bool owners)
+    internal static async Task<IMapCaptureSession> Start(string directory, PacketCaptureOptions options)
     {
         Directory.CreateDirectory(directory);
         string file = Path.GetFullPath(Path.Combine(directory, "packets-npcap.pcap"));
@@ -28,7 +27,7 @@ internal static partial class MapNpcapCapture
             finally { lifetime.Dispose(); }
             throw;
         }
-        var packet = new MapCommandCapture(MapCaptureSelection.Label(MapCaptureMethod.Npcap), true, file, options,
+        return new MapCommandCapture(MapCaptureSelection.Label(MapCaptureMethod.Npcap), true, file, options,
             async () =>
             {
                 try
@@ -38,21 +37,7 @@ internal static partial class MapNpcapCapture
                 }
                 finally { lifetime.Dispose(); }
             }, worker: worker);
-        if (!owners)
-        {
-            return packet;
-        }
-        try
-        {
-            var events = await MapCommandCapture.StartLogman(runner, Path.Combine(directory, "owner"), options).ConfigureAwait(false);
-            return new WithOwners(packet, events);
-        }
-        catch
-        {
-            packet.RequestStop();
-            await packet.Completion.ConfigureAwait(false);
-            throw;
-        }
+
     }
 
     private static void Capture(string file, TaskCompletionSource ready, CancellationToken stop)
@@ -194,41 +179,4 @@ internal static partial class MapNpcapCapture
         public void Dispose() => NativeLibrary.Free(_library);
     }
 
-    /// @brief PCAP と任意の所有者 ETL を独立して記録し、同じ保存先で突き合わせられるようにする。
-    private sealed class WithOwners(IMapCaptureSession packet, IMapCaptureSession owners) : IMapCaptureSession
-    {
-        public string Method => packet.Method;
-        public bool HasPackets => true;
-        public Task Completion => Observe(packet, owners);
-
-        private static async Task Observe(IMapCaptureSession packet, IMapCaptureSession owners)
-        {
-            await Task.WhenAny(packet.Completion, owners.Completion).ConfigureAwait(false);
-            packet.RequestStop();
-            owners.RequestStop();
-            await packet.Completion.ConfigureAwait(false);
-        }
-
-        public void RequestStop()
-        {
-            packet.RequestStop();
-            owners.RequestStop();
-        }
-
-        public async Task<TrialArtifact[]> Save(string directory)
-        {
-            RequestStop();
-            TrialArtifact[] diagnostics;
-            try
-            {
-                diagnostics = await owners.Save(directory).ConfigureAwait(false);
-            }
-            catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            {
-                AppLog.Warning("map.capture.npcap.owner_save_failed", error);
-                diagnostics = [new("process-trace.etl", "", "収集失敗", error.Message)];
-            }
-            return [.. await packet.Save(directory).ConfigureAwait(false), .. diagnostics];
-        }
-    }
 }

@@ -12,7 +12,7 @@ public sealed class MapLocalCaptureTests
     {
         using var root = new TempRoot();
         var runner = new WfpRunner(root.Pending);
-        var session = await MapCaptureSelection.Start(MapCaptureMethod.Wfp, runner, root.Pending, new(), owners);
+        var session = await MapWfpCapture.Start(runner, root.Pending, new(), owners);
         Assert.False(session.CanReplay);
         session.RequestStop();
         Assert.Contains(await session.Save(root.Saved), a => a.Relative == MapWfpCapture.FileName);
@@ -34,7 +34,7 @@ public sealed class MapLocalCaptureTests
         using var root = new TempRoot();
         var runner = new WfpRunner(root.Pending) { Fail = true };
         var result = await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(
-            MapCaptureMethod.Wfp, runner, root.Pending, new(), false));
+            new(MapCaptureMethod.Wfp, MapOwnerCapture.None), runner, root.Pending, new()));
         Assert.Contains("in use", result.Message);
         Assert.Equal(2, runner.Scripts.Count);
         Assert.Contains("Kawattayo-WFP-", runner.Scripts[1]);

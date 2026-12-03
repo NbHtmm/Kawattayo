@@ -17,7 +17,7 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(_liveToolbar!.IsVisible && !_packetReplay.Body.IsVisible &&
             _captureStart.IsEnabled && _captureStart.IsVisible && !_captureStop.IsEnabled && !_captureStop.IsVisible &&
             !_packetReplay.Toolbar.IsEnabled && !_packetReplay.Toolbar.IsVisible &&
-            _captureOwners.IsChecked != true, "初期状態がライブではないか、記録前の操作が有効です。");
+            ReadCapturePlan().Owners == MapOwnerCapture.None, "初期状態がライブではないか、記録前の操作が有効です。");
 
         string root = Path.Combine(directory, "synthetic-map-capture");
         var fake = new SyntheticCaptureRunner();
@@ -25,19 +25,25 @@ internal sealed partial class CommunicationMapWindow
         const string testExe = @"C:\Demo\Sampler.exe";
         const string replaySet = "再生試験セット";
         _preferences.Groups.Add(replaySet, [testExe]);
-        _captureOwners.IsChecked = true;
         VerifyCaptureMethodsForSmoke();
-        var record = StartFullCapture(MapCaptureMethod.Pktmon, fake, root, (_, _) =>
+        var record = StartFullCapture(new(MapCaptureMethod.Pktmon, MapOwnerCapture.Logman), fake, root, (path, _) =>
         {
             var stamp = DateTimeOffset.UnixEpoch.AddMilliseconds(1);
             var traffic = new MapTraffic(stamp, 42, "UDP",
                 new(System.Net.IPAddress.Parse("192.0.2.1"), 1234),
                 new(System.Net.IPAddress.Parse("192.0.2.2"), 5678), true, 1);
-            return new(MapReplayEtlOwners.PacketKind.Pktmon, [traffic],
-                [new(42, stamp.UtcTicks - 1, null, "Sampler.exe", testExe)], false);
+            return path.EndsWith("process-trace.etl", StringComparison.OrdinalIgnoreCase)
+                ? new(MapReplayEtlOwners.PacketKind.None, [traffic], [new(42, stamp.UtcTicks - 1, null, "Sampler.exe", testExe)], false)
+                : new(MapReplayEtlOwners.PacketKind.Pktmon, [], [], false);
         });
         try
         {
+            // プロバイダーファイルの保存が終わり、UI が記録中に移るまで待つ。
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (_captureStage == CaptureStage.Starting && DateTime.UtcNow < until)
+            {
+                await Task.Delay(20);
+            }
             CheckCaptureSmoke(_captureStage == CaptureStage.Recording && _captureStop.IsEnabled && _captureStop.IsVisible &&
                 !_captureStart.IsEnabled && !_captureOpen.IsEnabled && !_packetReplay.Toolbar.IsEnabled &&
                 _liveToolbar.IsVisible, "キャプチャ中の操作状態が正しくありません。");
@@ -50,7 +56,7 @@ internal sealed partial class CommunicationMapWindow
             await record.WaitAsync(TimeSpan.FromSeconds(10));
             CheckCaptureSmoke(fake.NetshQueries == 0, "Pktmonを選んだときにnetshへ問い合わせています。");
             string saved = Directory.EnumerateDirectories(root).Single();
-            CheckCaptureSmoke(Directory.EnumerateFiles(saved, "*.etl").Count() == 1 &&
+            CheckCaptureSmoke(Directory.EnumerateFiles(saved, "*.etl").Count() == 2 &&
                 !Directory.EnumerateFiles(saved, "*.pcapng").Any() &&
                 !Directory.EnumerateFiles(saved, "*.jsonl").Any() &&
                 File.Exists(Path.Combine(saved, MapReplayProcessSnapshot.FileName)) &&
@@ -148,9 +154,8 @@ internal sealed partial class CommunicationMapWindow
         {
             RequestCaptureStop();
             fake.AllowConversion.TrySetResult();
-            await record;
+            await record.WaitAsync(TimeSpan.FromSeconds(10));
             SetReplayVisible(false);
-            _captureOwners.IsChecked = false;
             _preferences.Groups.Remove(replaySet);
         }
     }
@@ -185,10 +190,20 @@ internal sealed partial class CommunicationMapWindow
     private void VerifyCaptureMethodsForSmoke()
     {
         var menu = (Flyout)_captureStart.Flyout!;
-        var choices = ((StackPanel)menu.Content!).Children.OfType<Button>().ToArray();
-        CheckCaptureSmoke(choices.Length == 5 && Enum.GetValues<MapCaptureMethod>().All(method =>
-            choices.Any(button => AutomationProperties.GetAutomationId(button) == "MapStartCapture" + method)),
-            "キャプチャ開始ボタンに全方式が表示されていません。");
+        var controls = ((StackPanel)menu.Content!).Children.OfType<ComboBox>().ToArray();
+        CheckCaptureSmoke(controls.Length == 2 && ReferenceEquals(controls[0], _packetMethod) &&
+            ReferenceEquals(controls[1], _ownerMethod) && _packetMethod.ItemCount == 5 && _ownerMethod.ItemCount == 3,
+            "パケットとEXE照合方式を独立して選べません。");
+        _ownerMethod.SelectedIndex = (int)MapOwnerCapture.Netsh;
+        CheckCaptureSmoke(ReadCapturePlan().UsesSharedNetsh, "両方で選んだnetshを1つにまとめていません。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
+        CheckCaptureSmoke(ReadCapturePlan() == new MapCapturePlan(MapCaptureMethod.Pktmon, MapOwnerCapture.Netsh),
+            "パケット方式の変更によってEXE照合方式が変わりました。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.None;
+        _ownerMethod.SelectedIndex = (int)MapOwnerCapture.None;
+        var start = ((StackPanel)menu.Content!).Children.OfType<Button>().Single();
+        CheckCaptureSmoke(!start.IsEnabled, "両方を取得しない場合にも開始できてしまいます。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
     }
 
     private sealed class SyntheticCaptureRunner : ICommandRunner
@@ -208,6 +223,15 @@ internal sealed partial class CommunicationMapWindow
                 NetshQueries++;
                 return new(0, @"Trace File: C:\fixture\foreign.etl", "");
             }
+            if (Path.GetFileName(command.Executable) == "logman.exe")
+            {
+                if (command.Arguments[0] == "create")
+                {
+                    var args = command.Arguments.ToArray();
+                    File.WriteAllBytes(args[Array.IndexOf(args, "-o") + 1], [1]);
+                }
+                return new(0, "", "");
+            }
             string message = "";
             // Pktmonの応答と生成ファイルだけを模擬する。実際の通信には触れない。
             switch (command.Arguments[0])
@@ -219,10 +243,10 @@ internal sealed partial class CommunicationMapWindow
                     message = "No packet filters are specified.";
                     break;
                 case "start":
-                    CheckCaptureSmoke(command.Arguments.Contains("--trace") &&
-                        command.Arguments.Contains("Microsoft-Windows-Kernel-Network") &&
-                        command.Arguments.Contains("Microsoft-Windows-Kernel-Process"),
-                        "プロセス照合用の ETW をパケットと同じ ETL に採取していません。");
+                    CheckCaptureSmoke(command.Arguments.Contains("--capture") && !command.Arguments.Contains("--trace") &&
+                        !command.Arguments.Contains("Microsoft-Windows-Kernel-Network") &&
+                        !command.Arguments.Contains("Microsoft-Windows-Kernel-Process"),
+                        "Logmanを選択しても、PktmonがEXE照合を重複取得しています。");
                     _etl = command.Arguments[7];
                     File.WriteAllBytes(_etl, [1]);
                     break;

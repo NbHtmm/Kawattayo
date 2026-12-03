@@ -30,9 +30,9 @@ internal sealed class MapCommandCapture : IMapCaptureSession
     }
 
     internal static async Task<MapCommandCapture> StartNetsh(ICommandRunner runner, string pending,
-        PacketCaptureOptions options, bool owners)
+        PacketCaptureOptions options, bool owners, bool packets = true)
     {
-        string status = await Run(runner, "netsh", "status", NetshStatus, missingCanFallback: true).ConfigureAwait(false);
+        string status = await Run(runner, "netsh", "status", NetshStatus, reportMissingTool: true).ConfigureAwait(false);
         // 他の診断が使っているトレースは触らない。未知の応答は停止中と扱わない。
         if (!NetshIdle(status))
         {
@@ -44,20 +44,22 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             throw new IOException("netsh traceの状態を判定できないため、既存セッションの安全を優先して開始しません。");
         }
         Directory.CreateDirectory(pending);
-        string file = Path.GetFullPath(Path.Combine(pending, "packets-netsh.etl"));
+        string name = packets ? "packets-netsh.etl" : "process-netsh.etl";
+        string file = Path.GetFullPath(Path.Combine(pending, name));
         if (owners)
         {
             MapReplayProcessSnapshot.TrySave(pending);
         }
-        await LaunchNetsh(runner, file, owners).ConfigureAwait(false);
-        return new("netsh trace", true, file, options, () => StopNetshOwned(runner, file));
+        await LaunchNetsh(runner, file, owners, packets).ConfigureAwait(false);
+        return new(packets ? "netsh trace" : "netsh trace（EXE 照合用）", packets, file, options,
+            () => StopNetshOwned(runner, file));
     }
 
-    private static async Task LaunchNetsh(ICommandRunner runner, string file, bool owners)
+    private static async Task LaunchNetsh(ICommandRunner runner, string file, bool owners, bool packets)
     {
         try
         {
-            await Run(runner, "netsh", "start", NetshArguments(file, owners)).ConfigureAwait(false);
+            await Run(runner, "netsh", "start", NetshArguments(file, owners, packets)).ConfigureAwait(false);
             string running = await Run(runner, "netsh", "status_after_start", NetshStatus).ConfigureAwait(false);
             if (!NetshOwnsTrace(running, file))
             {
@@ -81,9 +83,9 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         }
     }
 
-    internal static string[] NetshArguments(string file, bool owners)
+    internal static string[] NetshArguments(string file, bool owners, bool packets = true)
     {
-        string[] args = ["trace", "start", "capture=yes", "report=disabled", "persistent=no",
+        string[] args = ["trace", "start", packets ? "capture=yes" : "capture=no", "report=disabled", "persistent=no",
             "overwrite=no", "fileMode=single", "maxSize=0", "correlation=disabled", "traceFile=" + file];
         if (!owners)
         {
@@ -151,7 +153,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         {
             args = [.. args, "-rf", TimeSpan.FromMinutes(minutes + 1).ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)];
         }
-        await Run(runner, "logman", "start", args, missingCanFallback: true).ConfigureAwait(false);
+        await Run(runner, "logman", "start", args, reportMissingTool: true).ConfigureAwait(false);
         return new("Logman（イベントのみ）", false, file, options,
             async () => await Run(runner, "logman", "stop", ["stop", name, "-ets"]).ConfigureAwait(false));
     }
@@ -207,7 +209,8 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             {
                 File.Move(snapshot, Path.Combine(directory, MapReplayProcessSnapshot.FileName), overwrite: false);
             }
-            File.WriteAllText(Path.Combine(directory, "capture-summary.txt"),
+            string summaryName = HasPackets ? "capture-summary.txt" : "owner-capture-summary.txt";
+            File.WriteAllText(Path.Combine(directory, summaryName),
                 Method + Environment.NewLine + (reason ?? "停止して保存しました。"));
             File.Delete(Path.Combine(pending, "providers.txt"));
             Directory.Delete(pending, recursive: false);
@@ -221,7 +224,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
     }
 
     private static async Task<string> Run(ICommandRunner runner, string tool, string stage, string[] args,
-        bool missingCanFallback = false)
+        bool reportMissingTool = false)
     {
         string eventName = "map.capture." + tool + "." + stage;
         CommandResult result;
@@ -234,7 +237,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             result = await runner.RunAsync(command, TimeSpan.FromSeconds(stage == "stop" ? 90 : 15), CancellationToken.None,
                 maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
         }
-        catch (Win32Exception error) when (missingCanFallback && error.NativeErrorCode is 2 or 3)
+        catch (Win32Exception error) when (reportMissingTool && error.NativeErrorCode is 2 or 3)
         {
             throw new MapCaptureUnavailable(tool + " が見つかりません。");
         }

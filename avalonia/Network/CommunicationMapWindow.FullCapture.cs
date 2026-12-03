@@ -19,7 +19,8 @@ internal sealed partial class CommunicationMapWindow
     private readonly SelectableTextBlock _captureStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
     private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
-    private readonly CheckBox _captureOwners = new() { Content = "ETWも記録する（EXEとの照合）" };
+    private readonly ComboBox _packetMethod = new() { MinWidth = 250 };
+    private readonly ComboBox _ownerMethod = new() { MinWidth = 250 };
     private readonly Button _captureOptions = new() { Content = "記録設定…" };
     private readonly Button _recordingMenu = new() { Content = "記録を開く ▾" };
     private readonly MapPacketReplayView _packetReplay;
@@ -30,24 +31,60 @@ internal sealed partial class CommunicationMapWindow
     private bool _showingReplay;
     private bool _openingRecording;
 
-    /// @brief 選んだ方式だけを開始する。
+    /// @brief パケットとEXE照合の設定を、開始ボタンを押す前に確認できるようにする。
     private Flyout BuildCaptureMethodMenu()
     {
-        var items = new StackPanel { Spacing = 4 };
+        var items = new StackPanel { Spacing = 6, MinWidth = 266 };
         var menu = new Flyout { Content = items };
-        foreach (var method in new[] { MapCaptureMethod.Npcap, MapCaptureMethod.Wfp,
-                     MapCaptureMethod.Netsh, MapCaptureMethod.Pktmon, MapCaptureMethod.Logman })
+        PopulateMethodChoices(_packetMethod, Enum.GetValues<MapCaptureMethod>(), MapCaptureMethod.Netsh, "MapPacketOption", MapCaptureSelection.Label);
+        PopulateMethodChoices(_ownerMethod, Enum.GetValues<MapOwnerCapture>(), MapOwnerCapture.None, "MapOwnerOption", MapCaptureSelection.Label);
+        AutomationProperties.SetAutomationId(_packetMethod, "MapPacketCaptureMethod");
+        AutomationProperties.SetAutomationId(_ownerMethod, "MapExeCaptureMethod");
+        AutomationProperties.SetName(_packetMethod, "パケットの取得方法");
+        AutomationProperties.SetName(_ownerMethod, "EXE照合情報の取得方法");
+        var notice = Hint("");
+        var start = new Button { Content = "この設定で開始" };
+        AutomationProperties.SetAutomationId(start, "MapCaptureConfirm");
+        start.Click += async (_, _) =>
         {
-            var choice = new Button { Content = MapCaptureSelection.Label(method), HorizontalAlignment = HorizontalAlignment.Stretch };
-            AutomationProperties.SetAutomationId(choice, "MapStartCapture" + method);
-            choice.Click += async (_, _) =>
-            {
-                menu.Hide();
-                await StartFullCapture(method, WindowsCommandRunner.Shared, Path.Combine(AppContext.BaseDirectory, "captures"));
-            };
-            items.Children.Add(choice);
-        }
+            var plan = ReadCapturePlan();
+            menu.Hide();
+            await StartFullCapture(plan, WindowsCommandRunner.Shared, Path.Combine(AppContext.BaseDirectory, "captures"));
+        };
+        _packetMethod.SelectionChanged += (_, _) => UpdateCaptureMenu(start, notice);
+        _ownerMethod.SelectionChanged += (_, _) => UpdateCaptureMenu(start, notice);
+        items.Children.Add(Label("パケットの取得方法"));
+        items.Children.Add(_packetMethod);
+        items.Children.Add(Label("EXE照合情報の取得方法"));
+        items.Children.Add(_ownerMethod);
+        items.Children.Add(notice);
+        items.Children.Add(start);
+        UpdateCaptureMenu(start, notice);
         return menu;
+    }
+
+    private static void PopulateMethodChoices<T>(ComboBox box, T[] methods, T selected, string idPrefix, Func<T, string> label)
+        where T : struct, Enum
+    {
+        foreach (var method in methods)
+        {
+            var item = new ComboBoxItem { Content = label(method), Tag = method };
+            AutomationProperties.SetAutomationId(item, idPrefix + method);
+            box.Items.Add(item);
+        }
+        box.SelectedIndex = Array.IndexOf(methods, selected);
+    }
+
+    private MapCapturePlan ReadCapturePlan() => new(
+        (_packetMethod.SelectedItem as ComboBoxItem)?.Tag is MapCaptureMethod packets ? packets : MapCaptureMethod.None,
+        (_ownerMethod.SelectedItem as ComboBoxItem)?.Tag is MapOwnerCapture owners ? owners : MapOwnerCapture.None);
+
+    private void UpdateCaptureMenu(Button start, TextBlock notice)
+    {
+        var plan = ReadCapturePlan();
+        start.IsEnabled = plan.HasSelection;
+        notice.Text = plan.UsesSharedNetsh ? "netsh の1セッションで両方を記録します。" :
+            "選んだ方式だけを実行します。";
     }
 
     /// @brief ライブ画面と再生画面で操作バーを共有する。
@@ -58,7 +95,6 @@ internal sealed partial class CommunicationMapWindow
         AutomationProperties.SetAutomationId(_captureOpen, "MapReplayOpen");
         AutomationProperties.SetAutomationId(_captureSwitch, "MapCaptureSwitch");
         AutomationProperties.SetAutomationId(_captureMode, "MapCaptureMode");
-        AutomationProperties.SetAutomationId(_captureOwners, "MapFullCaptureOwners");
         _captureMode.VerticalAlignment = VerticalAlignment.Center;
         _captureStart.Classes.Add("map-accent");
         ToolTip.SetTip(_captureStart, "記録方式を選びます。失敗時に別方式へは切り替えません。");
@@ -106,7 +142,7 @@ internal sealed partial class CommunicationMapWindow
         {
             MaxWidth = 360, Spacing = 7, Children =
             {
-                SectionTitle("キャプチャの記録設定"), limits, Hint("空欄にした項目は上限なし"), _captureOwners,
+                SectionTitle("キャプチャの記録設定"), limits, Hint("空欄にした項目は上限なし"),
 
                 Hint("方式によっては管理者権限が必要です。許可された環境でのみ取得してください。記録に通信本文や機密情報が含まれる場合があります。"), close
             }
@@ -219,7 +255,7 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private async Task StartFullCapture(MapCaptureMethod method, ICommandRunner commands, string root,
+    private async Task StartFullCapture(MapCapturePlan plan, ICommandRunner commands, string root,
         Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect = null)
     {
         if (_captureStage != CaptureStage.Idle || _openingRecording)
@@ -240,12 +276,12 @@ internal sealed partial class CommunicationMapWindow
         _captureOptions.Flyout?.Hide();
         SetReplayVisible(false);
         SetCaptureState(CaptureStage.Starting);
-        SetCaptureStatus(MapCaptureSelection.Label(method) + " で記録を開始しています…");
-        await RecordFullCapture(method, options, _captureOwners.IsChecked == true, commands, root, inspect);
+        SetCaptureStatus("選択した方式で記録を開始しています…");
+        await RecordFullCapture(plan, options, commands, root, inspect);
     }
 
     /// @brief 停止、時間・容量上限のいずれでも、保存が完了してから再生へ移る。
-    private async Task RecordFullCapture(MapCaptureMethod method, PacketCaptureOptions options, bool recordOwners, ICommandRunner commands, string root,
+    private async Task RecordFullCapture(MapCapturePlan plan, PacketCaptureOptions options, ICommandRunner commands, string root,
         Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect)
     {
         string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
@@ -258,7 +294,7 @@ internal sealed partial class CommunicationMapWindow
             {
                 throw new IOException("記録用の空き容量が不足しています。");
             }
-            var active = await MapCaptureSelection.Start(method, commands, pending, options, recordOwners);
+            var active = await MapCaptureSelection.Start(plan, commands, pending, options);
             _activeCapture = active;
             SetCaptureState(CaptureStage.Recording);
             SetCaptureStatus(active.HasPackets ? $"{active.Method} でこのPCの通信を記録しています。" :
@@ -267,7 +303,7 @@ internal sealed partial class CommunicationMapWindow
             SetCaptureState(CaptureStage.Finalizing);
             SetCaptureStatus(active.CanReplay ? "記録を保存して、再生用に読み込んでいます…" : "記録を保存しています…");
             var artifacts = await active.Save(saved);
-            string summary = CaptureSaveSummary(method, artifacts);
+            string summary = CaptureSaveSummary(plan.Packets, artifacts);
             await FinishCaptureReplay(active.CanReplay ? saved : null,
                 $"{active.Method}：{summary}" + Environment.NewLine + saved, commands, inspect);
         }
@@ -276,7 +312,7 @@ internal sealed partial class CommunicationMapWindow
             AppLog.Warning("map.full_capture.failed", e);
             // 収集の途中で失敗しても、起動済みセッションを残さない。
             _activeCapture?.RequestStop();
-            SetCaptureStatus(MapCaptureSelection.Label(method) + "：" + e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : ""));
+            SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : ""));
         }
         finally
         {
@@ -296,7 +332,7 @@ internal sealed partial class CommunicationMapWindow
         {
             MapCaptureMethod.Wfp => "WFP の ETL 原本を保存しました。この形式のパケット再生には未対応です。",
             MapCaptureMethod.Npcap => "ループバックの PCAP 原本を保存しました。",
-            MapCaptureMethod.Logman => "イベントの ETL を保存しました。パケット本文はありません。",
+            MapCaptureMethod.None => "イベントの ETL を保存しました。パケット本文はありません。",
             _ => "ETL 原本を保存しました。"
         };
     }

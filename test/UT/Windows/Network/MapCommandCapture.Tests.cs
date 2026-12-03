@@ -25,7 +25,7 @@ public sealed class MapCommandCaptureTests
     {
         using var fixture = new Fixture();
         var run = new Runner();
-        var session = await MapCaptureSelection.Start(MapCaptureMethod.Netsh, run, fixture.Pending, new(), true);
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.Netsh), run, fixture.Pending, new());
         Assert.True(session.HasPackets);
         Assert.Equal("netsh trace", session.Method);
         session.RequestStop();
@@ -33,7 +33,10 @@ public sealed class MapCommandCaptureTests
         Assert.Equal("packets-netsh.etl", Assert.Single(result).Relative);
         Assert.True(File.Exists(Path.Combine(fixture.Saved, "packets-netsh.etl")));
         Assert.All(run.Seen, cmd => Assert.Equal("netsh.exe", Path.GetFileName(cmd.Executable)));
-        Assert.Contains(run.Seen, cmd => cmd.Arguments.Contains("provider=Microsoft-Windows-Kernel-Process"));
+        var start = Assert.Single(run.Seen, cmd => cmd.Arguments.Take(2).SequenceEqual(["trace", "start"]));
+        Assert.Contains("capture=yes", start.Arguments);
+        Assert.Contains("provider=Microsoft-Windows-Kernel-Process", start.Arguments);
+        Assert.Single(run.Seen, cmd => cmd.Arguments.SequenceEqual(["trace", "stop"]));
     }
 
     [Theory]
@@ -61,7 +64,7 @@ public sealed class MapCommandCaptureTests
     {
         using var fixture = new Fixture();
         var run = new Runner { IdleResponse = new(code, stdout, stderr) };
-        await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(MapCaptureMethod.Netsh, run, fixture.Pending, new(), false));
+        await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.None), run, fixture.Pending, new()));
         Assert.Equal(new[] { "trace", "show", "status" }, Assert.Single(run.Seen).Arguments);
         Assert.False(Directory.Exists(fixture.Pending));
     }
@@ -96,7 +99,7 @@ public sealed class MapCommandCaptureTests
         using var fixture = new Fixture();
         var run = new Runner { TraceFile = @"C:\foreign\netsh.etl" };
         await Assert.ThrowsAsync<MapCaptureUnavailable>(() => MapCaptureSelection.Start(
-            MapCaptureMethod.Netsh, run, fixture.Pending, new(), false));
+            new(MapCaptureMethod.Netsh, MapOwnerCapture.None), run, fixture.Pending, new()));
         Assert.Equal("netsh.exe", Path.GetFileName(Assert.Single(run.Seen).Executable));
     }
 
@@ -105,7 +108,7 @@ public sealed class MapCommandCaptureTests
     {
         using var fixture = new Fixture();
         var run = new Runner();
-        var session = await MapCaptureSelection.Start(MapCaptureMethod.Logman, run, fixture.Pending, new(), false);
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.None, MapOwnerCapture.Logman), run, fixture.Pending, new());
         Assert.False(session.CanReplay);
         Assert.Equal("process-trace.etl", Assert.Single(await session.Save(fixture.Saved)).Relative);
         Assert.All(run.Seen, cmd => Assert.Equal("logman.exe", Path.GetFileName(cmd.Executable)));
@@ -120,7 +123,7 @@ public sealed class MapCommandCaptureTests
         using var fixture = new Fixture();
         var run = new Runner { DenyPreflight = denyPreflight, FailStart = !denyPreflight };
         await Assert.ThrowsAsync<IOException>(() =>
-            MapCaptureSelection.Start(MapCaptureMethod.Netsh, run, fixture.Pending, new(), false));
+            MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.None), run, fixture.Pending, new()));
         Assert.All(run.Seen, cmd => Assert.Equal("netsh.exe", Path.GetFileName(cmd.Executable)));
         Assert.DoesNotContain(run.Seen, cmd => cmd.Arguments.SequenceEqual(["trace", "stop"]));
     }
@@ -130,9 +133,62 @@ public sealed class MapCommandCaptureTests
     {
         using var fixture = new Fixture();
         var run = new Runner { NetshMissing = true, PktmonBusy = true };
-        await Assert.ThrowsAsync<MapCaptureUnavailable>(() => MapCaptureSelection.Start(MapCaptureMethod.Netsh, run,
-            fixture.Pending, new(), false));
+        await Assert.ThrowsAsync<MapCaptureUnavailable>(() => MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.None), run,
+            fixture.Pending, new()));
         Assert.Equal("netsh.exe", Path.GetFileName(Assert.Single(run.Seen).Executable));
+    }
+
+    [Fact]
+    public async Task Start_NetshOwnersOnlyNeverEnablesPacketCapture()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner();
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.None, MapOwnerCapture.Netsh),
+            run, fixture.Pending, new());
+        Assert.False(session.HasPackets);
+        Assert.False(session.CanReplay);
+        Assert.Equal("process-netsh.etl", Assert.Single(await session.Save(fixture.Saved)).Relative);
+        var start = Assert.Single(run.Seen, cmd => cmd.Arguments.Take(2).SequenceEqual(["trace", "start"]));
+        Assert.Contains("capture=no", start.Arguments);
+        Assert.DoesNotContain("capture=yes", start.Arguments);
+        Assert.Contains("provider=Microsoft-Windows-Kernel-Network", start.Arguments);
+    }
+
+    [Fact]
+    public async Task Start_PacketsNetshWithLogmanOwnersSavesBothWithoutAddingNetshProviders()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner();
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.Logman),
+            run, fixture.Pending, new());
+        var artifacts = await session.Save(fixture.Saved);
+        Assert.Contains(artifacts, artifact => artifact.Relative == "packets-netsh.etl");
+        Assert.Contains(artifacts, artifact => artifact.Relative == "process-trace.etl");
+        Assert.True(File.Exists(Path.Combine(fixture.Saved, "capture-summary.txt")));
+        Assert.True(File.Exists(Path.Combine(fixture.Saved, "owner-capture-summary.txt")));
+        var start = Assert.Single(run.Seen, cmd => cmd.Arguments.Take(2).SequenceEqual(["trace", "start"]));
+        Assert.DoesNotContain("provider=Microsoft-Windows-Kernel-Network", start.Arguments);
+    }
+
+    [Fact]
+    public async Task Start_PacketFailureStopsOnlyAlreadyStartedOwnerSession()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner { TraceFile = @"C:\foreign\netsh.etl" };
+        await Assert.ThrowsAsync<MapCaptureUnavailable>(() => MapCaptureSelection.Start(
+            new(MapCaptureMethod.Netsh, MapOwnerCapture.Logman), run, fixture.Pending, new()));
+        Assert.Equal(new[] { "logman.exe", "netsh.exe", "logman.exe" }, run.Seen.Select(cmd => Path.GetFileName(cmd.Executable)));
+        Assert.Equal(run.Seen[0].Arguments[2], run.Seen[2].Arguments[1]);
+    }
+
+    [Fact]
+    public async Task Start_WhenBothSelectionsAreNoneDoesNotRunAnything()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner();
+        await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(
+            new(MapCaptureMethod.None, MapOwnerCapture.None), run, fixture.Pending, new()));
+        Assert.Empty(run.Seen);
     }
 
     private sealed class Fixture : IDisposable
