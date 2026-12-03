@@ -1,4 +1,4 @@
-﻿# 配布 EXE を UI Automation で操作する。記録は架空、送信は 127.0.0.1 に限る。
+# 配布 EXE を UI Automation で操作する。記録は架空、送信は 127.0.0.1 に限る。
 function Find-SctMapControl($Scope,[string]$Id,[string]$Name,[int]$OwnerId = 0) {
     $element = [Windows.Automation.AutomationElement]
     $terms = [Collections.Generic.List[Windows.Automation.Condition]]::new()
@@ -182,6 +182,10 @@ function Test-SctMapCaptureOptions($Map,[int]$OwnerId,[string]$Install) {
 
     # 無効な設定はネイティブ採取を一切開始せず、修正用パネルに戻る。
     Invoke-SctMapButton $Map 'MapCaptureAll'
+    foreach ($method in @('Netsh','Pktmon','Logman','Wfp','Npcap')) {
+        $null = Get-SctMapControl $root ('MapStartCapture' + $method) '' $OwnerId
+    }
+    Invoke-SctMapButton $root 'MapStartCaptureNetsh' '' $OwnerId
     $message = Get-SctMapControl $Map 'MapCaptureStatus'
     if ($message.Current.Name -notmatch '時間|分') { throw "Expected time validation: $($message.Current.Name)" }
     if ((Get-SctMapText $root 'MapCaptureSize' $OwnerId) -ne '64' -or

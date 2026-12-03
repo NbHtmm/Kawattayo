@@ -15,15 +15,18 @@ internal sealed class MapCommandCapture : IMapCaptureSession
 
     public string Method { get; }
     public bool HasPackets { get; }
+    public bool CanReplay { get; }
     public Task Completion => _finished;
     public void RequestStop() => _stop.TrySetResult();
 
-    private MapCommandCapture(string method, bool packets, string file, PacketCaptureOptions options, Func<Task> stop)
+    internal MapCommandCapture(string method, bool packets, string file, PacketCaptureOptions options, Func<Task> stop,
+        bool canReplay = true, Task? worker = null)
     {
         Method = method;
         HasPackets = packets;
+        CanReplay = packets && canReplay;
         _file = file;
-        _finished = Monitor(options, stop);
+        _finished = Monitor(options, stop, worker);
     }
 
     internal static async Task<MapCommandCapture> StartNetsh(ICommandRunner runner, string pending,
@@ -153,14 +156,15 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             async () => await Run(runner, "logman", "stop", ["stop", name, "-ets"]).ConfigureAwait(false));
     }
 
-    private async Task<string?> Monitor(PacketCaptureOptions options, Func<Task> stop)
+    private async Task<string?> Monitor(PacketCaptureOptions options, Func<Task> stop, Task? worker)
     {
         string? reason = null;
         var clock = Stopwatch.StartNew();
         try
         {
             var disk = new DriveInfo(Path.GetPathRoot(_file)!);
-            while (await Task.WhenAny(_stop.Task, Task.Delay(1000)).ConfigureAwait(false) != _stop.Task)
+            Task end = worker is null ? _stop.Task : Task.WhenAny(_stop.Task, worker);
+            while (await Task.WhenAny(end, Task.Delay(1000)).ConfigureAwait(false) != end)
             {
                 var output = new FileInfo(_file);
                 reason = options.StopReason(clock.Elapsed, output.Exists ? output.Length : 0, disk.AvailableFreeSpace);

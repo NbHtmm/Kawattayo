@@ -94,6 +94,11 @@ internal static class MapReplaySupportImport
                 {
                     packets.Add(new(path, data.Packets, MapReplayCaptureCache.GetPath(path, data.Packets, token)));
                 }
+                if (data.Packets == MapReplayEtlOwners.PacketKind.None &&
+                    Path.GetFileName(path).Equals(MapWfpCapture.FileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    warnings.Add($"{Path.GetFileName(path)}: Windows WFP のパケット再生には未対応です。");
+                }
                 if (data.Warning || traffic.Count + processes.Count + data.Traffic.Length + data.Processes.Length > MaxOwnerItemsPerMachine)
                 {
                     // 不完全なプロセス寿命を使って PID の持ち主を断定しない。
