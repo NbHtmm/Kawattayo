@@ -20,7 +20,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void RefreshReplayTopology(bool reset = false)
     {
-        if (!_showingReplay || _closed || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true) return;
+        if (!_showingReplay || _closed || MapGestureIsActive || _nodeGroupMenu?.IsOpen == true) return;
         var timeline = _packetReplay.Topology;
         SetReplayPlacementKeys(timeline);
         var graph = timeline.ObserveThrough(_packetReplay.PacketIndex, allParticipants: _replayAllParticipants.IsChecked == true);

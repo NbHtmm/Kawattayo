@@ -106,6 +106,7 @@ internal sealed partial class CommunicationMapWindow
         // メニューのフォーカスが他の描画・入力試験に影響しないよう、最後に検証する。
         await VerifyBoxGroupMenuForSmoke(demo[0], demo[1]);
         await VerifyMockWorkflowForSmoke(System.IO.Path.GetDirectoryName(screenshot)!);
+        await VerifyLiveBoxGroupDragForSmoke();
     }
 
     private async Task VerifyProcessPeerForSmoke(int pid, DenseMapListeners listeners, CancellationToken stop)

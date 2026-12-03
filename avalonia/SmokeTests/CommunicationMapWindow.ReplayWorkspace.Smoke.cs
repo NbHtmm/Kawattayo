@@ -110,10 +110,15 @@ internal sealed partial class CommunicationMapWindow
 
     private void PrepareReplaySetForSmoke()
     {
-        _preferences.Groups[ReplaySetSmokeName] = [ReplaySetSmokeExe];
+        const string auxiliary = @"C:\Demo\SensorAux.exe";
+        _preferences.Groups[ReplaySetSmokeName] = [ReplaySetSmokeExe, auxiliary];
         _preferences.SetLayouts[ReplaySetSmokeName] = new MapSetLayout
         {
-            Positions = new(StringComparer.OrdinalIgnoreCase) { [MapSetLayout.Key(ReplaySetSmokeExe, 0)] = new(150, 120) }
+            Positions = new(StringComparer.OrdinalIgnoreCase)
+            {
+                [MapSetLayout.Key(ReplaySetSmokeExe, 0)] = new(150, 120),
+                [MapSetLayout.Key(auxiliary, 0)] = new(430, 120)
+            }
         };
     }
 
@@ -133,10 +138,42 @@ internal sealed partial class CommunicationMapWindow
         var saved = CommunicationMapSettings.Load(OrganizationPath).SetLayouts[ReplaySetSmokeName];
         CheckCaptureSmoke(saved.Positions[MapSetLayout.Key(ReplaySetSmokeExe, 0)] == new MapPoint(195, 148),
             "再生で移動した箱の位置が共通のセットに保存されません。");
+        var seek = FindReplayControl<Slider>("MapReplaySeek");
+        if (_packetReplay.PacketIndex != 2)
+        {
+            await ChangeSeekSliderForSmoke(seek, 2);
+        }
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        VerifyReplayBoxGroupDragForSmoke();
         filter.SelectedIndex = 0;
         _preferences.Groups.Remove(ReplaySetSmokeName);
         _preferences.SetLayouts.Remove(ReplaySetSmokeName);
         await ChangeSeekSliderForSmoke(FindReplayControl<Slider>("MapReplaySeek"), 6);
+    }
+
+    /// @brief 背景の範囲選択から移動し、セットの2箱が同じ距離で保存・再描画される。
+    private void VerifyReplayBoxGroupDragForSmoke()
+    {
+        const string auxiliary = @"C:\Demo\SensorAux.exe";
+        var first = _replayNodes!.Single(item => item.Process?.Path == ReplaySetSmokeExe);
+        var second = _replayNodes!.Single(item => item.Process?.Path == auxiliary);
+        var a = _lastDrawing!.Boxes[first.Key];
+        var b = _lastDrawing.Boxes[second.Key];
+        DragForSmoke(_canvas, new Point(a.X - 8, Math.Min(a.Y, b.Y) - 8),
+            new Point(b.X + b.Width + 8, Math.Max(a.Y + a.Height, b.Y + b.Height) + 8));
+        CheckCaptureSmoke(_selectedBoxes.SetEquals([first.Key, second.Key]), "範囲内の2箱だけを選べません。");
+        var control = _canvas.Children.OfType<Button>().Single(item =>
+            AutomationProperties.GetAutomationId(item) == "MapTopologyNode" &&
+            AutomationProperties.GetName(item)?.StartsWith("Sensor.exe", StringComparison.Ordinal) == true);
+        DragForSmoke(control, new Point(a.X + 20, a.Y + 20), new Point(a.X + 60, a.Y + 50));
+        var movedA = _lastDrawing!.Boxes[first.Key];
+        var movedB = _lastDrawing.Boxes[second.Key];
+        var layout = CommunicationMapSettings.Load(OrganizationPath).SetLayouts[ReplaySetSmokeName];
+        CheckCaptureSmoke(movedA.X - a.X == 40 && movedA.Y - a.Y == 30 &&
+            movedB.X - b.X == 40 && movedB.Y - b.Y == 30 &&
+            layout.Positions[MapSetLayout.Key(ReplaySetSmokeExe, 0)] == new MapPoint(movedA.X, movedA.Y) &&
+            layout.Positions[MapSetLayout.Key(auxiliary, 0)] == new MapPoint(movedB.X, movedB.Y),
+            "一括移動が描画、共通セットの両方に同じ移動量で保存されません。");
     }
 
     private int CountReplayFrames() => _canvas.Children.Count(child =>

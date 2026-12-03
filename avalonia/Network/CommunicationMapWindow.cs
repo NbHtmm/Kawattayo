@@ -61,20 +61,18 @@ internal sealed partial class CommunicationMapWindow : Window
         UpdateObservationStatus();
         _timer.Tick += async (_, _) => await Refresh();
         _trafficTimer.Tick += (_, _) => ObserveTrafficTick();
-        _canvas.PointerPressed += (_, args) =>
-        {
-            // 図の背景だけで選択を解除する。ピンや線に対する操作とは分ける。
-            if (ReferenceEquals(args.Source, _canvas) && args.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
-            {
-                Select(null);
-                _mockSelection = null;
-                UpdateMockAction();
-            }
-        };
+        InstallBoxGestures();
         _mapViewport?.AddHandler(KeyDownEvent, (_, args) =>
         {
-            if (args.Key != Key.Escape || (_selected is null && _selectedLines.Count == 0)) return;
+            if (args.Key != Key.Escape || (_selected is null && _selectedLines.Count == 0 &&
+                _selectedBoxes.Count == 0 && _boxGesture is null))
+            {
+                return;
+            }
+            EndBoxGesture();
+            _selectedBoxes.Clear();
             Select(null);
+            RedrawBoxSelection();
             args.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
@@ -82,6 +80,7 @@ internal sealed partial class CommunicationMapWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            EndBoxGesture();
             _timer.Stop();
             StopObservation();
             _traceWork?.Cancel();
@@ -282,7 +281,7 @@ internal sealed partial class CommunicationMapWindow : Window
 
     private void Render(bool force = false, bool reset = false)
     {
-        if (_showingReplay || _snapshot is not { } data || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true)
+        if (_showingReplay || _snapshot is not { } data || MapGestureIsActive || _nodeGroupMenu?.IsOpen == true)
         {
             return;
         }

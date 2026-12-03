@@ -62,8 +62,9 @@ internal sealed partial class CommunicationMapWindow
 
     private void DrawMapDrawing(MapGraph graph, MapDrawing drawing)
     {
-        if (_mapDrag is not null) return;
+        if (MapGestureIsActive) return;
         _lastDrawing = drawing;
+        _selectedBoxes.IntersectWith(drawing.Boxes.Keys);
         var ports = MapPortPresentation.Create(graph, _bundles, keepSelfPins: _showingReplay);
         _canvas.Children.Clear();
         _displayRoutes.Clear();
@@ -298,6 +299,11 @@ internal sealed partial class CommunicationMapWindow
             label += "（以前に検出）";
         }
         ApplyMockAppearance(button, node, name, ref label);
+        if (_selectedBoxes.Contains(node.Key))
+        {
+            button.BorderThickness = new Thickness(3);
+            button.BorderBrush = MapBrush(SelectionColor);
+        }
         bool movable = !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, "MapTopologyNode");
@@ -335,7 +341,10 @@ internal sealed partial class CommunicationMapWindow
                 }
                 else if (movable)
                 {
-                    StartMapDrag(e, node.Key, new(box.X, box.Y), box.Width, box.Height);
+                    if (!TryStartBoxGroupMove(e, node.Key))
+                    {
+                        StartMapDrag(e, node.Key, new(box.X, box.Y), box.Width, box.Height);
+                    }
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }
@@ -451,6 +460,7 @@ internal sealed partial class CommunicationMapWindow
     private void Select(string? key, bool extend = false)
     {
         if (_showingReplay) return;
+        _selectedBoxes.Clear();
         if (key is not null && extend && _graph?.Edges.Any(e => e.Key == key) == true)
         {
             if (_selected is { } primary && _graph.Edges.Any(e => e.Key == primary))
@@ -482,6 +492,12 @@ internal sealed partial class CommunicationMapWindow
         _details.Children.Clear();
         if (_graph is not { } graph)
         {
+            return;
+        }
+        if (_selectedBoxes.Count > 0)
+        {
+            _details.Children.Add(SectionTitle($"箱を {_selectedBoxes.Count} 個選択中"));
+            _details.Children.Add(Hint("選んだ箱をドラッグしてまとめて移動できます。空白クリックで解除します。"));
             return;
         }
         var lines = graph.Edges.Where(e => IsLineSelected(e.Key)).ToArray();

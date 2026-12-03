@@ -36,7 +36,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void SetZoom(double value)
     {
-        if (_mapDrag is not null) return;
+        if (MapGestureIsActive) return;
         _zoom = Math.Clamp(Math.Round(value, 2), .15, 2.5);
         _zoomLayer.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         _zoomLabel.Text = $"{_zoom:P0}";
@@ -105,6 +105,7 @@ internal sealed partial class CommunicationMapWindow
                 else if (_replayNodes?.FirstOrDefault(n => n.Key == drag.Node) is { } replayNode)
                 {
                     SelectMockSource(replayNode);
+                    RedrawBoxSelection();
                 }
                 e.Handled = true;
                 return;
@@ -169,8 +170,9 @@ internal sealed partial class CommunicationMapWindow
     private void StartMapDrag(PointerPressedEventArgs e, string? node, MapPoint origin, int width, int height, MapBox? resizeBox = null,
         string? boundaryEdge = null)
     {
-        if (_preferencesBlocked || _mapDrag is not null || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
+        if (_preferencesBlocked || MapGestureIsActive || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             return;
+        _selectedBoxes.Clear();
         var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
             IsHitTestVisible = false, IsVisible = node is not null, Opacity = .8 };

@@ -10,6 +10,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly Dictionary<string, MapPoint> _replayTemporaryPositions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _replayPlacementKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _replayDeviceOffsets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _replayDeviceHeights = new(StringComparer.Ordinal);
     private MapReplayRecording? _replayPositionRecording;
     private MapReplayTopology? _replayPositionTopology;
     private readonly CheckBox _replayAllParticipants = new() { Content = "最初から全端点を表示" };
@@ -56,6 +57,8 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         _replayPositionTopology = timeline;
+        _replayDeviceHeights.Clear();
+        _selectedBoxes.Clear();
         _replayPlacementKeys.Clear();
         if (_packetReplay.ReplaySetName is not { } set || !_preferences.Groups.TryGetValue(set, out var registered))
         {
@@ -105,7 +108,11 @@ internal sealed partial class CommunicationMapWindow
         foreach (var device in devices)
         {
             _replayDeviceOffsets.Add(device, next);
-            next += AddReplayDevicePositions(graph, device, layout, sizes, positions, next);
+            int measured = AddReplayDevicePositions(graph, device, layout, sizes, positions, next);
+            // 枠を下へ広げることはできるが、上へ動かして別装置を引き寄せない。
+            int height = Math.Max(_replayDeviceHeights.GetValueOrDefault(device), measured);
+            _replayDeviceHeights[device] = height;
+            next += height;
         }
         foreach (var node in graph.Nodes.Where(n => n.Machine is null))
         {

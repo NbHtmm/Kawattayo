@@ -158,7 +158,9 @@ internal sealed partial class CommunicationMapWindow
         bool changing = replay != _showingReplay;
         if (changing)
         {
+            EndBoxGesture();
             EndMapDrag();
+            _selectedBoxes.Clear();
             SaveTopologyViewport();
         }
         if (changing)
