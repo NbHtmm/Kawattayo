@@ -16,6 +16,7 @@ public sealed class TrialPacketCaptureTests
     [Theory]
     [InlineData("パケット モニターが実行されていません。", true)]
     [InlineData("Packet Monitor is not running.", true)]
+    [InlineData("\uFEFFパケット モニターが実行されていません。", true)]
     [InlineData("Packet Monitor is running.", false)]
     [InlineData("", false)]
     public void IsIdle_RequiresRecognizedStoppedMessage(string text, bool recognized)
@@ -152,8 +153,23 @@ public sealed class TrialPacketCaptureTests
     public async Task Start_RefusesAnActiveForeignSessionWithoutMutatingIt()
     {
         var runner = new FakeRunner { InitialStatus = @"Log file: C:\someone-else\packets.etl" };
-        await Assert.ThrowsAsync<IOException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        var error = await Assert.ThrowsAsync<IOException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        Assert.Contains("別の記録が稼働中", error.Message);
         Assert.Equal("status", Assert.Single(runner.Record)[0]);
+    }
+
+    [Theory]
+    [InlineData(0, "未知の応答", "状態照会の応答：未知の応答")]
+    [InlineData(5, "アクセスが拒否されました。", "管理者として起動")]
+    public async Task Start_ReportsUnrecognizedStatusAndAccessDeniedWithoutChangingCapture(
+        int exitCode, string response, string expected)
+    {
+        var runner = new FakeRunner { InitialStatus = response, InitialStatusExit = exitCode };
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        Assert.Contains(expected, error.Message);
+        Assert.Equal("status", Assert.Single(runner.Record)[0]);
+        Assert.Equal(65001, runner.StatusOutputCodePage);
     }
 
     [Fact]
@@ -219,6 +235,8 @@ public sealed class TrialPacketCaptureTests
     {
         internal List<IReadOnlyList<string>> Record { get; } = [];
         internal string InitialStatus { get; init; } = "Packet Monitor is not running.";
+        internal int InitialStatusExit { get; init; }
+        internal int? StatusOutputCodePage { get; private set; }
         internal string FilterText { get; init; } = "No packet filters are specified.";
         internal bool ConversionFails { get; init; }
         internal string? FilterAfterStart { get; init; }
@@ -231,9 +249,15 @@ public sealed class TrialPacketCaptureTests
             bool captureOutput = true, int maxOutputCharacters = int.MaxValue, bool stopProcessOnCancellation = true)
         {
             Record.Add(command.Arguments);
+            if (command.Arguments[0] == "status")
+            {
+                StatusOutputCodePage = command.OutputEncoding?.CodePage;
+            }
             return Task.FromResult(command.Arguments[0] switch
             {
-                "status" => new CommandResult(0, Log is null ? InitialStatus : "Log file: " + Log, ""),
+                "status" => Log is null && InitialStatusExit != 0
+                    ? new CommandResult(InitialStatusExit, "", InitialStatus)
+                    : new CommandResult(0, Log is null ? InitialStatus : "Log file: " + Log, ""),
                 "filter" when command.Arguments[1] == "add" => SetFilter(command.Arguments[2]),
                 "filter" when command.Arguments[1] == "remove" => SetFilter(null),
                 "filter" => new CommandResult(0, ReadFilters(), ""),

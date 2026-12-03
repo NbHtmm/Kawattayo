@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace ShareFileWatch;
@@ -64,7 +65,13 @@ internal sealed class TrialPacketCapture
         var status = await Run(commands, directory, ["status"], stop).ConfigureAwait(false);
         if (!IsIdle(status))
         {
-            throw new IOException("Pktmonは使用中、または状態を特定できません。既存のセッションは変更しません。");
+            // 稼働中と形式不明を区別し、形式不明を停止中と見なさない。
+            if (Lines(status).Any(line => LogFileSeparator(line) >= 0))
+            {
+                throw new IOException("Pktmonで別の記録が稼働中です。既存のセッションは停止しません。");
+            }
+            string reported = status.Length == 0 ? "出力なし" : status[..Math.Min(status.Length, 240)];
+            throw new IOException($"Pktmonの状態を判定できません。既存のセッションは変更しません。状態照会の応答：{reported}");
         }
         var filters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
         if (!HasNoFilters(filters))
@@ -124,7 +131,7 @@ internal sealed class TrialPacketCapture
             "--provider", "Microsoft-Windows-Kernel-Process", "--keywords", "0x10", "--level", "4"];
     }
 
-    internal static bool IsIdle(string text) => text.Trim().TrimEnd('.', '。') is
+    internal static bool IsIdle(string text) => text.Trim().TrimStart('\uFEFF').Trim().TrimEnd('.', '。') is
         "Packet Monitor is not running" or "パケット モニターが実行されていません";
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -208,8 +215,8 @@ internal sealed class TrialPacketCapture
     {
         foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries))
         {
-            int sep = line.IndexOf(':');
-            if (sep < 0 || line[..sep].Trim() is not ("Log file" or "Log file name" or "ログ ファイル" or "ログ ファイル名"))
+            int sep = LogFileSeparator(line);
+            if (sep < 0)
             {
                 continue;
             }
@@ -220,6 +227,17 @@ internal sealed class TrialPacketCapture
             }
         }
         return false;
+    }
+
+    /// @brief 稼働中セッションのログ行を、英語と日本語の既知のラベルだけから見つける。
+    private static int LogFileSeparator(string line)
+    {
+        int separator = line.IndexOf(':');
+        if (separator >= 0 && line[..separator].Trim() is ("Log file" or "Log file name" or "ログ ファイル" or "ログ ファイル名"))
+        {
+            return separator;
+        }
+        return -1;
     }
 
     private static bool IsCaptureFile(string path)
@@ -389,12 +407,20 @@ internal sealed class TrialPacketCapture
     {
         // 所有ディレクトリがまだない状態では Windows のシステムディレクトリから照会する。
         string cwd = Directory.Exists(directory) ? directory : Environment.SystemDirectory;
-        var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"), args, cwd);
+        // リダイレクトしたPktmon出力はUTF-8。親のコンソールのコードページで日本語判定を壊さない。
+        var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"), args, cwd,
+            OutputEncoding: Encoding.UTF8, ErrorEncoding: Encoding.UTF8);
         var result = await commands.RunAsync(command, timeout ?? TimeSpan.FromSeconds(10), stop,
             maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            throw new IOException($"Pktmonを実行できません。管理者権限と端末の設定を確認してください：{(result.StandardError + result.StandardOutput).Trim()}");
+            string detail = (result.StandardError + result.StandardOutput).Trim();
+            // Windowsのアクセス拒否・昇格要求は、不明な出力ではなく権限エラーとして案内する。
+            if (result.ExitCode is 5 or 740)
+            {
+                throw new IOException($"Pktmonにアクセスできません。管理者として起動し、端末の制限も確認してください：{detail}");
+            }
+            throw new IOException($"Pktmonを実行できません（終了コード {result.ExitCode}）：{detail}");
         }
         return result.StandardOutput.Trim();
     }
