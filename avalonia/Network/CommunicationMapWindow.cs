@@ -50,7 +50,8 @@ internal sealed partial class CommunicationMapWindow : Window
             _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
         }
         _packetReplay = new MapPacketReplayView(this, GetReplaySets,
-            () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase));
+            () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase),
+            _preferences.ReplayPanes, SaveReplayPanes);
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
@@ -170,7 +171,8 @@ internal sealed partial class CommunicationMapWindow : Window
         SetRow(shell, replaySplitter, 2);
         SetRow(shell, _packetReplay.Body, 3);
 
-        double replayRatio = 0.8;
+        // 上下に分割した場合でも、詳細と一覧にそれぞれ表示領域を確保する。
+        double replayRatio = 1.35;
         bool replayPanelsShown = false;
         _setReplayPanelLayout = replay =>
         {

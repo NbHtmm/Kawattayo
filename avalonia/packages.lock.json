@@ -48,6 +48,28 @@
           "Avalonia.Angle.Windows.Natives": "2.1.27548.20260419"
         }
       },
+      "Dock.Avalonia.Themes.Fluent": {
+        "type": "Direct",
+        "requested": "[12.1.0.13, )",
+        "resolved": "12.1.0.13",
+        "contentHash": "MTdVpKdzGN7PXShWnD0qaRyl+qOrXAbe3X5OKEOTcq/Pty9lHRtQlhjKScpLjIwZM19GFL2CuI/dJ6ySX0wEaQ==",
+        "dependencies": {
+          "Avalonia": "12.1.4",
+          "Dock.Avalonia": "12.1.0.13"
+        }
+      },
+      "Dock.Model.Avalonia": {
+        "type": "Direct",
+        "requested": "[12.1.0.13, )",
+        "resolved": "12.1.0.13",
+        "contentHash": "QepVPGukpc4m2kPXzn1NYn/ovZT0guUfi2ZEUfbZHzEf9XRrJBllIZ+l4+we1h2/YrLiOFCsOWkXg8PDZknu4A==",
+        "dependencies": {
+          "Avalonia": "12.1.4",
+          "Dock.Avalonia": "12.1.0.13",
+          "Dock.Model": "12.1.0.13",
+          "Dock.Settings": "12.1.0.13"
+        }
+      },
       "Avalonia": {
         "type": "Transitive",
         "resolved": "12.1.4",
@@ -72,6 +94,75 @@
         "type": "Transitive",
         "resolved": "12.1.4",
         "contentHash": "9ajC+Ff+U9S21JJKGbJgnwp9fY+zwJG+bSEC//o/vJU2M6IEMRGp+D1+AUoqTR79FAA/iDYgf4f4EF4PZKhZsg=="
+      },
+      "Dock.Avalonia": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "3bqkMsexXcxe+u4pvP+LT0oQSKEu9dnL08tnmEV5Sb6UxKJZ2PBQCDtdlOwbA9YlB9ZqmvY2QqL9t4Hwp8dZcg==",
+        "dependencies": {
+          "Avalonia": "12.1.4",
+          "Dock.Controls.DeferredContentControl": "12.1.0.13",
+          "Dock.Controls.ProportionalStackPanel": "12.1.0.13",
+          "Dock.Controls.Recycling": "12.1.0.13",
+          "Dock.MarkupExtension": "12.1.0.13",
+          "Dock.Model": "12.1.0.13",
+          "Dock.Settings": "12.1.0.13"
+        }
+      },
+      "Dock.Controls.DeferredContentControl": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "IcIgRzXWcDDvnY//1lH33DCz9n6loW8eUGf2NYp4zX5Yp9pMMLSMo4fKjXLLhDcokmfRjm0enIKi6oWDAZCL+Q==",
+        "dependencies": {
+          "Avalonia": "12.1.4"
+        }
+      },
+      "Dock.Controls.ProportionalStackPanel": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "+g6Iqf2P7yTxKwQitBwRFOQNM6b3X12BitRnW45JEegQXWbdDxIwKbPvFnxSd31rn7HXE4cwf0iv+F4LDdjhgw==",
+        "dependencies": {
+          "Avalonia": "12.1.4"
+        }
+      },
+      "Dock.Controls.Recycling": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "LYGjdMKlob0/BpI+sXgK66KISndTcbFbrXQIQoWEjHHALxeODoeHGufLCk3k82vPQN0jQQwi+mFi8NCpxYJ8FA==",
+        "dependencies": {
+          "Avalonia": "12.1.4",
+          "Dock.Controls.Recycling.Model": "12.1.0.13"
+        }
+      },
+      "Dock.Controls.Recycling.Model": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "0rJRdqA3rH2PpFqvt6a+hb6r1Vd6P3MiPIFlmBSH9pjtQhtlkDKLD92TvocqnFcIBC/HcGRmsJI7sL5xpIuXdA=="
+      },
+      "Dock.MarkupExtension": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "UzyZ5zU99VEx54hg0tySsr275PfnnDHyd0O88gF+GHMSRPVRbJihYqH0phUyDGHeRb94WuJM6LvidvpjMEPNdg==",
+        "dependencies": {
+          "Avalonia": "12.1.4"
+        }
+      },
+      "Dock.Model": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "CK+TY4GX57GDh6Vz4ucc3T4zOKJE9KYarKubULszpinaoYtH/TtcfVlKXpGUJ7Uww3w7hF4d0qX5jpjFvYCKxQ==",
+        "dependencies": {
+          "Dock.Controls.Recycling.Model": "12.1.0.13"
+        }
+      },
+      "Dock.Settings": {
+        "type": "Transitive",
+        "resolved": "12.1.0.13",
+        "contentHash": "3e2G9AFhZ/YcmrjzFTfxbGq9aJufqYUJJlDRdq6Yl2JVY7qolJP2O4pqgcueINGSGg21UGFVe3i0i1/ZcE/6vQ==",
+        "dependencies": {
+          "Avalonia": "12.1.4",
+          "Dock.Model": "12.1.0.13"
+        }
       },
       "HarfBuzzSharp": {
         "type": "Transitive",

@@ -92,6 +92,7 @@ internal sealed class DesktopApp : Application
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
+        Styles.Add(new global::Dock.Avalonia.Themes.Fluent.DockFluentTheme());
         DesktopAppearance.Install(this);
     }
 

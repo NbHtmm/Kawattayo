@@ -36,19 +36,19 @@ internal static class WindowCommandBar
         commands.Children.Add(Caption(CloseShape, "閉じる", window.Close));
         var bar = new DockPanel { Height = height, Margin = new Thickness(8, 0, 0, 0), Background = Brushes.Transparent };
         WindowDecorationProperties.SetElementRole(bar, WindowDecorationsElementRole.TitleBar);
-        DockPanel.SetDock(commands, Dock.Right);
+        DockPanel.SetDock(commands, PanelDock.Right);
         bar.Children.Add(commands);
         using var iconStream = typeof(WindowCommandBar).Assembly.GetManifestResourceStream(iconResource)
             ?? throw new InvalidOperationException(iconResource);
         var bitmap = new Avalonia.Media.Imaging.Bitmap(iconStream);
         var icon = new Image { Name = "CaptionIcon", Source = bitmap, Width = 16, Height = 16,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0), IsHitTestVisible = false };
-        DockPanel.SetDock(icon, Dock.Left);
+        DockPanel.SetDock(icon, PanelDock.Left);
         bar.Children.Add(icon);
         window.Closed += (_, _) => bitmap.Dispose();
         bar.Children.Add(new TextBlock { Text = window.Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false });
-        DockPanel.SetDock(bar, Dock.Top);
+        DockPanel.SetDock(bar, PanelDock.Top);
         var page = new DockPanel { Children = { bar, body }, Margin = window.OffScreenMargin };
         window.PropertyChanged += (_, e) =>
         {

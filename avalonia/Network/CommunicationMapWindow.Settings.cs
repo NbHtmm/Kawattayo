@@ -95,7 +95,7 @@ internal sealed partial class CommunicationMapWindow
             Label("有効にすると、図に出ている別ホストへ実際にICMPを送信します。調査が許可された環境で使ってください。"),
             Label("同じホストを再調査する間隔（秒）"), traceInterval, notice } };
         buttons.Margin = new Thickness(20, 8, 20, 16);
-        DockPanel.SetDock(buttons, Dock.Bottom);
+        DockPanel.SetDock(buttons, PanelDock.Bottom);
         var scroll = new ScrollViewer { Content = form,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
         dialog.Content = new DockPanel { Children = { buttons, scroll } };

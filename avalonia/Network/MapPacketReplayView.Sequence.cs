@@ -147,7 +147,7 @@ internal sealed partial class MapPacketReplayView
                 new TextBlock { Text = "記録されたパケットを時刻順に表示します。時刻を押すと、そのパケットへ移動します。", TextWrapping = TextWrapping.Wrap },
                 header, _exportStatus
             } };
-            DockPanel.SetDock(heading, Dock.Top);
+            DockPanel.SetDock(heading, PanelDock.Top);
             layout.Children.Add(heading);
             layout.Children.Add(_scroll);
             return layout;

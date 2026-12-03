@@ -93,7 +93,7 @@ internal sealed partial class DesktopWindow
                 field.Text = path;
             }
         };
-        DockPanel.SetDock(browse, Dock.Right);
+        DockPanel.SetDock(browse, PanelDock.Right);
         return new DockPanel { Children = { browse, field } };
     }
 }

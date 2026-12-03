@@ -11,8 +11,29 @@ public sealed class CommunicationMapPreferencesTests
         File.WriteAllText(temporary.Path, """{"Aliases":{"tcp":"制御"},"Groups":{"試験":["sample.exe"]}}""");
         var preferences = CommunicationMapSettings.Load(temporary.Path);
         Assert.Equal(new MapDisplayPreferences(), preferences.Display);
+        Assert.Equal(new MapReplayPaneLayout(), preferences.ReplayPanes);
         Assert.Equal("制御", preferences.Aliases["tcp"]);
         Assert.Equal("sample.exe", Assert.Single(preferences.Groups["試験"]));
+    }
+
+    [Theory]
+    [InlineData("horizontal", 0.3, "horizontal", 0.3)]
+    [InlineData("vertical", 0.4, "vertical", 0.4)]
+    [InlineData("tabs", 0.6, "tabs", 0.6)]
+    [InlineData("invalid", 2.0, "horizontal", 0.85)]
+    public void ReplayPanes_RoundTripsIndependentlyFromSetData(string mode, double ratio, string expectedMode, double expectedRatio)
+    {
+        using var temporary = new SettingsFixture();
+        CommunicationMapSettings.Save(new()
+        {
+            ReplayPanes = new(mode, true, ratio, true),
+            Groups = new() { ["試験"] = ["sample.exe"] },
+            MapBoundary = 450
+        }, temporary.Path);
+        var loaded = CommunicationMapSettings.Load(temporary.Path);
+        Assert.Equal(new MapReplayPaneLayout(expectedMode, true, expectedRatio, true), loaded.ReplayPanes);
+        Assert.Equal(450, loaded.MapBoundary);
+        Assert.Equal("sample.exe", Assert.Single(loaded.Groups["試験"]));
     }
 
     [Fact]

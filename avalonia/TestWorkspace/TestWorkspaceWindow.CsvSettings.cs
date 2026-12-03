@@ -57,7 +57,7 @@ internal sealed partial class TestWorkspaceWindow
         form.Children.Add(Label("この設定は試験仕様CSVと差分取り込みに適用します。結果・復元CSVと標準テンプレートの形式は変わりません。"));
         // 縦に収まらない設定欄をスクロールしても保存・リセットは常に操作できる。
         var footer = new StackPanel { Margin = new Thickness(14, 5, 14, 12), Spacing = 5, Children = { hint, Bar(save, reset) } };
-        DockPanel.SetDock(footer, Dock.Bottom);
+        DockPanel.SetDock(footer, PanelDock.Bottom);
         dialog.Content = new DockPanel { Children = { footer, new ScrollViewer { Content = form } } };
         if (!await dialog.ShowDialog<bool>(this) || selected is null)
             return;

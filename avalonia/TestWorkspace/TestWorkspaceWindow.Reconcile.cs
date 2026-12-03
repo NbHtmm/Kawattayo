@@ -77,7 +77,7 @@ internal sealed partial class TestWorkspaceWindow
         footer.Children.Add(removed);
         footer.Children.Add(confirmDelete);
         footer.Children.Add(Bar(apply, cancel, message));
-        DockPanel.SetDock(footer, Dock.Bottom);
+        DockPanel.SetDock(footer, PanelDock.Bottom);
         dialog.Content = new DockPanel { Children = { footer, new ScrollViewer { Content = table } } };
         UpdateRemoved();
         return await dialog.ShowDialog<bool>(this) ? accepted : null;

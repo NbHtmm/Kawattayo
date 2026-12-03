@@ -32,7 +32,7 @@ internal static class CollectorResultsTable
             Padding = new Thickness(9, 0, 6, 0), Child = header,
             [!Border.BackgroundProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelHeader)
         };
-        DockPanel.SetDock(headings, Dock.Top);
+        DockPanel.SetDock(headings, PanelDock.Top);
         return new DockPanel { Children = { headings, list } };
     }
 

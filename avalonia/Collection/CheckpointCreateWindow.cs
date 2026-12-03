@@ -68,8 +68,8 @@ internal sealed class CheckpointCreateWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Right, Children = { _create, _cancel } };
         var bottom = new StackPanel { Spacing = 5, Children = { hint, _status, buttons } };
-        DockPanel.SetDock(top, Dock.Top);
-        DockPanel.SetDock(bottom, Dock.Bottom);
+        DockPanel.SetDock(top, PanelDock.Top);
+        DockPanel.SetDock(bottom, PanelDock.Bottom);
         return new DockPanel { Margin = new Thickness(14), Children = { top, bottom, BuildTargetList() } };
     }
 
@@ -85,7 +85,7 @@ internal sealed class CheckpointCreateWindow : Window
         // 空の場合も一覧へドロップできるよう、表の領域全体で受け付ける。
         var table = new DockPanel { Margin = new Thickness(0, 5, 0, 6), Background = Brushes.Transparent,
             Children = { header, body } };
-        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(header, PanelDock.Top);
         DragDrop.SetAllowDrop(table, true);
         DragDrop.AddDragOverHandler(table, OnDragOver);
         DragDrop.AddDropHandler(table, OnDrop);

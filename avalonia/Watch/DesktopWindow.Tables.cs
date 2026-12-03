@@ -118,11 +118,11 @@ internal sealed partial class DesktopWindow
         Avalonia.Automation.AutomationProperties.SetName(marker, row.Expanded ? "折りたたむ" : "展開する");
         var markerSlot = new Grid { Width = Math.Max(22, FontSize + 8), VerticalAlignment = VerticalAlignment.Center };
         markerSlot.Children.Add(marker);
-        DockPanel.SetDock(markerSlot, Dock.Left);
+        DockPanel.SetDock(markerSlot, PanelDock.Left);
         name.Children.Add(markerSlot);
         var icon = new TextBlock { Text = row.Folder ? "📁" : "📄",
             Margin = new Thickness(1, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(icon, Dock.Left);
+        DockPanel.SetDock(icon, PanelDock.Left);
         name.Children.Add(icon);
         name.Children.Add(new TextBlock { Text = row.Name, FontWeight = row.Folder ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center });

@@ -77,7 +77,7 @@ internal sealed partial class TestWorkspaceWindow
         _pasteEvidence = Button("画像を追加…", PasteImage);
         ToolTip.SetTip(_pasteEvidence, "クリップボードから画像を追加");
         var caption = Caption("比較基準");
-        DockPanel.SetDock(caption, Dock.Left);
+        DockPanel.SetDock(caption, PanelDock.Left);
         _basisRow = new DockPanel { MaxWidth = 450, HorizontalAlignment = HorizontalAlignment.Left,
             Children = { Right(reload), caption, _baseline } };
         _eventLog = Button("イベントログ…", ShowEventLog);
@@ -577,7 +577,7 @@ internal sealed partial class TestWorkspaceWindow
             var body = new DockPanel { Margin = new Thickness(8) };
             var note = Bar(Label("社内ルールで保存が許可された画像のみ保存してください。"),
                 Button("この画像を保存", () => { dialog.Close(true); return Task.CompletedTask; }));
-            DockPanel.SetDock(note, Dock.Bottom);
+            DockPanel.SetDock(note, PanelDock.Bottom);
             body.Children.Add(note); body.Children.Add(new Image { Source = bitmap, Stretch = Stretch.Uniform });
             dialog.Content = body;
             if (!await dialog.ShowDialog<bool>(this)) return;

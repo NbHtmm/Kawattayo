@@ -59,6 +59,7 @@ internal sealed partial class CommunicationMapWindow
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         await VerifyReplaySeekForSmoke(list);
         await VerifyReplayWorkspaceForSmoke(directory);
+        await VerifyReplayPaneDockForSmoke();
     }
 
     /// @brief 離す操作を挟まず二度シークし、一覧・図・方向・デコードの追従を確認する。

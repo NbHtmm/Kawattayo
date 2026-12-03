@@ -270,12 +270,12 @@ internal sealed partial class CommunicationMapWindow
                 } }
             });
         }
-        DockPanel.SetDock(choose, Dock.Right);
+        DockPanel.SetDock(choose, PanelDock.Right);
         var close = ActionButton("閉じる", dialog.Close);
         close.IsCancel = true;
         close.HorizontalAlignment = HorizontalAlignment.Right;
         close.Margin = new Thickness(20, 0, 20, 14);
-        DockPanel.SetDock(close, Dock.Bottom);
+        DockPanel.SetDock(close, PanelDock.Bottom);
         dialog.Content = new DockPanel { Children = { close, new ScrollViewer { Content = body } } };
         foreach (var check in checks) check.IsCheckedChanged += (_, _) => UpdateTargetButtons();
         approximate.IsCheckedChanged += (_, _) => UpdateTargetButtons();

@@ -60,13 +60,19 @@ internal sealed partial class MapPacketReplayView
     private bool _refresh;
     private bool _settingScopes;
     private bool _closed;
+    private readonly ReplayPaneDock _paneDock;
+    private readonly Func<MapReplayPaneLayout, bool> _savePanes;
+    private MapReplayPaneLayout _savedPanes;
 
     internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets,
-        Func<IReadOnlyDictionary<string, string>> snapshotHostNames)
+        Func<IReadOnlyDictionary<string, string>> snapshotHostNames, MapReplayPaneLayout layoutPreference,
+        Func<MapReplayPaneLayout, bool> savePanes)
     {
         _owner = owner;
         _getSets = getSets;
         _snapshotHostNames = snapshotHostNames;
+        _savePanes = savePanes;
+        _savedPanes = layoutPreference;
         AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
         AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
         AutomationProperties.SetAutomationId(_next, "MapReplayNext");
@@ -111,10 +117,7 @@ internal sealed partial class MapPacketReplayView
         top.Children.Add(BuildSequenceButton());
 
         var listHost = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
-        var packetHeading = new TextBlock { Text = "パケット一覧", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
-        DockPanel.SetDock(packetHeading, Dock.Top);
-        listHost.Children.Add(packetHeading);
-        DockPanel.SetDock(_packetColumnHeader, Dock.Top);
+        DockPanel.SetDock(_packetColumnHeader, PanelDock.Top);
         listHost.Children.Add(_packetColumnHeader);
         listHost.Children.Add(_packets);
 
@@ -123,7 +126,7 @@ internal sealed partial class MapPacketReplayView
         heading.Children.Add(new TextBlock { Text = "選択したパケット · 送信元 → 宛先", FontWeight = FontWeight.SemiBold });
         heading.Children.Add(_packetDirection);
 
-        DockPanel.SetDock(heading, Dock.Top);
+        DockPanel.SetDock(heading, PanelDock.Top);
         detail.Children.Add(heading);
         detail.Children.Add(new TabControl { SelectedIndex = 0, ItemsSource = new[]
         {
@@ -134,30 +137,26 @@ internal sealed partial class MapPacketReplayView
         } });
         ShowDecodeNotice("パケットを選択してください。");
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3*,6,2*") };
-        grid.Children.Add(CommunicationMapWindow.Card(listHost));
-        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns,
-            ResizeBehavior = GridResizeBehavior.PreviousAndNext, Background = Brushes.Transparent };
-        ToolTip.SetTip(splitter, "ドラッグして一覧と詳細の幅を調整");
-        Grid.SetColumn(splitter, 1);
-        grid.Children.Add(splitter);
-        var detailCard = CommunicationMapWindow.Card(detail);
-        Grid.SetColumn(detailCard, 2);
-        grid.Children.Add(detailCard);
+        _paneDock = new ReplayPaneDock(CommunicationMapWindow.Card(listHost), CommunicationMapWindow.Card(detail), _savedPanes);
+        var resetPanes = new Button { Content = "配置を初期化" };
+        AutomationProperties.SetAutomationId(resetPanes, "MapReplayResetPanes");
+        ToolTip.SetTip(resetPanes, "タイトルをドラッグすると、パケット一覧と詳細を分割・タブ表示できます。");
+        resetPanes.Click += (_, _) => ResetPanes();
+        top.Children.Add(resetPanes);
 
         var layout = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
-        DockPanel.SetDock(_status, Dock.Bottom);
+        DockPanel.SetDock(_status, PanelDock.Bottom);
         _status.Margin = new Thickness(4, 5, 4, 0);
         _status.Classes.Add("map-muted");
         layout.Children.Add(_status);
         var seek = BuildSeekBar();
-        DockPanel.SetDock(seek, Dock.Top);
+        DockPanel.SetDock(seek, PanelDock.Top);
         seek.Margin = new Thickness(0, 0, 0, 4);
         layout.Children.Add(seek);
-        DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(top, PanelDock.Top);
         top.Margin = new Thickness(4, 1, 4, 4);
         layout.Children.Insert(1, top);
-        layout.Children.Add(grid);
+        layout.Children.Add(_paneDock.Control);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
         AutomationProperties.SetAutomationId(layout, "MapReplayBody");
@@ -251,8 +250,40 @@ internal sealed partial class MapPacketReplayView
         LoadRecording(token => MapReplaySupportImport.Load(MapReplaySupportImport.Discover([path], token, inspect),
             null, commands, token));
 
+    /// @brief ウィンドウを閉じるかライブに戻る際、実際に変更された配置だけ保存する。
+    internal void SavePanes()
+    {
+        if (_paneDock.Snapshot() is { } current)
+        {
+            SavePanes(current);
+        }
+    }
+
+    private void ResetPanes()
+    {
+        var defaults = new MapReplayPaneLayout();
+        _paneDock.Apply(defaults);
+        SavePanes(defaults);
+    }
+
+    private void SavePanes(MapReplayPaneLayout layout)
+    {
+        // ドラッグしていない状態で設定ファイルを作ったり更新したりしない。
+        if (layout == _savedPanes)
+        {
+            return;
+        }
+        if (_savePanes(layout))
+        {
+            _savedPanes = layout;
+            return;
+        }
+        _status.Text = "再生パネルの配置を保存できません。";
+    }
+
     internal void Close()
     {
+        SavePanes();
         _closed = true;
         _inspect?.Cancel();
         Pause();

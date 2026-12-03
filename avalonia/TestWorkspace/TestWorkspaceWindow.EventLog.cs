@@ -76,7 +76,7 @@ internal sealed partial class TestWorkspaceWindow
         dialog.Opened += async (_, _) => await LoadEvents();
         var top = new StackPanel { Spacing = 5, Children = { time, Bar(Label("対象ログ："), channel, reload), hint, rows } };
         var bottom = Bar(attach, Button("閉じる", () => { dialog.Close(false); return Task.CompletedTask; }));
-        DockPanel.SetDock(bottom, Dock.Bottom);
+        DockPanel.SetDock(bottom, PanelDock.Bottom);
         dialog.Content = new DockPanel { Margin = new Thickness(12), Children = { Top(top), bottom, details } };
         if (!await dialog.ShowDialog<bool>(this) || Active != run || entries.Length == 0 || !await SaveAsync())
         {

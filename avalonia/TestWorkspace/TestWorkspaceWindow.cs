@@ -124,7 +124,7 @@ internal sealed partial class TestWorkspaceWindow : Window
         grid.ColumnDefinitions[4].MinWidth = 215;
         var legend = Label("緑：合格　赤：不合格　青：実施中　灰：未判定・中止");
         legend.Margin = new Thickness(5, 3);
-        DockPanel.SetDock(legend, Dock.Bottom);
+        DockPanel.SetDock(legend, PanelDock.Bottom);
         _cases.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
         Place(grid, Section("試験項目", new DockPanel { Children = { Top(_filter), Top(Bar(_unfinished, _caseCount)), Top(Bar(Button("挿入…", InsertCase), Button("削除…", DeleteCase))), legend, _cases } }), 0);
         Place(grid, Split(false), 1);
@@ -216,8 +216,8 @@ internal sealed partial class TestWorkspaceWindow : Window
         return new Border { [!Border.BorderBrushProperty] = DesktopAppearance.Resource(DesktopAppearance.PanelBorder), BorderThickness = new Thickness(1), Margin = new Thickness(2),
             Child = new DockPanel { Children = { Top(header), body } } };
     }
-    private static T Top<T>(T control) where T : Control { DockPanel.SetDock(control, Dock.Top); return control; }
-    private static T Right<T>(T control) where T : Control { DockPanel.SetDock(control, Dock.Right); return control; }
+    private static T Top<T>(T control) where T : Control { DockPanel.SetDock(control, PanelDock.Top); return control; }
+    private static T Right<T>(T control) where T : Control { DockPanel.SetDock(control, PanelDock.Right); return control; }
     private static WrapPanel Bar(params Control[] controls) { var panel = new WrapPanel(); foreach (var c in controls) panel.Children.Add(c); return panel; }
     private static void Place(Grid grid, Control control, int column, int row = 0)
     {

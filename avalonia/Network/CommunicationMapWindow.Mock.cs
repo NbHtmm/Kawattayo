@@ -29,7 +29,7 @@ internal sealed partial class CommunicationMapWindow
         var buttons = new WrapPanel { Margin = new Thickness(8, 5, 8, 1), ItemSpacing = 6, LineSpacing = 4,
             Children = { _mapTab, _mockTab } };
         var dock = new DockPanel();
-        DockPanel.SetDock(buttons, Dock.Top);
+        DockPanel.SetDock(buttons, PanelDock.Top);
         dock.Children.Add(buttons);
         dock.Children.Add(new Grid { Children = { map, _mockEditor.Body } });
         ShowMock(false);

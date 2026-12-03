@@ -71,8 +71,8 @@ internal sealed class CollectorWindow : Window
             new WrapPanel { Children = { collect, cancel, Command("チェックポイント管理…", () => { OpenRestore?.Invoke(); return Task.CompletedTask; }), Command("更新監視を開く", () => { showMonitor(); return Task.CompletedTask; }) } },
             new ScrollViewer { MaxHeight = 92, Content = status }
         }};
-        DockPanel.SetDock(fields, Dock.Top);
-        DockPanel.SetDock(bottom, Dock.Bottom);
+        DockPanel.SetDock(fields, PanelDock.Top);
+        DockPanel.SetDock(bottom, PanelDock.Bottom);
         var body = new DockPanel { Margin = new Thickness(14), LastChildFill = true, Children = { fields, bottom, CollectorResultsTable.Build(results, () => preview) } };
         var commands = new List<Button>();
         if (preferences is not null && savePreferences is not null) commands.Add(CreatePin(preferences, savePreferences));
@@ -140,7 +140,7 @@ internal sealed class CollectorWindow : Window
 
     private static Control Right(Control control)
     {
-        DockPanel.SetDock(control, Dock.Right);
+        DockPanel.SetDock(control, PanelDock.Right);
         return control;
     }
 

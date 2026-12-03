@@ -170,6 +170,11 @@ internal sealed partial class CommunicationMapWindow
         _showingReplay = replay;
         UpdateMockAction();
         if (!replay) _packetReplay.Pause();
+        // ライブへ戻るときも再生用の変更だけを保存する。
+        if (changing && !replay)
+        {
+            _packetReplay.SavePanes();
+        }
         _packetReplay.Body.IsVisible = replay;
         _setReplayPanelLayout?.Invoke(replay);
         if (replay)

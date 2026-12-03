@@ -31,6 +31,7 @@ internal sealed class CommunicationMapPreferences
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, MapSetLayout> SetLayouts { get; set; } = new(StringComparer.Ordinal);
     public int? MapBoundary { get; set; }
+    public MapReplayPaneLayout ReplayPanes { get; set; } = new();
 }
 
 /// @brief 表示と、明示的に有効にする自動観測・自動経路調査の設定。
@@ -55,6 +56,17 @@ internal sealed record MapDisplayPreferences(
             RefreshSeconds = Math.Clamp(RefreshSeconds, MinRefreshSeconds, MaxRefreshSeconds),
             TraceRefreshSeconds = Math.Clamp(TraceRefreshSeconds, MinTraceRefreshSeconds, MaxTraceRefreshSeconds)
         };
+}
+
+/// @brief 再生ペインの表示順と分割幅。通信図の表示セットとは独立して保持する。
+internal sealed record MapReplayPaneLayout(string Mode = "horizontal", bool DetailsFirst = false,
+    double Ratio = 0.6, bool DetailsActive = false)
+{
+    internal MapReplayPaneLayout Normalize() => this with
+    {
+        Mode = Mode is "vertical" or "tabs" ? Mode : "horizontal",
+        Ratio = double.IsFinite(Ratio) && Ratio > 0 ? Math.Clamp(Ratio, 0.15, 0.85) : 0.6
+    };
 }
 
 [JsonSerializable(typeof(CommunicationMapPreferences))]
@@ -106,6 +118,7 @@ internal static class CommunicationMapSettings
         }
 
         prefs.Display = (prefs.Display ?? new()).Normalize();
+        prefs.ReplayPanes = (prefs.ReplayPanes ?? new()).Normalize();
         return prefs;
     }
 

@@ -51,8 +51,8 @@ internal sealed class RestoreCheckpointWindow : Window
         var left = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 12 };
         left.Children.Add(createPanel); Grid.SetColumn(restorePanel, 1); left.Children.Add(restorePanel);
         var body = new DockPanel { Margin = new Thickness(12) };
-        DockPanel.SetDock(left, Dock.Top); body.Children.Add(left);
-        DockPanel.SetDock(_status, Dock.Bottom); body.Children.Add(_status); body.Children.Add(_results);
+        DockPanel.SetDock(left, PanelDock.Top); body.Children.Add(left);
+        DockPanel.SetDock(_status, PanelDock.Bottom); body.Children.Add(_status); body.Children.Add(_results);
         Content = WindowCommandBar.Wrap(this, body, "collector-caption.png");
 
         Closing += (_, e) => { if (IsMutating) e.Cancel = true; };

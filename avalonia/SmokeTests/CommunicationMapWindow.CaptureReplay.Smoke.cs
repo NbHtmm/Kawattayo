@@ -64,6 +64,7 @@ internal sealed partial class CommunicationMapWindow
                 "ETL原本・開始時一覧と再生成可能なキャッシュに分かれていません。");
 
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            await WaitForReplayDockVisual("MapReplayPacketList");
             var list = FindReplayControl<ListBox>("MapReplayPacketList");
             var play = FindReplayControl<Button>("MapReplayPlay");
             var next = FindReplayControl<Button>("MapReplayNext");

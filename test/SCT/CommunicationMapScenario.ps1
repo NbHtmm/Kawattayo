@@ -391,6 +391,28 @@ function Test-SctMapMockFromRecording($Map,[int]$OwnerId,[string]$Work) {
     })
 }
 
+# 事前に保存した配置を復元し、選択を保ったまま既定に戻せることを配布 EXE で確認する。
+function Test-SctMapReplayPanes($Map,[string]$Settings) {
+    $list = Get-SctMapControl $Map 'MapReplayPacketList'
+    $details = Get-SctMapControl $Map 'MapReplayDirection'
+    if ($details.Current.BoundingRectangle.Top -ge $list.Current.BoundingRectangle.Top) {
+        throw 'Saved vertical layout did not place details above the packet list.'
+    }
+    Test-SctMapStep $Map
+    $before = (Get-SctMapControl $Map 'MapReplayCurrent').Current.Name
+    Invoke-SctMapButton $Map 'MapReplayResetPanes'
+    [void](Wait-SctUi 'default horizontal replay layout' {
+        $list = Find-SctMapControl $Map 'MapReplayPacketList'
+        $details = Find-SctMapControl $Map 'MapReplayDirection'
+        $list -and $details -and $details.Current.BoundingRectangle.Left -gt $list.Current.BoundingRectangle.Left
+    })
+    Assert-SctMapLabel $Map 'MapReplayCurrent' $before
+    $layout = (Get-Content -LiteralPath $Settings -Raw -Encoding UTF8 | ConvertFrom-Json).ReplayPanes
+    if ($layout.Mode -ne 'horizontal' -or $layout.DetailsFirst) {
+        throw 'Reset replay layout was not saved.'
+    }
+}
+
 function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$CaseId) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
@@ -398,8 +420,16 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
     [IO.Compression.ZipFile]::ExtractToDirectory($Package,$install)
     [IO.File]::WriteAllText((Join-Path $install 'settings.json'),
         '{"Version":1,"KeepInTray":false,"Items":[],"DarkMode":true}')
-    [IO.File]::WriteAllText((Join-Path $install 'communication-map.json'),
-        '{"Aliases":{},"Groups":{},"Display":{"AlwaysObserve":false,"TraceVisibleHosts":false}}')
+    $mapSettings = Join-Path $install 'communication-map.json'
+    $preferences = @{
+        Aliases = @{}
+        Groups = @{}
+        Display = @{ AlwaysObserve = $false; TraceVisibleHosts = $false }
+    }
+    if ($CaseId -eq 'SCT-MAP-012') {
+        $preferences.ReplayPanes = @{ Mode = 'vertical'; DetailsFirst = $true; Ratio = 0.5 }
+    }
+    [IO.File]::WriteAllText($mapSettings, ($preferences | ConvertTo-Json -Depth 4))
     $recording = Join-Path $Work 'recordings/SCT PC A/fixture.pcap'
     Write-SctMapPacketFile $recording 3
     $fingerprint = (Get-FileHash -LiteralPath $recording).Hash
@@ -409,7 +439,7 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
         Invoke-SctUiButton $main 'ツール ▾'
         Invoke-TrialMenuItem $p.Id '通信マップ'
         $map = Wait-SctUi 'packaged communication map' { Get-SctOwnedWindow $p.Id 'かわったよ | 通信マップ' }
-        if ($CaseId -in 'SCT-MAP-006','SCT-MAP-007','SCT-MAP-008','SCT-MAP-009','SCT-MAP-011') {
+        if ($CaseId -in 'SCT-MAP-006','SCT-MAP-007','SCT-MAP-008','SCT-MAP-009','SCT-MAP-011','SCT-MAP-012') {
             Open-SctMapRecording $map $p.Id $recording
         }
         switch ($CaseId) {
@@ -433,6 +463,7 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
                 Test-SctMapMachines $map $p.Id
             }
             'SCT-MAP-011' { Test-SctMapMockFromRecording $map $p.Id $Work }
+            'SCT-MAP-012' { Test-SctMapReplayPanes $map $mapSettings }
             default { throw "Unknown communication-map case: $CaseId" }
         }
         if ((Get-FileHash -LiteralPath $recording).Hash -ne $fingerprint) { throw 'Original capture was modified.' }

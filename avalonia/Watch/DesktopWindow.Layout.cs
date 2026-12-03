@@ -27,13 +27,13 @@ internal sealed partial class DesktopWindow
         commands.HorizontalAlignment = HorizontalAlignment.Right;
         __summary.VerticalAlignment = VerticalAlignment.Center;
         var header = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(commands, Dock.Right);
+        DockPanel.SetDock(commands, PanelDock.Right);
         header.Children.Add(commands);
         header.Children.Add(__summary);
 
         __failures = Button("", ShowFailures);
         var status = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
-        DockPanel.SetDock(__failures, Dock.Right);
+        DockPanel.SetDock(__failures, PanelDock.Right);
         status.Children.Add(__failures);
         status.Children.Add(__status);
         __status.VerticalAlignment = VerticalAlignment.Center;
@@ -78,12 +78,12 @@ internal sealed partial class DesktopWindow
         var page = new DockPanel { Margin = new Thickness(8, 3) };
         if (header is not null)
         {
-            DockPanel.SetDock(header, Dock.Top);
+            DockPanel.SetDock(header, PanelDock.Top);
             page.Children.Add(header);
         }
         if (footer is not null)
         {
-            DockPanel.SetDock(footer, Dock.Bottom);
+            DockPanel.SetDock(footer, PanelDock.Bottom);
             page.Children.Add(footer);
         }
         page.Children.Add(body);

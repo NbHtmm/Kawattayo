@@ -181,7 +181,7 @@ internal sealed partial class MapPacketReplayView
         _decodeHeading.Children.Add(CaptionRow(TableRow(DecodeColumns, ["フィールド", "値"], header: true)));
         var header = new StackPanel { Spacing = 4, Children = { _reloadMessages, _decodeHeading } };
         _reloadMessages.HorizontalAlignment = HorizontalAlignment.Left;
-        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(header, PanelDock.Top);
         _decodeScroll.Content = _decoded;
         return new DockPanel { Children = { header, _decodeScroll } };
     }

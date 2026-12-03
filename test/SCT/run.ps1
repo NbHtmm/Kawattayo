@@ -1,4 +1,4 @@
-﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'MapMockWorker.ps1')
 . (Join-Path $PSScriptRoot 'CommunicationMapScenario.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
@@ -143,7 +143,7 @@ try {
     }
 
     if ($desktopReady) {
-        foreach ($number in 2..11) {
+        foreach ($number in 2..12) {
             $id = 'SCT-MAP-{0:000}' -f $number
             Invoke-Case $id { Invoke-SctCommunicationMap $package (Join-Path $out $id) $id }
         }
@@ -212,7 +212,7 @@ try {
             $result.testCode = 'test/SCT/MapMockWorker.ps1'
             $result.evidence = @('SCT-MAP-001/observations.txt' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
         }
-        if ($result.id -match '^SCT-MAP-0(0[2-9]|1[01])$') {
+        if ($result.id -match '^SCT-MAP-0(0[2-9]|1[0-2])$') {
             $result.specification = 'test/SCT/SPEC.md'
             $result.testCode = 'test/SCT/CommunicationMapScenario.ps1'
             $caseId = $result.id

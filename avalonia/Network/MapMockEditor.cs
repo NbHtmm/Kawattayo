@@ -97,7 +97,7 @@ internal sealed class MapMockEditor
     {
         var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Children = { _start, _stop, _status } };
         var top = Panel(actions, Text("観測した IP・ポートは参照用です。模擬はこの PC 内だけで動きます。"), _replace);
-        DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(top, PanelDock.Top);
         var examples = Panel(Heading("観測した受信"), Text("メッセージを選ぶと、受信先をまたいだ実例を確認できます。"),
             _messageGroups, _incoming, _preview,
             ButtonOf("この受信から要求を作る", "MapMockUseRequest", UseRequest),

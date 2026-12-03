@@ -159,7 +159,7 @@ internal sealed partial class TestWorkspaceWindow
         older.Click += async (_, _) => await LoadPage(skip + GitHistoryPageSize);
         dialog.Opened += async (_, _) => await LoadPage(skip);
         var bottom = new StackPanel { Spacing = 6, Children = { hint, Bar(newer, older, use, cancel) } };
-        DockPanel.SetDock(bottom, Dock.Bottom);
+        DockPanel.SetDock(bottom, PanelDock.Bottom);
         dialog.Content = new DockPanel { Margin = new Thickness(12), Children = { bottom, list } };
         return await dialog.ShowDialog<GitCommit?>(this);
     }
