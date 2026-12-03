@@ -40,6 +40,8 @@ internal static class DesktopEntry
             // 専用ウィンドウは本体のミューテックス、設定DB、通知、フックに触れない。
             if (!MapObservationLaunch.TryParse(args, out var mapLaunch) || mapLaunch is null ||
                 !MapObservationLaunch.IsAdministrator()) return 1;
+            using var mapLog = AppLog.Initialize();
+            AppLog.Info("map.elevated.start");
             DesktopApp.ObservationLaunch = mapLaunch;
             try { return Run([]); }
             catch (Exception error) { WinDesktop.Message(error.Message); return 1; }

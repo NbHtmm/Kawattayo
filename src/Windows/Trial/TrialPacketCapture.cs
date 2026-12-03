@@ -66,16 +66,19 @@ internal sealed class TrialPacketCapture
         if (!IsIdle(status))
         {
             // 稼働中と形式不明を区別し、形式不明を停止中と見なさない。
-            if (Lines(status).Any(line => LogFileSeparator(line) >= 0))
+            if (IsActive(status))
             {
-                throw new IOException("Pktmonで別の記録が稼働中です。既存のセッションは停止しません。");
+                AppLog.Warning("pktmon.status.active");
+                throw new IOException("Pktmonは別の監視で使用中です（カウンター計測を含む）。既存のセッションは変更しません。");
             }
+            AppLog.Warning("pktmon.status.unrecognized");
             string reported = status.Length == 0 ? "出力なし" : status[..Math.Min(status.Length, 240)];
             throw new IOException($"Pktmonの状態を判定できません。既存のセッションは変更しません。状態照会の応答：{reported}");
         }
         var filters = await Run(commands, directory, ["filter", "list"], stop).ConfigureAwait(false);
         if (!HasNoFilters(filters))
         {
+            AppLog.Warning("pktmon.filter_list.not_empty_or_unrecognized");
             throw new IOException("Pktmonフィルターが存在するか確認できません。既存のフィルターは変更しません。");
         }
 
@@ -133,6 +136,26 @@ internal sealed class TrialPacketCapture
 
     internal static bool IsIdle(string text) => text.Trim().TrimStart('\uFEFF').Trim().TrimEnd('.', '。') is
         "Packet Monitor is not running" or "パケット モニターが実行されていません";
+
+    /// @brief パケットをファイルに保存しないカウンター計測も稼働中とする。
+    internal static bool IsActive(string text)
+    {
+        string[] lines = Lines(text);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            // ログの有無だけではDefenderなどのカウンター計測を識別できない。
+            if (LogFileSeparator(lines[i]) >= 0)
+            {
+                return true;
+            }
+            if (i + 1 < lines.Length && lines[i].TrimEnd(':', '：') is ("Collected Data" or "収集されたデータ") &&
+                lines[i + 1].TrimEnd('.', '。') is ("Packet counters" or "Counters" or "カウンター" or "パケット カウンター"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     private static bool FilterHeading(string line) => line.TrimEnd(':', '：') is "Packet Filters" or "パケット フィルター";
@@ -403,6 +426,19 @@ internal sealed class TrialPacketCapture
         }
     }
 
+    /// @brief ログに記録できる固定の処理名。IP、フィルター値、保存先などの引数を含めない。
+    internal static string CommandStage(string[] args) => args switch
+    {
+        ["status"] => "status",
+        ["filter", "list"] => "filter_list",
+        ["filter", "add", ..] => "filter_add",
+        ["filter", "remove"] => "filter_remove",
+        ["start", ..] => "start",
+        ["stop"] => "stop",
+        ["etl2pcap", ..] => "convert",
+        _ => "unknown"
+    };
+
     private static async Task<string> Run(ICommandRunner commands, string directory, string[] args, CancellationToken stop, TimeSpan? timeout = null)
     {
         // 所有ディレクトリがまだない状態では Windows のシステムディレクトリから照会する。
@@ -410,17 +446,29 @@ internal sealed class TrialPacketCapture
         // リダイレクトしたPktmon出力はUTF-8。親のコンソールのコードページで日本語判定を壊さない。
         var command = new ProcessCommand(Path.Combine(Environment.SystemDirectory, "pktmon.exe"), args, cwd,
             OutputEncoding: Encoding.UTF8, ErrorEncoding: Encoding.UTF8);
-        var result = await commands.RunAsync(command, timeout ?? TimeSpan.FromSeconds(10), stop,
-            maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
+        string stage = CommandStage(args);
+        string eventName = "pktmon.command." + stage;
+        CommandResult result;
+        try
+        {
+            result = await commands.RunAsync(command, timeout ?? TimeSpan.FromSeconds(10), stop,
+                maxOutputCharacters: 32 * 1024).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or Win32Exception or UnauthorizedAccessException)
+        {
+            AppLog.Warning(eventName + ".failed", error);
+            throw;
+        }
         if (result.ExitCode != 0)
         {
+            AppLog.Warning(eventName + ".exit_" + result.ExitCode.ToString(CultureInfo.InvariantCulture));
             string detail = (result.StandardError + result.StandardOutput).Trim();
             // Windowsのアクセス拒否・昇格要求は、不明な出力ではなく権限エラーとして案内する。
             if (result.ExitCode is 5 or 740)
             {
-                throw new IOException($"Pktmonにアクセスできません。管理者として起動し、端末の制限も確認してください：{detail}");
+                throw new IOException($"Pktmonの {stage} でアクセスが拒否されました（終了コード {result.ExitCode}）。権限と端末の制限を確認してください：{detail}");
             }
-            throw new IOException($"Pktmonを実行できません（終了コード {result.ExitCode}）：{detail}");
+            throw new IOException($"Pktmonの {stage} が失敗しました（終了コード {result.ExitCode}）：{detail}");
         }
         return result.StandardOutput.Trim();
     }

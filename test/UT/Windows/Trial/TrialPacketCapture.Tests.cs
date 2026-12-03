@@ -154,13 +154,35 @@ public sealed class TrialPacketCaptureTests
     {
         var runner = new FakeRunner { InitialStatus = @"Log file: C:\someone-else\packets.etl" };
         var error = await Assert.ThrowsAsync<IOException>(() => TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
-        Assert.Contains("別の記録が稼働中", error.Message);
+        Assert.Contains("別の監視で使用中", error.Message);
+        Assert.Equal("status", Assert.Single(runner.Record)[0]);
+    }
+
+    [Fact]
+    public async Task Start_ReportsActiveCounterOnlySessionWithoutRunningAnyMutation()
+    {
+        var runner = new FakeRunner { InitialStatus = "収集されたデータ:\r\n    カウンター\r\nキャプチャの種類:\r\n    フロー パケットのみ" };
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            TrialPacketCapture.Start(runner, @"C:\trial", CancellationToken.None));
+        Assert.Contains("別の監視で使用中", error.Message);
         Assert.Equal("status", Assert.Single(runner.Record)[0]);
     }
 
     [Theory]
+    [InlineData("Collected Data:\n  Packet counters", true)]
+    [InlineData("収集されたデータ：\n  カウンター", true)]
+    [InlineData("収集されたデータ：", false)]
+    [InlineData("パケット モニターが実行されていません。", false)]
+    public void IsActive_DistinguishesCountersFromIdleAndIncompleteOutput(string status, bool expected) =>
+        Assert.Equal(expected, TrialPacketCapture.IsActive(status));
+
+    [Fact]
+    public void CommandStage_ExcludesPathsAndSensitiveArguments() =>
+        Assert.Equal("start", TrialPacketCapture.CommandStage(["start", "--file-name", @"C:\sensitive\file.etl"]));
+
+    [Theory]
     [InlineData(0, "未知の応答", "状態照会の応答：未知の応答")]
-    [InlineData(5, "アクセスが拒否されました。", "管理者として起動")]
+    [InlineData(5, "アクセスが拒否されました。", "status でアクセスが拒否されました（終了コード 5）")]
     public async Task Start_ReportsUnrecognizedStatusAndAccessDeniedWithoutChangingCapture(
         int exitCode, string response, string expected)
     {
