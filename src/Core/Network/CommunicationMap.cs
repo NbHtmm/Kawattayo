@@ -24,6 +24,9 @@ internal sealed record MapNode(string Key, string Name, MapProcess? Process, Map
 {
     internal string? MissingPath { get; init; }
     internal bool Historical { get; init; }
+    internal string? Machine { get; init; }
+    internal string? MachineLabel { get; init; }
+    internal IPAddress? ReplayAddress { get; init; }
 }
 internal enum MapServer { Unknown, Left, Right }
 [Flags]

@@ -30,6 +30,7 @@ internal sealed partial class MapPacketReplayView
     private CancellationTokenSource? _inspect;
     private readonly Window _owner;
     private readonly Func<IReadOnlyList<MapReplaySet>> _getSets;
+    private readonly Func<IReadOnlyDictionary<string, string>> _snapshotHostNames;
     internal Control Body { get; }
     internal WrapPanel Toolbar { get; }
     internal bool HasRecording => _recording is not null;
@@ -60,10 +61,12 @@ internal sealed partial class MapPacketReplayView
     private bool _settingScopes;
     private bool _closed;
 
-    internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets)
+    internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets,
+        Func<IReadOnlyDictionary<string, string>> snapshotHostNames)
     {
         _owner = owner;
         _getSets = getSets;
+        _snapshotHostNames = snapshotHostNames;
         AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
         AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
         AutomationProperties.SetAutomationId(_next, "MapReplayNext");
@@ -105,6 +108,7 @@ internal sealed partial class MapPacketReplayView
         top.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
             Children = { scopeLabel, _filter } });
         top.Children.Add(_machineFilter);
+        top.Children.Add(BuildSequenceButton());
 
         var listHost = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
         var packetHeading = new TextBlock { Text = "パケット一覧", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 6) };

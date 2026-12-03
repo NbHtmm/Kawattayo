@@ -234,6 +234,24 @@ function Test-SctMapStep($Map) {
     Assert-SctMapLabel $Map 'MapReplayDirection' 'UDP  192.0.2.1:1234 → 192.0.2.2:5678'
 }
 
+function Test-SctMapSequenceExport($Map,[int]$OwnerId,[string]$Work) {
+    Invoke-SctMapButton $Map 'MapReplaySequence'
+    $diagram = Wait-SctUi 'recorded sequence diagram' { Get-SctOwnedWindow $OwnerId '通信シーケンス図' }
+    Invoke-SctMapButton $diagram 'MapReplaySequenceExport'
+    $picker = Wait-SctUi 'PlantUML save picker' { Get-SctOwnedWindow $OwnerId '通信シーケンス図をPlantUMLで保存' }
+    $path = Join-Path $Work 'sequence.puml'
+    Submit-SctNativePicker $picker $OwnerId $path -SavePicker
+    $null = Wait-SctUi 'PlantUML saved' {
+        $status = Find-SctMapControl $diagram 'MapReplaySequenceExportStatus'
+        $status -and $status.Current.Name -eq '3 パケットの図を保存しました。'
+    }
+    $arrows = @([IO.File]::ReadAllLines($path,[Text.UTF8Encoding]::new($false,$true)) | Where-Object { $_ -match '^P\d+ -> P\d+ : ' })
+    if ($arrows.Count -ne 3 -or $arrows[0] -notlike 'P1 -> P2 : *' -or $arrows[1] -notlike 'P2 -> P1 : *') {
+        throw 'PlantUML did not contain the three packets in recorded direction.'
+    }
+    $diagram.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+}
+
 function Test-SctMapSeek($Map) {
     $seek = (Get-SctMapControl $Map 'MapReplaySeek').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
     if ($seek.Current.Maximum -ne 2) { throw 'Seek range is not three packets.' }
@@ -402,7 +420,10 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
             'SCT-MAP-003' { Test-SctMapCaptureOptions $map $p.Id $install }
             'SCT-MAP-004' { Test-SctMapDisplaySet $map $p.Id $install }
             'SCT-MAP-005' { Test-SctMapZoom $map }
-            'SCT-MAP-006' { Test-SctMapStep $map }
+            'SCT-MAP-006' {
+                Test-SctMapStep $map
+                Test-SctMapSequenceExport $map $p.Id $Work
+            }
             'SCT-MAP-007' { Test-SctMapSeek $map }
             'SCT-MAP-008' { Test-SctMapCancel $map $p.Id }
             'SCT-MAP-009' { Test-SctMapSwitch $map }

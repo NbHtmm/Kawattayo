@@ -49,7 +49,8 @@ internal sealed partial class CommunicationMapWindow : Window
         {
             _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
         }
-        _packetReplay = new MapPacketReplayView(this, GetReplaySets);
+        _packetReplay = new MapPacketReplayView(this, GetReplaySets,
+            () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));

@@ -95,6 +95,20 @@ internal sealed partial class CommunicationMapWindow
             var current = e.GetPosition(_canvas);
             var delta = current - drag.Start;
             EndMapDrag();
+            if (_showingReplay)
+            {
+                if (Math.Abs(delta.X) >= 4 || Math.Abs(delta.Y) >= 4)
+                {
+                    SaveReplayPosition(drag, current);
+                    RefreshReplayTopology(reset: true);
+                }
+                else if (_replayNodes?.FirstOrDefault(n => n.Key == drag.Node) is { } replayNode)
+                {
+                    SelectMockSource(replayNode);
+                }
+                e.Handled = true;
+                return;
+            }
             if (drag.Node is null)
             {
                 if (SelectedGroup == drag.Group && Math.Abs(delta.X * _zoom) >= BoundaryDragThreshold)
@@ -118,7 +132,8 @@ internal sealed partial class CommunicationMapWindow
         {
             if (_mapDrag is null) return;
             EndMapDrag();
-            Render(true);
+            if (_showingReplay) RefreshReplayTopology();
+            else Render(true);
         };
     }
 

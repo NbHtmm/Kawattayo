@@ -208,7 +208,8 @@ internal sealed partial class CommunicationMapWindow
         {
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             var menu = OpenMenu(name);
-            if (menu.Items[0] is not MenuItem { IsEnabled: true, Header: "表示セットに追加" } add)
+            var add = menu.Items.OfType<MenuItem>().Single(item => AutomationProperties.GetAutomationId(item) == "MapContextDisplaySet");
+            if (add is not { IsEnabled: true, Header: "表示セットに追加" })
                 throw new InvalidOperationException("ボックスの右クリックメニューから追加できません。");
             Render(true);
             if (!menu.IsOpen)
@@ -219,8 +220,10 @@ internal sealed partial class CommunicationMapWindow
             if (!CommunicationMapSettings.Load(OrganizationPath).Groups[group].Contains(key))
                 throw new InvalidOperationException("右クリックで追加したボックスが保存されません。");
             var registered = OpenMenu(name);
-            if (registered.Items[0] is not MenuItem { IsEnabled: false, Header: "表示セットに追加済み" })
-                throw new InvalidOperationException("登録済みボックスの重複追加が無効になっていません。");
+            if (!registered.Items.OfType<MenuItem>().Any(item =>
+                AutomationProperties.GetAutomationId(item) == "MapContextDisplaySet" &&
+                item is { IsEnabled: true, Header: "表示セットから外す" }))
+                throw new InvalidOperationException("登録済みボックスにセットから外す操作が表示されません。");
             registered.Close();
         }
 

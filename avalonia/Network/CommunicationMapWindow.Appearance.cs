@@ -224,6 +224,7 @@ internal sealed partial class CommunicationMapWindow
         var replayLegend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal, IsVisible = false };
         AddLegend(replayLegend, "強調線・矢印＝選択したパケットとその向き", SelectionColor);
         AddLegend(replayLegend, "ほかの線＝ここまでに記録された通信", Muted);
+        replayLegend.Children.Add(ReplayParticipantsSwitch());
         _updateScopeHeadings = () =>
         {
             UpdateScopes();

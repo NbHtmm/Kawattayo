@@ -20,16 +20,17 @@ internal sealed partial class CommunicationMapWindow
 
     private void RefreshReplayTopology(bool reset = false)
     {
-        if (!_showingReplay || _closed) return;
+        if (!_showingReplay || _closed || _mapDrag is not null || _nodeGroupMenu?.IsOpen == true) return;
         var timeline = _packetReplay.Topology;
-        var graph = timeline.ObserveThrough(_packetReplay.PacketIndex);
+        SetReplayPlacementKeys(timeline);
+        var graph = timeline.ObserveThrough(_packetReplay.PacketIndex, allParticipants: _replayAllParticipants.IsChecked == true);
         string? selected = _packetReplay.CurrentFlow;
         var direction = graph.Edges.FirstOrDefault(edge => edge.Key == selected)?.Data ?? MapDataDirection.None;
         if (reset || _replayDrawing is null || !ReferenceEquals(_replayNodes, graph.Nodes))
         {
             // ライブ側の配置・選択とは分け、同じ箱・ピン・配線の処理で描画する。
             _replayNodes = graph.Nodes;
-            _replayDrawing = RouteTopology(graph, _replayLayout, reset, null, null, null);
+            _replayDrawing = ArrangeReplay(graph, reset);
         }
         UpdateMockAction();
         _mapCount.Text = graph.Nodes.Length == 0 ? "この時点までに表示できる端点はありません" :
@@ -67,7 +68,11 @@ internal sealed partial class CommunicationMapWindow
     {
         if (_mapViewport is not { } viewport) return;
         if (_showingReplay) _replayViewport = (_zoom, viewport.Offset);
-        else _liveViewport = (_zoom, viewport.Offset);
+        else
+        {
+            _liveViewport = (_zoom, viewport.Offset);
+            CaptureLivePositionsForReplay();
+        }
     }
 
     private void RestoreTopologyViewport()

@@ -6,12 +6,14 @@ namespace ShareFileWatch;
 internal sealed class MapReplayTopology
 {
     private const int PacketKeyCacheLimit = 4096;
+    private const int ParticipantLimit = 160;
+    internal IReadOnlyList<MapNode> Participants { get; }
     private readonly record struct PacketKey(string Protocol, IPEndPoint Source, IPEndPoint Destination,
         MapReplayOwner? SourceOwner, MapReplayOwner? DestinationOwner, string? Machine);
 
     private sealed record Endpoint(MapNode Node, MapPin Pin);
     private sealed record Flow(int FirstIndex, MapEdge Edge, Endpoint Left, Endpoint Right, List<int> Positions);
-    private sealed record Shape(int Count, Flow? Replacement, MapNode[] Nodes, MapEdge[] Edges);
+    private sealed record Shape(int Count, Flow? Replacement, MapNode[] Nodes, MapEdge[] Edges, bool AllParticipants);
     private readonly record struct Packet(Flow Flow, MapDataDirection Direction);
 
     private readonly Packet?[] _packets;
@@ -39,6 +41,9 @@ internal sealed class MapReplayTopology
             _packets[i] = packet;
         }
         _first = first.ToArray();
+        Participants = _first.SelectMany(flow => new[] { flow.Left, flow.Right })
+            .DistinctBy(endpoint => endpoint.Node.Key, StringComparer.Ordinal)
+            .Take(ParticipantLimit).Select(endpoint => endpoint.Node with { Pins = [endpoint.Pin] }).ToArray();
     }
 
     private Packet IndexPacket(int index, MapReplayRow row, List<Flow> first)
@@ -68,7 +73,7 @@ internal sealed class MapReplayTopology
         return index - positions[next - 1] <= positions[next] - index ? positions[next - 1] : positions[next];
     }
 
-    internal MapGraph ObserveThrough(int index, int limit = 42)
+    internal MapGraph ObserveThrough(int index, int limit = 42, bool allParticipants = false)
     {
         if (index < 0 || index >= _packets.Length) return new([], [], 0);
         int low = 0;
@@ -86,8 +91,8 @@ internal sealed class MapReplayTopology
         if (current is { } active && visible != 0 && active.Flow.FirstIndex > _first[visible - 1].FirstIndex)
             replacement = active.Flow;
         // 同じ接続を表示している間は、端点・ポートを作り直さない。矢印だけ差し替える。
-        if (_shape is not { } shape || shape.Count != visible || !ReferenceEquals(shape.Replacement, replacement))
-            _shape = shape = BuildShape(visible, replacement);
+        if (_shape is not { } shape || shape.Count != visible || shape.AllParticipants != allParticipants || !ReferenceEquals(shape.Replacement, replacement))
+            _shape = shape = BuildShape(visible, replacement, allParticipants);
         if (current is not { } selected) return new(shape.Nodes, shape.Edges, observed - visible);
         var edges = (MapEdge[])shape.Edges.Clone();
         int slot = Array.IndexOf(edges, selected.Flow.Edge);
@@ -95,7 +100,7 @@ internal sealed class MapReplayTopology
         return new(shape.Nodes, edges, observed - visible);
     }
 
-    private Shape BuildShape(int count, Flow? replacement)
+    private Shape BuildShape(int count, Flow? replacement, bool allParticipants)
     {
         var nodes = new Dictionary<string, (MapNode, Dictionary<string, MapPin>)>(StringComparer.Ordinal);
         var edges = new MapEdge[count];
@@ -107,8 +112,16 @@ internal sealed class MapReplayTopology
             Add(flow.Left);
             Add(flow.Right);
         }
+        // 将来の箱は表示するが、まだ観測していないピンと線は付けない。
+        if (allParticipants)
+        {
+            foreach (var node in Participants)
+            {
+                nodes.TryAdd(node.Key, (node, new(StringComparer.Ordinal)));
+            }
+        }
         var result = nodes.Values.Select(node => node.Item1 with { Pins = node.Item2.Values.ToArray() }).ToArray();
-        return new(count, replacement, result, edges);
+        return new(count, replacement, result, edges, allParticipants);
 
         void Add(Endpoint endpoint)
         {
@@ -134,8 +147,8 @@ internal sealed class MapReplayTopology
     {
         MapProcess? process = owner is null ? null : new(owner.Pid, owner.Name, owner.Path, owner.Started);
         string caption = owner?.Name ?? label;
-        if (owner is { Machine: { } machine }) caption = $"PC {machine} / {caption}";
-        return new(new("replay:" + endpointKey, caption, process, []),
+        return new(new("replay:" + endpointKey, caption, process, [])
+            { Machine = owner?.Machine, MachineLabel = owner?.MachineLabel, ReplayAddress = owner is null ? endpoint.Address : null },
             new(CommunicationMap.PinKey(protocol, endpoint), endpoint, protocol, "記録で観測"));
     }
 

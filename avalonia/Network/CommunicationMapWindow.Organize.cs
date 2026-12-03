@@ -125,32 +125,6 @@ internal sealed partial class CommunicationMapWindow
         return true;
     }
 
-    private void OpenGroupMenu(Button box, string member)
-    {
-        string? group = SelectedGroup;
-        bool registered = group is not null && _preferences.Groups[group].Contains(member, StringComparer.OrdinalIgnoreCase);
-        var add = new MenuItem
-        {
-            Header = group is null ? "先に表示セットを選択してください"
-                : registered ? "表示セットに追加済み" : "表示セットに追加",
-            IsEnabled = group is not null && !registered && !_preferencesBlocked
-        };
-        add.Click += (_, _) =>
-        {
-            if (add.IsEnabled && SelectedGroup == group) UpdateGroup(member);
-        };
-        var menu = new ContextMenu { Items = { add } };
-        _nodeGroupMenu = menu;
-        menu.Closed += (_, _) =>
-        {
-            if (_nodeGroupMenu != menu) return;
-            _nodeGroupMenu = null;
-            // メニューが閉じるまではアンカーの箱を描き直さない。
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => Render(true));
-        };
-        menu.Open(box);
-    }
-
     private void UpdateGroup(string member, bool remove = false)
     {
         if (SelectedGroup is not { } name)
@@ -265,7 +239,15 @@ internal sealed partial class CommunicationMapWindow
     /// @brief 従来の外部ホスト設定を保ち、所有者不明のノードにも同じIPの名前を適用する。
     internal static string? HostNameKey(MapNode node)
     {
-        // IPで識別されるライブ表示の箱だけが対象。プロセス名の設定とは分ける。
+        // 外部アドレスはピンがまだ出ていない時点でも、再生の端点キーから特定できる。
+        // 機器ID付きのlocalhost等を、異なる機器で共有する外部の別名にはしない。
+        const string replayAddress = "replay:address:";
+        if (node.Process is null && node.ReplayAddress is { } address &&
+            node.Key.StartsWith(replayAddress, StringComparison.Ordinal) && !node.Key.Contains('/'))
+        {
+            return "remote:" + (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+        }
+        // IPで識別される箱が対象。プロセス名の設定とは分ける。
         if (IsExternal(node))
         {
             return node.Key;
@@ -322,7 +304,8 @@ internal sealed partial class CommunicationMapWindow
                 return;
             }
             FillProcesses();
-            Render(true);
+            if (_showingReplay) RefreshReplayTopology(reset: true);
+            else Render(true);
             dialog.Close();
         });
         save.IsDefault = true;

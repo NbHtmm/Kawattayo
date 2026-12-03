@@ -100,12 +100,13 @@ function Get-SctDownloadSelection($Window,[string]$Label) {
     throw "SelectionItem pattern not available for $Label."
 }
 
-function Submit-SctNativePicker($Picker,[int]$ProcessId,[string]$Path,[switch]$FilePicker) {
+function Submit-SctNativePicker($Picker,[int]$ProcessId,[string]$Path,[switch]$FilePicker,[switch]$SavePicker) {
     if (!('SctFolderPickerNative' -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Collections.Generic;
 public static class SctFolderPickerNative
 {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
@@ -122,6 +123,29 @@ public static class SctFolderPickerNative
         GetClassName(h, name, name.Capacity);
         return pid == expected && name.ToString().Equals(type, StringComparison.OrdinalIgnoreCase);
     }
+    private delegate bool Visit(IntPtr h, IntPtr arg);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, Visit callback, IntPtr arg);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+
+    public static string SubmitSave(IntPtr dialog, int process, string path)
+    {
+        if (!Validate(dialog, process, "#32770")) return "unexpected save dialog";
+        var button = GetDlgItem(dialog, 1);
+        var edits = new List<IntPtr>();
+        EnumChildWindows(dialog, (child, arg) =>
+        {
+            if (GetDlgCtrlID(child) == 1001 && IsWindowVisible(child) && Validate(child, process, "Edit"))
+                edits.Add(child);
+            return true;
+        }, IntPtr.Zero);
+        if (edits.Count != 1 || !Validate(button, process, "Button")) return "unexpected save dialog controls";
+        IntPtr result;
+        if (SendMessageTimeout(edits[0], 0x000C, IntPtr.Zero, path, 2, 3000, out result) == IntPtr.Zero || result == IntPtr.Zero)
+            return "save field rejected the isolated path";
+        return PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero) ? null : "save confirmation failed";
+    }
+
     public static string Submit(IntPtr dialog, int process, string path, bool filePicker)
     {
         if (!Validate(dialog, process, "#32770")) return "unexpected native picker";
@@ -147,7 +171,9 @@ public static class SctFolderPickerNative
 }
 "@
     }
-    $errorText = [SctFolderPickerNative]::Submit([IntPtr]$Picker.Current.NativeWindowHandle,$ProcessId,$Path,$FilePicker.IsPresent)
+    $handle = [IntPtr]$Picker.Current.NativeWindowHandle
+    $errorText = if ($SavePicker) { [SctFolderPickerNative]::SubmitSave($handle,$ProcessId,$Path) }
+        else { [SctFolderPickerNative]::Submit($handle,$ProcessId,$Path,$FilePicker.IsPresent) }
     if ($errorText) { throw "Could not submit the isolated fixture path: $errorText." }
 }
 

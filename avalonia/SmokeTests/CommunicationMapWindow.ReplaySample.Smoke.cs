@@ -23,7 +23,8 @@ internal sealed partial class CommunicationMapWindow
             packetTimeMicros: [2000, 5000], sourceHost: 2, destinationHost: 1);
         WriteReplayFixture(DemoCapture(root, "03-Relay"), payloads: [standby, status],
             packetTimeMicros: [3000, 7000], sourceHost: 3);
-        CheckCaptureSmoke(await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([root])),
+        PrepareReplaySetForSmoke();
+        CheckCaptureSmoke(await _packetReplay.OpenSupport(MapReplaySupportImport.Discover([root]).Select(AddReplayFixtureOwners).ToArray()),
             "複雑な設備サンプルの採取記録を開けません。");
         VerifyManyMachineFilter(list);
 
@@ -57,6 +58,7 @@ internal sealed partial class CommunicationMapWindow
         tabs.SelectedIndex = 0;
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         await VerifyReplaySeekForSmoke(list);
+        await VerifyReplayWorkspaceForSmoke(directory);
     }
 
     /// @brief 離す操作を挟まず二度シークし、一覧・図・方向・デコードの追従を確認する。

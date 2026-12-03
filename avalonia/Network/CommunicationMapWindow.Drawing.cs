@@ -79,6 +79,10 @@ internal sealed partial class CommunicationMapWindow
             UpdateTraceOverlay();
             return;
         }
+        if (_showingReplay)
+        {
+            DrawReplayDeviceFrames(graph, drawing);
+        }
         bool focused = !_showingReplay && graph.Edges.Any(IsHighlighted);
         var routes = _preferences.Display.StraightOnly
             ? drawing.Routes.ToDictionary(p => p.Key, p => new MapDisplayRoute(p.Value, []), StringComparer.Ordinal)
@@ -167,6 +171,11 @@ internal sealed partial class CommunicationMapWindow
             }
         };
         ToolTip.SetTip(hit, EdgeEndpoints(graph, edge) + "\n" + (_showingReplay ? "記録したパケットへ移動" : EdgeActivity(edge)));
+        hit.ContextRequested += (_, e) =>
+        {
+            OpenLineActions(hit, graph, edge);
+            e.Handled = true;
+        };
         _edgeHits.Add(hit, edge.Key);
         _canvas.Children.Add(hit);
     }
@@ -227,7 +236,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void DrawNode(MapNode node, MapBox box, MapPortPresentation ports, bool hasOmissions)
     {
-        string displayName = _showingReplay ? node.Name : NodeDisplayName(node);
+        string displayName = _showingReplay && node.Process is not null ? node.Name : NodeDisplayName(node);
         string? mockName = !_showingReplay && node.Process is { } owner ? _mockEditor?.MockName(owner) : null;
         var name = SectionTitle(mockName is null ? displayName : "模擬 · " + mockName);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -289,7 +298,7 @@ internal sealed partial class CommunicationMapWindow
             label += "（以前に検出）";
         }
         ApplyMockAppearance(button, node, name, ref label);
-        bool movable = !_showingReplay && !_preferencesBlocked;
+        bool movable = !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, "MapTopologyNode");
         string tip = label;
@@ -309,14 +318,11 @@ internal sealed partial class CommunicationMapWindow
         };
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
         var member = _showingReplay ? null : IsExternal(node) ? node.Key : node.Process?.Path;
-        if (member is not null)
+        button.ContextRequested += (_, e) =>
         {
-            button.ContextRequested += (_, e) =>
-            {
-                OpenGroupMenu(button, member);
-                e.Handled = true;
-            };
-        }
+            OpenBoxActions(button, node, member);
+            e.Handled = true;
+        };
         if (movable || member is not null)
         {
             button.AddHandler(PointerPressedEvent, async (_, e) =>
@@ -334,7 +340,7 @@ internal sealed partial class CommunicationMapWindow
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }
         AddAt(new Point(box.X, box.Y), button);
-        if (movable) DrawResizeGrip(node, box);
+        if (movable && !_showingReplay) DrawResizeGrip(node, box);
         foreach (var pin in node.Pins)
         {
             if (!box.Pins.TryGetValue(pin.Key, out var position)) continue;
@@ -372,8 +378,14 @@ internal sealed partial class CommunicationMapWindow
                 AddAt(new Point(position.Point.X, position.Point.Y) + offset, caption);
             }
             AutomationProperties.SetName(dot, PinText(node, pin));
+            AutomationProperties.SetAutomationId(dot, "MapTopologyPin");
             if (self) AutomationProperties.SetHelpText(dot, "自プロセス内の通信");
             dot.Click += (_, _) => Select(key);
+            dot.ContextRequested += (_, e) =>
+            {
+                OpenPinActions(dot, node, pin);
+                e.Handled = true;
+            };
             AddAt(new Point(position.Point.X - 6, position.Point.Y - 6), dot);
         }
     }
