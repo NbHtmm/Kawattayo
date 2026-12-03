@@ -216,7 +216,7 @@ try {
             $result.specification = 'test/SCT/SPEC.md'
             $result.testCode = 'test/SCT/CommunicationMapScenario.ps1'
             $caseId = $result.id
-            $result.evidence = @("$caseId/observations.txt","$caseId/map.png" | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
+            $result.evidence = @("$caseId/observations.txt","$caseId/map.png","$caseId/map-settings.png","$caseId/map-selected-capture.png" | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
         }
         if ($result.id -like 'SCT-CLI-*') {
             $caseId = $result.id

@@ -134,6 +134,43 @@ function Test-SctMapLivePause($Map) {
     })
 }
 
+function Test-SctMapChildSettings($Map,$Process,[string]$Install,[string]$Work) {
+    Invoke-SctMapButton $Map 'CommunicationMapSettings'
+    $settings = Wait-SctUi 'communication-specific settings dialog' {
+        Get-SctOwnedWindow $Process.Id '通信マップの設定'
+    }
+    $auto = (Get-SctMapControl $settings '' '通信マップを開いている間は常に観測').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    $auto.Toggle()
+    $interval = Get-SctMapControl $settings 'MapConnectionInterval'
+    if ($interval.Current.IsEnabled) { throw 'Automatic observation must disable connection interval.' }
+    Invoke-SctMapButton $settings '' 'キャンセル'
+    Assert-SctMapLabel $Map 'MapObservationStatus' '観測オフ'
+
+    Invoke-SctMapButton $Map 'CommunicationMapSettings'
+    $settings = Wait-SctUi 'reopened communication-specific settings dialog' {
+        Get-SctOwnedWindow $Process.Id '通信マップの設定'
+    }
+    if (!(Get-SctMapControl $settings 'MapConnectionInterval').Current.IsEnabled) { throw 'Cancel applied the automatic setting.' }
+    $udp = (Get-SctMapControl $settings '' 'UDPポートと通信線を表示').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    $udp.Toggle()
+    Save-SctMapWindow $settings $Process.Id (Join-Path $Work 'map-settings.png')
+    Invoke-SctMapButton $settings '' '保存'
+    $filter = (Get-SctMapControl $Map 'MapIncludeUdp').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($filter.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'UDP display setting did not reach the map.' }
+    $saved = [IO.File]::ReadAllText((Join-Path $Install 'communication-map.json')) | ConvertFrom-Json
+    if ($saved.Display.AlwaysObserve -ne $false -or $saved.Display.ShowUdp -ne $false) { throw 'Incorrect map preferences persisted.' }
+
+    $common = Open-SctCommonSettings $Map $Process
+    $theme = (Get-SctMapControl $common '' 'ダークモード').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($theme.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw 'Common settings did not inherit dark mode.' }
+    $theme.Toggle()
+    Assert-SctAppearance $Process.Id @($Map,$common) '#F5F6F8'
+    $theme.Toggle()
+    Assert-SctAppearance $Process.Id @($Map,$common) '#20242B'
+    $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Assert-SctMapLabel $Map 'MapCaptureMode' 'ライブ観測'
+}
+
 function Test-SctMapCaptureOptions($Map,[int]$OwnerId,[string]$Install) {
     $root = [Windows.Automation.AutomationElement]::RootElement
     Invoke-SctMapButton $Map 'MapCaptureOptions'
@@ -251,7 +288,54 @@ function Test-SctMapMachines($Map,[int]$OwnerId) {
     Assert-SctMapLabel $Map 'MapReplayCurrent' '1 / 5'
 }
 
-function Test-SctMapMockFromRecording($Map) {
+function Test-SctMapSelectedCaptureDialog($Map,[int]$OwnerId,[int]$MockPid,[int]$Port,[string]$Work) {
+    Invoke-SctMapButton $Map 'MapLiveTab'
+    Invoke-SctMapButton $Map 'MapCaptureSwitch'
+    Assert-SctMapLabel $Map 'MapCaptureMode' 'ライブ観測'
+    Invoke-SctMapButton $Map 'MapZoomFit'
+    $node = Wait-SctUi 'live mock node with launched PID' {
+        $id = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::AutomationIdProperty,'MapTopologyNode')
+        $Map.FindAll([Windows.Automation.TreeScope]::Descendants,$id) | Where-Object {
+            !$_.Current.IsOffscreen -and $_.Current.Name.EndsWith(" / PID $MockPid / 模擬",[StringComparison]::Ordinal)
+        } | Select-Object -First 1
+    }
+    $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $picker = Get-SctMapControl $Map 'MapCaptureProcessAddress'
+    $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    $address = Wait-SctUi 'mock loopback address option' {
+        $option = Find-SctMapControl $root '' '127.0.0.1' $OwnerId
+        if ($option -and $option.Current.ControlType -ne [Windows.Automation.ControlType]::ListItem) {
+            $option = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($option)
+        }
+        if ($option -and $option.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem) { $option }
+    }
+    $address.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Invoke-SctMapButton $Map 'MapCaptureSelectedProcess'
+    $dialog = Wait-SctUi 'selected communications capture dialog' {
+        Get-SctOwnedWindow $OwnerId '選択した通信のパケット取得'
+    }
+    $target = Get-SctMapControl $dialog '' "UDP  127.0.0.1:$Port（相手を限定しない）"
+    $selection = $target.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    [void](Get-SctMapControl $dialog '' '対象: 1 / 1 件')
+    $selection.Toggle()
+    [void](Get-SctMapControl $dialog '' '対象: 0 / 1 件')
+    $launch = Get-SctMapControl $dialog '' 'Wiresharkでライブ取得を設定'
+    if ($launch.Current.IsEnabled) { throw 'Wireshark action was enabled with no endpoints selected.' }
+    $selection.Toggle()
+    [void](Get-SctMapControl $dialog '' '対象: 1 / 1 件')
+    Invoke-SctMapButton $dialog '' '参照…'
+    $exePicker = Wait-SctUi 'Wireshark executable picker' { Get-SctOwnedWindow $OwnerId 'Wireshark.exe を選択' }
+    Close-SctMapPicker $exePicker
+    [void](Wait-SctUi 'Wireshark picker closed' { !(Get-SctOwnedWindow $OwnerId 'Wireshark.exe を選択') })
+    Save-SctMapWindow $dialog $OwnerId (Join-Path $Work 'map-selected-capture.png')
+    $dialog.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Invoke-SctMapButton $Map 'MapMockTab'
+}
+
+function Test-SctMapMockFromRecording($Map,[int]$OwnerId,[string]$Work) {
     Assert-SctMapVisibility $Map 'MapReplayPlay' 'MapMockFromNode'
     Invoke-SctMapButton $Map 'MapTopologyNode' '192.0.2.2'
     Invoke-SctMapButton $Map 'MapMockFromNode'
@@ -268,13 +352,14 @@ function Test-SctMapMockFromRecording($Map) {
     Invoke-SctMapButton $Map 'MapMockTab'
     if ((Get-SctMapText $Map 'MapMockPort0') -ne "$port") { throw 'Draft port was lost when navigating.' }
     Invoke-SctMapButton $Map 'MapMockStart'
-    [void](Wait-SctUi 'mock worker is ready' {
+    $running = Wait-SctUi 'mock worker is ready' {
         $status = Find-SctMapControl $Map 'MapMockStatus'
-        if ($status -and $status.Current.Name -like '模擬中 · PID *') { $status }
-    })
+        if ($status -and $status.Current.Name -match '^模擬中 · PID ([0-9]+) ·') { [int]$Matches[1] }
+    }
     $client = [Net.Sockets.UdpClient]::new()
     $target = [Net.IPEndPoint]::new([Net.IPAddress]::Loopback,$port)
     try { Assert-SctMockReply $client $target 1 } finally { $client.Dispose() }
+    Test-SctMapSelectedCaptureDialog $Map $OwnerId $running $port $Work
     Invoke-SctMapButton $Map 'MapMockStop'
     [void](Wait-SctUi 'fixture port released' {
         try { $socket = [Net.Sockets.UdpClient]::new($target); $socket.Dispose(); $true }
@@ -304,7 +389,10 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
             Open-SctMapRecording $map $p.Id $recording
         }
         switch ($CaseId) {
-            'SCT-MAP-002' { Test-SctMapLivePause $map }
+            'SCT-MAP-002' {
+                Test-SctMapLivePause $map
+                Test-SctMapChildSettings $map $p $install $Work
+            }
             'SCT-MAP-003' { Test-SctMapCaptureOptions $map $p.Id $install }
             'SCT-MAP-004' { Test-SctMapDisplaySet $map $p.Id $install }
             'SCT-MAP-005' { Test-SctMapZoom $map }
@@ -317,7 +405,7 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
                 Open-SctMapRecording $map $p.Id (Join-Path $Work 'recordings') -Folder
                 Test-SctMapMachines $map $p.Id
             }
-            'SCT-MAP-011' { Test-SctMapMockFromRecording $map }
+            'SCT-MAP-011' { Test-SctMapMockFromRecording $map $p.Id $Work }
             default { throw "Unknown communication-map case: $CaseId" }
         }
         if ((Get-FileHash -LiteralPath $recording).Hash -ne $fingerprint) { throw 'Original capture was modified.' }
