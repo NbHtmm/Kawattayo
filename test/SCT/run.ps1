@@ -1,5 +1,6 @@
-. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
+﻿. (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'MapMockWorker.ps1')
+. (Join-Path $PSScriptRoot 'CommunicationMapScenario.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
@@ -142,6 +143,10 @@ try {
     }
 
     if ($desktopReady) {
+        foreach ($number in 2..11) {
+            $id = 'SCT-MAP-{0:000}' -f $number
+            Invoke-Case $id { Invoke-SctCommunicationMap $package (Join-Path $out $id) $id }
+        }
         $gui = Join-Path $desktop 'かわったよ.exe'
         Invoke-Case 'SCT-GUI-001' {
             $p = Start-Process -FilePath $gui -ArgumentList '--show-collector' -WorkingDirectory $desktop -WindowStyle Hidden -PassThru
@@ -206,6 +211,12 @@ try {
         if ($result.id -eq 'SCT-MAP-001') {
             $result.testCode = 'test/SCT/MapMockWorker.ps1'
             $result.evidence = @('SCT-MAP-001/observations.txt' | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
+        }
+        if ($result.id -match '^SCT-MAP-0(0[2-9]|1[01])$') {
+            $result.specification = 'test/SCT/SPEC.md'
+            $result.testCode = 'test/SCT/CommunicationMapScenario.ps1'
+            $caseId = $result.id
+            $result.evidence = @("$caseId/observations.txt","$caseId/map.png" | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) })
         }
         if ($result.id -like 'SCT-CLI-*') {
             $caseId = $result.id

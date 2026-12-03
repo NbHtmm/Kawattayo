@@ -22,17 +22,12 @@ internal sealed partial class CommunicationMapWindow
         _mapBody = map;
         _mapTab = ActionButton("通信マップ", () => ShowMock(false));
         _mockTab = ActionButton("模擬構成", () => ShowMock(true));
-        _createMock = ActionButton("この箱から模擬を作る", CreateMockFromSelection);
-        _createMock.IsEnabled = false;
         _mapTab.Classes.Add("map-mock-action");
         _mockTab.Classes.Add("map-mock-action");
-        _createMock.Classes.Add("map-mock-action");
-        ToolTip.SetTip(_createMock, "ライブまたは記録表示で、模擬に使う箱をクリックしてください。");
         AutomationProperties.SetAutomationId(_mapTab, "MapLiveTab");
         AutomationProperties.SetAutomationId(_mockTab, "MapMockTab");
-        AutomationProperties.SetAutomationId(_createMock, "MapMockFromNode");
-        var buttons = new WrapPanel { Margin = new Thickness(8, 4, 8, 2), ItemSpacing = 6,
-            Children = { _mapTab, _mockTab, _createMock } };
+        var buttons = new WrapPanel { Margin = new Thickness(8, 5, 8, 1), ItemSpacing = 6, LineSpacing = 4,
+            Children = { _mapTab, _mockTab } };
         var dock = new DockPanel();
         DockPanel.SetDock(buttons, Dock.Top);
         dock.Children.Add(buttons);
@@ -55,7 +50,6 @@ internal sealed partial class CommunicationMapWindow
         editor.Body.IsVisible = mock;
         _mapTab!.Classes.Set("map-accent", !mock);
         _mockTab!.Classes.Set("map-accent", mock);
-        _createMock!.IsVisible = !mock;
         UpdateMockAction();
     }
 
@@ -64,12 +58,15 @@ internal sealed partial class CommunicationMapWindow
 
     private void UpdateMockAction()
     {
-        if (_createMock is not null && _mockEditor is { } editor)
+        if (_createMock is not { } action || _mockEditor is not { } editor)
         {
-            _createMock.IsEnabled = !editor.Busy && MockSourceNode is { Pins.Length: > 0 } node &&
-                node.Pins.Any(pin => pin.Protocol is "TCP" or "UDP") &&
-                (node.Process is not { } process || editor.MockName(process) is null);
+            return;
         }
+        bool available = MockSourceNode is { Pins.Length: > 0 } node &&
+            node.Pins.Any(pin => pin.Protocol is "TCP" or "UDP") &&
+            (node.Process is not { } process || editor.MockName(process) is null);
+        action.IsVisible = available;
+        action.IsEnabled = available && !editor.Busy;
     }
 
     private void SelectMockSource(MapNode node)

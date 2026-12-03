@@ -72,6 +72,7 @@ internal sealed partial class MapPacketReplayView
         AutomationProperties.SetAutomationId(_machineFilter, "MapReplayMachines");
         ToolTip.SetTip(_machineFilter, "表示する採取元を複数選べます");
         AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
+        AutomationProperties.SetAutomationId(_status, "MapReplayStatus");
         AutomationProperties.SetAutomationId(_packetInfo, "MapReplayPacketInfo");
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
         AutomationProperties.SetAutomationId(_decoded, "MapReplayDecoded");
@@ -94,9 +95,9 @@ internal sealed partial class MapPacketReplayView
 
         var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
         Toolbar = top;
-        top.Children.Add(_previous);
-        top.Children.Add(_play);
-        top.Children.Add(_next);
+        var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5,
+            Children = { _previous, _play, _next } };
+        top.Children.Add(transport);
         _play.Classes.Add("map-accent");
         AutomationProperties.SetName(_filter, "再生対象");
         var scopeLabel = new TextBlock { Text = "再生対象", VerticalAlignment = VerticalAlignment.Center,
@@ -104,7 +105,6 @@ internal sealed partial class MapPacketReplayView
         top.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
             Children = { scopeLabel, _filter } });
         top.Children.Add(_machineFilter);
-        top.Children.Add(_reloadMessages);
 
         var listHost = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 8) };
         var packetHeading = new TextBlock { Text = "パケット一覧", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
@@ -150,6 +150,9 @@ internal sealed partial class MapPacketReplayView
         DockPanel.SetDock(seek, Dock.Top);
         seek.Margin = new Thickness(0, 0, 0, 4);
         layout.Children.Add(seek);
+        DockPanel.SetDock(top, Dock.Top);
+        top.Margin = new Thickness(4, 1, 4, 4);
+        layout.Children.Insert(1, top);
         layout.Children.Add(grid);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);

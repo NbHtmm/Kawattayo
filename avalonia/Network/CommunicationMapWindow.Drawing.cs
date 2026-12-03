@@ -285,6 +285,7 @@ internal sealed partial class CommunicationMapWindow
         ApplyMockAppearance(button, node, name, ref label);
         bool movable = !_showingReplay && !_preferencesBlocked;
         AutomationProperties.SetName(button, label);
+        AutomationProperties.SetAutomationId(button, "MapTopologyNode");
         string tip = label;
         if (counts.Length != 0) tip += "\n" + summaryText;
         if (movable) tip += _placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動";

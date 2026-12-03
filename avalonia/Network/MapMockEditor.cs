@@ -39,6 +39,7 @@ internal sealed class MapMockEditor
     private readonly TextBox _next = new() { Text = MapMockRules.Initial, MaxLength = 40 };
     private readonly ListBox _rules = new() { MinHeight = 82, MaxHeight = 145 };
     private readonly StackPanel _configuration = new();
+    private readonly Grid _layout = new() { ColumnDefinitions = new("1.05*,6,1*"), IsVisible = false };
     private readonly StackPanel _replace = new() { IsVisible = false };
     private Action? _applyReplacement;
     private readonly Button _start;
@@ -95,32 +96,35 @@ internal sealed class MapMockEditor
     private Control BuildBody()
     {
         var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Children = { _start, _stop, _status } };
-        var top = Panel(Heading("模擬構成"), Text("観測した IP・ポートは参照用です。この PC の試験用ループバックでのみ待ち受けます。"), actions, _replace);
+        var top = Panel(actions, Text("観測した IP・ポートは参照用です。模擬はこの PC 内だけで動きます。"), _replace);
         DockPanel.SetDock(top, Dock.Top);
         var examples = Panel(Heading("観測した受信"), Text("メッセージを選ぶと、受信先をまたいだ実例を確認できます。"),
             _messageGroups, _incoming, _preview,
             ButtonOf("この受信から要求を作る", "MapMockUseRequest", UseRequest),
             Labelled("返信候補（逆方向・2秒以内。確認してから使用）", _replies),
-            ButtonOf("候補を応答欄へコピー", "MapMockUseReply", UseCandidate),
-            Heading("登録済みルール"), _rules,
-            ButtonOf("選択したルールを削除", "MapMockRemoveRule", RemoveRule));
+            ButtonOf("候補を応答欄へコピー", "MapMockUseReply", UseCandidate));
         var addPorts = new WrapPanel { ItemSpacing = 6, Children =
         {
             ButtonOf("TCP 口を追加", "MapMockAddTcp", () => AddManualPort("TCP")),
             ButtonOf("UDP 口を追加", "MapMockAddUdp", () => AddManualPort("UDP"))
         } };
-        var editor = Panel(Heading("受信口"), _name, _ports, addPorts,
-            Heading("応答ルール"), Labelled("適用範囲", _scope), _receivePort, new WrapPanel { ItemSpacing = 5, Children = { _peerAddress, _peerPort } },
+        var editor = Panel(Heading("1. 受信口"), _name, _ports, addPorts,
+            Heading("2. 応答ルール"), Labelled("適用範囲", _scope), _receivePort, new WrapPanel { ItemSpacing = 5, Children = { _peerAddress, _peerPort } },
             Labelled("要求（?? は任意の1バイト）", _pattern), Labelled("応答（16進）", _reply),
-            StateFields(), _add);
+            StateFields(), _add, Heading("登録済みルール"), _rules,
+            ButtonOf("選択したルールを削除", "MapMockRemoveRule", RemoveRule));
         _configuration.Children.Add(editor);
-        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("1.1*,1*") };
-        var left = ScrollCard(examples, new Thickness(0, 0, 4, 0));
-        var right = ScrollCard(_configuration, new Thickness(4, 0, 0, 0));
-        Grid.SetColumn(right, 1);
-        split.Children.Add(left);
-        split.Children.Add(right);
-        return new DockPanel { Margin = new Thickness(9), Children = { top, split } };
+        var left = ScrollCard(examples, default);
+        var right = ScrollCard(_configuration, default);
+        var divider = new GridSplitter { ResizeDirection = GridResizeDirection.Columns,
+            ResizeBehavior = GridResizeBehavior.PreviousAndNext, Background = Brushes.Transparent };
+        ToolTip.SetTip(divider, "ドラッグして観測例と編集欄の幅を調整");
+        Grid.SetColumn(divider, 1);
+        Grid.SetColumn(right, 2);
+        _layout.Children.Add(left);
+        _layout.Children.Add(divider);
+        _layout.Children.Add(right);
+        return new DockPanel { Margin = new Thickness(9), Children = { top, _layout } };
     }
 
     private Control StateFields()
@@ -170,6 +174,7 @@ internal sealed class MapMockEditor
     internal void Open(MapNode node, MapReplayRow[] rows, CaptureMessageCatalog? catalog)
     {
         HasDraft = true;
+        _layout.IsVisible = true;
         _records = rows;
         _catalog = catalog;
         _name.Text = node.Name;

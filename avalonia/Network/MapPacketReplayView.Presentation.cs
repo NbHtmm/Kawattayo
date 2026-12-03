@@ -179,9 +179,11 @@ internal sealed partial class MapPacketReplayView
         AutomationProperties.SetAutomationId(_decodedTitle, "MapReplayDecodedTitle");
         _decodeHeading.Children.Add(_decodedTitle);
         _decodeHeading.Children.Add(CaptionRow(TableRow(DecodeColumns, ["フィールド", "値"], header: true)));
-        DockPanel.SetDock(_decodeHeading, Dock.Top);
+        var header = new StackPanel { Spacing = 4, Children = { _reloadMessages, _decodeHeading } };
+        _reloadMessages.HorizontalAlignment = HorizontalAlignment.Left;
+        DockPanel.SetDock(header, Dock.Top);
         _decodeScroll.Content = _decoded;
-        return new DockPanel { Children = { _decodeHeading, _decodeScroll } };
+        return new DockPanel { Children = { header, _decodeScroll } };
     }
 
     /// @brief 未選択や一致しない理由で以前のパケットの結果を置き換える。

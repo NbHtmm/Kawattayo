@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -77,13 +78,43 @@ internal sealed partial class CommunicationMapWindow
         _groups.SelectedIndex = Math.Max(0, Array.IndexOf(names, selected));
     }
 
-    private void NewGroup()
+    /// @brief 作成する時だけ入力欄を出し、プロセス一覧のための場所を残す。
+    private Control BuildSetControls()
+    {
+        AutomationProperties.SetAutomationId(_groups, "MapDisplaySets");
+        _groups.MinWidth = 0;
+        _groups.HorizontalAlignment = HorizontalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(_groupName, "MapDisplaySetName");
+        var menu = new Flyout();
+        var create = ActionButton("作成", () =>
+        {
+            // 入力が不足していれば、同じ欄で修正できるように残す。
+            if (NewGroup())
+            {
+                menu.Hide();
+            }
+        });
+        AutomationProperties.SetAutomationId(create, "MapCreateDisplaySet");
+        var validation = Hint("表示セット名を入力してください。");
+        validation.IsVisible = false;
+        create.Click += (_, _) => validation.IsVisible =
+            string.IsNullOrWhiteSpace(_groupName.Text) && menu.IsOpen;
+        menu.Opening += (_, _) => validation.IsVisible = false;
+        menu.Content = new StackPanel { Spacing = 6,
+            Children = { SectionTitle("新しい表示セット"), _groupName, validation, create } };
+        var button = new Button { Content = "新規セット…", Flyout = menu, IsEnabled = !_preferencesBlocked };
+        AutomationProperties.SetAutomationId(button, "MapNewDisplaySet");
+        return new StackPanel { Spacing = 4, Children = { SectionTitle("表示セット"), _groups, button } };
+    }
+
+    /// @brief 名前を登録し、作ったセットをその場で選ぶ。
+    private bool NewGroup()
     {
         string name = _groupName.Text?.Trim() ?? "";
         if (name.Length == 0 || name == "（プロセスを選択）")
         {
             _status.Text = "新しい表示セット名を入力してください。";
-            return;
+            return false;
         }
         if (_preferences.Groups.TryAdd(name, []))
         {
@@ -91,6 +122,7 @@ internal sealed partial class CommunicationMapWindow
         }
         ReloadGroups(name);
         _groupName.Text = "";
+        return true;
     }
 
     private void OpenGroupMenu(Button box, string member)

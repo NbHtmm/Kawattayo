@@ -15,7 +15,9 @@ function Read-SctCaseLedger([string]$Path) {
 }
 
 function Get-SctAutomaticDesktopCases($Ledger) {
-    @($Ledger.Keys | Where-Object { $Ledger[$_] -eq '自動' -and $_ -match '^SCT-(GUI|TW|PERSIST|HOOK)-' } | Sort-Object)
+    @($Ledger.Keys | Where-Object {
+        $Ledger[$_] -eq '自動' -and ($_ -match '^SCT-(GUI|TW|PERSIST|HOOK)-' -or ($_ -match '^SCT-MAP-' -and $_ -ne 'SCT-MAP-001'))
+    } | Sort-Object)
 }
 
 function Assert-SctRunMatchesLedger($Ledger,$Results) {

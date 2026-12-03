@@ -20,8 +20,8 @@ internal sealed partial class CommunicationMapWindow
     private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
     private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
     private readonly CheckBox _captureOwners = new() { Content = "ETWも記録する（EXEとの照合）" };
-    private readonly TextBlock _replayZoomLabel = Label("100%");
-    private readonly Expander _captureOptions = new() { Header = "キャプチャ設定" };
+    private readonly Button _captureOptions = new() { Content = "記録設定…" };
+    private readonly Button _recordingMenu = new() { Content = "記録を開く ▾" };
     private readonly MapPacketReplayView _packetReplay;
     private Control? _liveToolbar;
     private Action<bool>? _setReplayPanelLayout;
@@ -31,7 +31,7 @@ internal sealed partial class CommunicationMapWindow
     private bool _openingRecording;
 
     /// @brief ライブ画面と再生画面で操作バーを共有する。
-    private Control BuildCaptureCommands()
+    private Control BuildCaptureCommands(Control liveToolbar)
     {
         AutomationProperties.SetAutomationId(_captureStart, "MapCaptureAll");
         AutomationProperties.SetAutomationId(_captureStop, "MapCaptureStop");
@@ -44,44 +44,55 @@ internal sealed partial class CommunicationMapWindow
         ToolTip.SetTip(_captureStart, "管理者権限で、このPCの観測可能なパケットを記録します。通信本文が含まれる場合があります。");
         _captureStart.Click += async (_, _) => await StartFullCapture(WindowsCommandRunner.Shared,
             Path.Combine(AppContext.BaseDirectory, "captures"));
-        var zoomOut = ActionButton("−", () => SetZoom(_zoom / 1.15));
-        var zoomIn = ActionButton("＋", () => SetZoom(_zoom * 1.15));
-        ToolTip.SetTip(zoomOut, "トポロジーを縮小");
-        ToolTip.SetTip(zoomIn, "トポロジーを拡大");
-        _replayZoomLabel.VerticalAlignment = VerticalAlignment.Center;
-        _packetReplay.Toolbar.Children.Add(new StackPanel
+        var fileMenu = new Flyout { Content = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 5,
-            Children = { zoomOut, _replayZoomLabel, zoomIn, ActionButton("全体表示", FitMap) }
-        });
+            Spacing = 5, Children = { _captureOpen, _captureFolders }
+        } };
+        _recordingMenu.Flyout = fileMenu;
+        AutomationProperties.SetAutomationId(_recordingMenu, "MapRecordingMenu");
+        AutomationProperties.SetAutomationId(_captureFolders, "MapReplayOpenFolders");
+        AutomationProperties.SetAutomationId(_captureOptions, "MapCaptureOptions");
+        AutomationProperties.SetAutomationId(_captureMinutes, "MapCaptureMinutes");
+        AutomationProperties.SetAutomationId(_captureSize, "MapCaptureSize");
+        AutomationProperties.SetAutomationId(_captureStatus, "MapCaptureStatus");
+        _captureStop.Classes.Add("map-accent");
         _captureStop.Click += (_, _) => RequestCaptureStop();
-        _captureOpen.Click += async (_, _) => await OpenPacketRecording();
-        _captureFolders.Click += async (_, _) => await OpenPacketRecording(folders: true);
+        _captureOpen.Click += async (_, _) => { fileMenu.Hide(); await OpenPacketRecording(); };
+        _captureFolders.Click += async (_, _) => { fileMenu.Hide(); await OpenPacketRecording(folders: true); };
         _captureSwitch.Click += (_, _) => SetReplayVisible(!_showingReplay);
 
-        var commands = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(8, 6) };
-        foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOpen, _captureFolders, _captureSwitch,
-                     _captureOptions })
+        var commands = new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Margin = new Thickness(8, 6) };
+        foreach (var item in new Control[] { _captureMode, _captureStart, _captureStop, _captureOptions, _recordingMenu, _captureSwitch })
         {
             item.VerticalAlignment = VerticalAlignment.Center;
             commands.Children.Add(item);
         }
 
+        _captureStatus.Margin = new Thickness(8, 2, 8, 6);
+        _captureOptions.Flyout = BuildCaptureOptions();
+        return new StackPanel { Spacing = 4, Children = { Card(commands), liveToolbar, _captureStatus } };
+    }
+
+    private Flyout BuildCaptureOptions()
+    {
         var limits = new WrapPanel { ItemSpacing = 8, LineSpacing = 5, Margin = new Thickness(0, 4) };
-        foreach (var item in new Control[] { Label("上限"), _captureMinutes, Label("分"), _captureSize,
-                     Label("MiB（空欄で上限なし）"), _captureOwners })
+        foreach (var item in new Control[] { Label("時間上限"), _captureMinutes, Label("分"), Label("容量上限"), _captureSize, Label("MiB") })
         {
             item.VerticalAlignment = VerticalAlignment.Center;
             limits.Children.Add(item);
         }
-        _captureOptions.Content = new StackPanel { Children =
+        var close = new Button { Content = "閉じる" };
+        AutomationProperties.SetAutomationId(close, "MapCaptureOptionsClose");
+        var options = new Flyout { Content = new StackPanel
         {
-            Hint("管理者権限が必要です。許可された環境でのみ取得してください。記録に通信本文や機密情報が含まれる場合があります。"),
-            limits
+            MaxWidth = 360, Spacing = 7, Children =
+            {
+                SectionTitle("キャプチャの記録設定"), limits, Hint("空欄にした項目は上限なし"), _captureOwners,
+                Hint("管理者権限が必要です。許可された環境でのみ取得してください。記録に通信本文や機密情報が含まれる場合があります。"), close
+            }
         } };
-        _captureStatus.Margin = new Thickness(8, 2, 8, 6);
-        _packetReplay.Toolbar.Margin = new Thickness(8, 0, 8, 6);
-        return Card(new StackPanel { Children = { commands, _packetReplay.Toolbar, _captureStatus } });
+        close.Click += (_, _) => options.Hide();
+        return options;
     }
 
     /// @brief ライブの選択・ズームを残したまま、同じウィンドウの表示だけ切り替える。
@@ -122,7 +133,8 @@ internal sealed partial class CommunicationMapWindow
     {
         _captureStage = stage;
         bool idle = stage == CaptureStage.Idle && !_openingRecording;
-        _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureFolders.IsEnabled = _captureOptions.IsEnabled = idle;
+        _captureStart.IsEnabled = _captureOpen.IsEnabled = _captureFolders.IsEnabled = _captureOptions.IsEnabled =
+            _recordingMenu.IsEnabled = idle;
         _captureStop.IsEnabled = stage == CaptureStage.Recording;
         _captureSwitch.IsEnabled = idle && _packetReplay.HasRecording;
         _captureSwitch.IsVisible = _packetReplay.HasRecording;
@@ -201,11 +213,11 @@ internal sealed partial class CommunicationMapWindow
         }
         catch (ArgumentException e)
         {
-            _captureOptions.IsExpanded = true;
+            _captureOptions.Flyout?.ShowAt(_captureOptions);
             SetCaptureStatus(e.Message);
             return;
         }
-        _captureOptions.IsExpanded = false;
+        _captureOptions.Flyout?.Hide();
         SetReplayVisible(false);
         SetCaptureState(CaptureStage.Starting);
         SetCaptureStatus("記録を開始しています…");

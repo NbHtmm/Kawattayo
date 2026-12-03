@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Presenters;
@@ -150,15 +151,22 @@ internal sealed partial class CommunicationMapWindow
             new StackPanel { Spacing = 2, Children = {
                 new TextBlock { Text = item.DisplayName, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
                 Hint($"PID {item.Process.Pid}") } });
-        var pane = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new Thickness(10) };
-        SetRow(pane, SectionTitle("プロセス"), 0);
+        var pane = new Grid { RowDefinitions = new("Auto,Auto,Auto,Auto,*,Auto"), Margin = new Thickness(10) };
+        SetRow(pane, BuildSetControls(), 0);
+        var processes = SectionTitle("プロセス");
+        processes.Margin = new Thickness(0, 12, 0, 0);
+        SetRow(pane, processes, 1);
         _search.Width = double.NaN;
-        _search.Margin = new Thickness(0, 8, 0, 6);
-        SetRow(pane, _search, 1);
-        SetRow(pane, _processList, 2);
+        _search.Margin = new Thickness(0, 4, 0, 6);
+        SetRow(pane, _search, 2);
+        var filters = new WrapPanel { ItemSpacing = 5, Children = { _udpToggle, _externalToggle } };
+        AutomationProperties.SetAutomationId(_udpToggle, "MapIncludeUdp");
+        AutomationProperties.SetAutomationId(_externalToggle, "MapIncludeExternal");
+        SetRow(pane, filters, 3);
+        SetRow(pane, _processList, 4);
         _dropTarget.Classes.Add("map-muted");
         _dropTarget.Margin = new Thickness(0, 6, 0, 0);
-        SetRow(pane, _dropTarget, 3);
+        SetRow(pane, _dropTarget, 5);
         return Card(pane);
     }
 
@@ -219,12 +227,16 @@ internal sealed partial class CommunicationMapWindow
         _updateScopeHeadings = () =>
         {
             UpdateScopes();
+            // 再生トポロジーではライブの手動配置を変更しない。
+            if (_replaySensitiveArrangement is { } arrange)
+            {
+                arrange.IsVisible = !_showingReplay;
+            }
             legend.IsVisible = !_showingReplay;
             replayLegend.IsVisible = _showingReplay;
         };
         var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
-        var heading = new StackPanel { Margin = new Thickness(10, 6), Spacing = 2,
-            Children = { SectionTitle("接続トポロジー"), _mapCount } };
+        var heading = BuildGraphHeader();
         _mapCount.Classes.Add("map-muted");
         SetRow(panel, heading, 0);
         SetRow(panel, view, 1);
@@ -233,6 +245,33 @@ internal sealed partial class CommunicationMapWindow
         return Card(panel);
     }
 
+    /// @brief ライブ・再生で同じ図の操作位置を使い、選択した箱に対する操作だけを表示する。
+    private Control BuildGraphHeader()
+    {
+        var zoomOut = ActionButton("−", () => SetZoom(_zoom / 1.15));
+        var zoomIn = ActionButton("＋", () => SetZoom(_zoom * 1.15));
+        AutomationProperties.SetAutomationId(zoomOut, "MapZoomOut");
+        AutomationProperties.SetAutomationId(zoomIn, "MapZoomIn");
+        AutomationProperties.SetAutomationId(_zoomLabel, "MapZoomPercent");
+        ToolTip.SetTip(zoomOut, "縮小（Ctrl＋ホイール）");
+        ToolTip.SetTip(zoomIn, "拡大（Ctrl＋ホイール）");
+        var actual = ActionButton("等倍", () => SetZoom(1));
+        AutomationProperties.SetAutomationId(actual, "MapZoomActual");
+        var fit = ActionButton("全体表示", FitMap);
+        AutomationProperties.SetAutomationId(fit, "MapZoomFit");
+        var arrange = ActionButton("再整列", ResetMapArrangement);
+        _replaySensitiveArrangement = arrange;
+        _createMock = ActionButton("この箱から模擬を作る", CreateMockFromSelection);
+        _createMock.IsVisible = false;
+        AutomationProperties.SetAutomationId(_createMock, "MapMockFromNode");
+        return new WrapPanel
+        {
+            Margin = new Thickness(10, 5), ItemSpacing = 8, LineSpacing = 4,
+            Children = { SectionTitle("接続トポロジー"), zoomOut, _zoomLabel, zoomIn, actual, fit, arrange, _createMock, _mapCount }
+        };
+    }
+
+    private Control? _replaySensitiveArrangement;
     private readonly ColumnDefinition _localScopeColumn = new(GridLength.Star);
     private MapDotGrid? _scopeBackdrop;
     private int _externalZoneStart;

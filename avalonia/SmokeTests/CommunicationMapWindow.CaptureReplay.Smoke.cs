@@ -163,8 +163,7 @@ internal sealed partial class CommunicationMapWindow
 
     private T FindReplayControl<T>(string id) where T : Control
     {
-        var replayControls = _packetReplay.Body.GetVisualDescendants()
-            .Concat(_packetReplay.Toolbar.GetVisualDescendants());
+        var replayControls = _packetReplay.Body.GetVisualDescendants();
         return replayControls.OfType<T>().Single(control => AutomationProperties.GetAutomationId(control) == id);
     }
 

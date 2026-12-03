@@ -92,6 +92,7 @@ internal sealed partial class CommunicationMapWindow : Window
     private Control BuildBody()
     {
         var pause = ActionButton("表示を一時停止", () => { });
+        AutomationProperties.SetAutomationId(pause, "MapPauseDisplay");
         pause.Click += async (_, _) =>
         {
             _paused = !_paused;
@@ -116,19 +117,13 @@ internal sealed partial class CommunicationMapWindow : Window
             Render(true);
         };
         AutomationProperties.SetAutomationId(_search, "MapProcessSearch");
-        var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 6, 4, 3) };
         var observe = ObservationButton();
-        observe.Classes.Add("map-accent");
-        foreach (var control in new Control[] { _observationBadge, observe, pause,
-                     ActionButton("再整列", ResetMapArrangement), _externalToggle, _udpToggle,
-                     ActionButton("−", () => SetZoom(_zoom / 1.15)), _zoomLabel,
-                     ActionButton("＋", () => SetZoom(_zoom * 1.15)), ActionButton("等倍", () => SetZoom(1)),
-                     ActionButton("全体表示", FitMap),
-                     _groups, _groupName, ActionButton("表示セット作成", NewGroup) })
+        var toolbar = new WrapPanel
         {
-            control.Margin = new Thickness(0, 0, 6, 4);
-            toolbar.Children.Add(control);
-        }
+            ItemSpacing = 8, LineSpacing = 4, Margin = new Thickness(8, 6),
+            Children = { SectionTitle("接続状態"), _observationBadge, observe, pause }
+        };
+        AutomationProperties.SetAutomationId(toolbar, "MapLiveCommands");
         _search.TextChanged += (_, _) => FillProcesses();
         _processList.SelectionChanged += (_, _) =>
         {
@@ -157,15 +152,16 @@ internal sealed partial class CommunicationMapWindow : Window
         _gateways.Margin = new Thickness(2, 4, 0, 0);
         _status.Classes.Add("map-muted");
         _status.Margin = new Thickness(2, 2, 0, 5);
-        var panel = new Grid { RowDefinitions = new("Auto,Auto,*,Auto,Auto") };
+        var panel = new Grid { RowDefinitions = new("*,Auto,Auto") };
         _liveToolbar = Card(toolbar);
-        SetRow(panel, _liveToolbar, 0);
-        SetRow(panel, _status, 1);
-        SetRow(panel, split, 2);
-        SetRow(panel, _historyPane, 3);
-        SetRow(panel, _gateways, 4);
+        toolbar.Children.Add(_status);
+        SetRow(panel, split, 0);
+        SetRow(panel, _historyPane, 1);
+        SetRow(panel, _gateways, 2);
         var shell = new Grid { RowDefinitions = new("Auto,*,0,0"), Margin = new Thickness(8, 5, 8, 5) };
-        SetRow(shell, BuildCaptureCommands(), 0);
+        var commands = BuildCaptureCommands(_liveToolbar);
+        commands.Margin = new Thickness(0, 0, 0, 5);
+        SetRow(shell, commands, 0);
         SetRow(shell, panel, 1);
         var replaySplitter = new GridSplitter { ResizeDirection = GridResizeDirection.Rows,
             ResizeBehavior = GridResizeBehavior.PreviousAndNext, IsVisible = false };
