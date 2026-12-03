@@ -253,7 +253,7 @@ internal sealed partial class CommunicationMapWindow
 
     private string NodeDisplayName(MapNode node) =>
         node.Process is { } process ? _preferences.ProcessDisplayName(process) :
-        IsExternal(node) && _preferences.HostNames.TryGetValue(node.Key, out var name) && !string.IsNullOrWhiteSpace(name)
+        HostNameKey(node) is { } key && _preferences.HostNames.TryGetValue(key, out var name) && !string.IsNullOrWhiteSpace(name)
             ? name : node.Name;
 
     /// @brief 監視更新で入力を失わないよう、インスペクターとは別のダイアログで編集する。
@@ -262,8 +262,28 @@ internal sealed partial class CommunicationMapWindow
             "同じパスから起動したすべてのプロセスに適用します。空欄で元の名前に戻ります。")
         : Task.CompletedTask;
 
-    private Task EditHostName(MapNode node) => EditNodeName("外部ホストの表示名", node.Key, node.Name, node.Name,
-        _preferences.HostNames, "同じIPに適用します。空欄にするとIP表示に戻ります。");
+    /// @brief 従来の外部ホスト設定を保ち、所有者不明のノードにも同じIPの名前を適用する。
+    internal static string? HostNameKey(MapNode node)
+    {
+        // IPで識別されるライブ表示の箱だけが対象。プロセス名の設定とは分ける。
+        if (IsExternal(node))
+        {
+            return node.Key;
+        }
+        const string unknown = "unknown:";
+        if (node.Key.StartsWith(unknown, StringComparison.Ordinal))
+        {
+            return "remote:" + node.Key[unknown.Length..];
+        }
+        return null;
+    }
+
+    private Task EditHostName(string key)
+    {
+        string address = key["remote:".Length..];
+        return EditNodeName("IP の表示名", key, address, address,
+            _preferences.HostNames, "同じIPに適用します。空欄にすると元の表示に戻ります。");
+    }
 
     private async Task EditNodeName(string title, string key, string fallbackName, string identity,
         Dictionary<string, string> names, string help)

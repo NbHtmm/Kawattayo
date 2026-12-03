@@ -369,7 +369,8 @@ internal sealed partial class CommunicationMapWindow : Window
                 _processList.SelectedItem = item;
                 return _graph?.Edges.Any(e => e.Server != MapServer.Unknown &&
                     e.LeftNode == e.RightNode && e.LeftPin.Contains("127.0.0.1", StringComparison.Ordinal)) == true &&
-                    _selfPins.Count > 0 && _selfOverlay.Children.Count == 0;
+                    MapPortPresentation.Create(_graph, _bundles).SelfOnly(item.Process.Key).Any() &&
+                    _selfOverlay.Children.Count == 0;
             }
             await Task.Delay(100);
         }

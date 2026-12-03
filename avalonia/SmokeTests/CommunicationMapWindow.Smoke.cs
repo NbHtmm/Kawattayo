@@ -21,7 +21,7 @@ internal sealed partial class CommunicationMapWindow
         _timer.Stop();
         var graph = _graph ?? throw new InvalidOperationException("通信マップを描画できませんでした。");
         var node = graph.Nodes.Single(n => n.Process?.Pid == pid);
-        await VerifySelfHoverForSmoke(node);
+        await VerifySelfSummaryForSmoke(node);
         VerifyLiveCounts(node, listenerPorts.Length, listeners.UdpCount);
         using var client = new TcpClient();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -34,8 +34,12 @@ internal sealed partial class CommunicationMapWindow
         node = _graph!.Nodes.Single(n => n.Process?.Pid == pid);
         VerifyLiveCounts(node, listenerPorts.Length - 1, listeners.UdpCount);
         await VerifyProcessPeerForSmoke(pid, listeners, stop.Token);
-        if (!_lastDrawing!.Boxes[node.Key].Pins.ContainsKey(CommunicationMap.PinKey("TCP", new(IPAddress.Loopback, listenerPorts[0]))))
-            throw new InvalidOperationException("TCP待受が接続後も箱の集計に残っています。");
+        string connected = CommunicationMap.PinKey("TCP", new(IPAddress.Loopback, listenerPorts[0]));
+        if (_lastDrawing!.Boxes[node.Key].Pins.ContainsKey(connected) ||
+            !MapPortPresentation.Create(_graph!, _bundles).SelfOnly(node.Key).Any(pin => pin.Key == connected))
+        {
+            throw new InvalidOperationException("自己接続したTCP待受が「自己通信のみ」に移動しません。");
+        }
 
         void VerifyLiveCounts(MapNode owner, int tcp, int udp)
         {
@@ -229,48 +233,30 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private async Task VerifySelfHoverForSmoke(MapNode node)
+    private async Task VerifySelfSummaryForSmoke(MapNode node)
     {
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-        var edge = _graph!.Edges.First(e => e.LeftNode == node.Key && e.RightNode == node.Key);
-        var key = node.Key + "/" + edge.LeftPin;
-        var dot = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) ==
-            PinText(node, node.Pins.Single(p => p.Key == edge.LeftPin)));
-        if (dot.CornerRadius.TopLeft >= 6 || _selfOverlay.Children.Count != 0)
-            throw new InvalidOperationException("自プロセスのピンの形または通常時の線の表示が正しくありません。");
-
-        var center = _selfPins[key].Center;
-        var pointer = new Pointer(44, PointerType.Mouse, true);
-        Move(dot, new(center.X, center.Y));
-        var line = _selfOverlay.Children.OfType<Polyline>().FirstOrDefault();
-        if (line is null || line.IsHitTestVisible)
-            throw new InvalidOperationException("自プロセスのピンにマウスを重ねても線が表示されません。");
-
-        var source = node.Pins.Single(p => p.Key == edge.LeftPin).Endpoint;
-        var destination = node.Pins.Single(p => p.Key == edge.RightPin).Endpoint;
-        var traffic = new MapTraffic(DateTimeOffset.UtcNow, node.Process!.Pid, edge.Protocol, source, destination, true, 8);
-        _recentTraffic.Add(traffic);
-        try
+        var ports = MapPortPresentation.Create(_graph!, _bundles).SelfOnly(node.Key).ToArray();
+        if (ports.Length == 0 || ports.Any(pin => _lastDrawing!.Boxes[node.Key].Pins.ContainsKey(pin.Key)))
         {
-            Render();
-            if (_graph!.Edges.Single(e => e.Key == edge.Key).Data == edge.Data || !_canvas.Children.Contains(dot))
-                throw new InvalidOperationException("自己通信の状態変化だけでピンが描き直されたか、状態が反映されません。");
+            throw new InvalidOperationException("自己通信専用ポートが箱の外にピンとして残っています。");
         }
-        finally
+        var box = _canvas.Children.OfType<Button>().Single(b => AutomationProperties.GetName(b) == $"{node.Name} / PID {node.Process!.Pid}");
+        if (box.Content is not StackPanel stack || !stack.Children.OfType<TextBlock>()
+                .Any(text => AutomationProperties.GetAutomationId(text) == "MapSelfPortSummary"))
         {
-            _recentTraffic.Remove(traffic);
+            throw new InvalidOperationException("箱に自己通信ポート数が表示されません。");
         }
-
-        Render(true);
-        if (!ReferenceEquals(line, _selfOverlay.Children.FirstOrDefault()))
-            throw new InvalidOperationException("監視更新でホバー中の通信線が消えるか描き直されます。");
-
-        Move(_canvas, new(3, 3));
-        if (_selfOverlay.Children.Count != 0)
-            throw new InvalidOperationException("ピンから離れても自プロセスの通信線が残っています。");
-
-        void Move(Control target, Point canvasPosition) => target.RaiseEvent(new PointerEventArgs(PointerMovedEvent,
-            target, pointer, this, _canvas.TranslatePoint(canvasPosition, this)!.Value, 1, new PointerPointProperties(), KeyModifiers.None));
+        Select(node.Key);
+        var group = _details.Children.OfType<Expander>().Single(e => Equals(e.Header, $"自己通信のみ ({ports.Length})"));
+        group.IsExpanded = true;
+        var pin = ((StackPanel)group.Content!).Children.OfType<Button>().First();
+        pin.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if (!_details.Children.OfType<Button>().Any(b => Equals(AutomationProperties.GetAutomationId(b), "MapCaptureSelectedPin")) ||
+            _selected != PinSelection(node, ports.OrderBy(p => p.Protocol).ThenBy(p => p.Endpoint.Port).First()))
+        {
+            throw new InvalidOperationException("集約された端点の詳細を確認できません。");
+        }
     }
 
     /// @brief 保存操作の中核を実画面で呼び、セット切替・未検出・配線集約・ズームをまとめて確認する。
@@ -386,7 +372,7 @@ internal sealed partial class CommunicationMapWindow
             try
             {
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-                var form = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+                var form = (StackPanel)((DockPanel)dialog.Content!).Children.OfType<ScrollViewer>().Single().Content!;
                 var targets = (StackPanel)form.Children.OfType<ScrollViewer>().Single().Content!;
                 var choices = targets.Children.OfType<CheckBox>().ToArray();
                 if (choices.Length != count || choices.Any(box => !(box.Content?.ToString()?.Contains(expected, StringComparison.Ordinal) ?? false)))
@@ -419,7 +405,7 @@ internal sealed partial class CommunicationMapWindow
         try
         {
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            var form = (StackPanel)((ScrollViewer)dialog.Content!).Content!;
+            var form = (StackPanel)((DockPanel)dialog.Content!).Children.OfType<ScrollViewer>().Single().Content!;
             var targets = (StackPanel)form.Children.OfType<ScrollViewer>().Single().Content!;
             var choices = targets.Children.OfType<CheckBox>().ToArray();
             var values = choices.Select(c => c.Content?.ToString() ?? "").ToArray();
@@ -445,6 +431,27 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
+    /// @brief IP名をダイアログで保存し、同じIPの所有者不明ノードからも参照できることを確認する。
+    private async Task VerifyIpNameForSmoke(string hostKey)
+    {
+        var rename = _details.Children.OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "MapRenameHost");
+        rename.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var desktop = (Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
+        var dialog = desktop.Windows.Single(w => w.Title == "IP の表示名");
+        var form = (StackPanel)dialog.Content!;
+        form.Children.OfType<TextBox>().Single().Text = "試験用ホスト";
+        ((StackPanel)form.Children[^1]).Children.OfType<Button>().Single(b => Equals(b.Content, "保存"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var saved = CommunicationMapSettings.Load(OrganizationPath);
+        string ip = hostKey["remote:".Length..];
+        var unknown = new MapNode("unknown:" + ip, "所有者不明", null, []);
+        if (saved.HostNames.GetValueOrDefault(hostKey) != "試験用ホスト" || NodeDisplayName(unknown) != "試験用ホスト")
+        {
+            throw new InvalidOperationException("IPの表示名が保存されないか、所有者不明の箱に反映されません。");
+        }
+    }
+
     private async Task VerifyMovableMapPeersForSmoke(MapProcess peer, string group)
     {
         var snapshot = _snapshot!;
@@ -452,7 +459,7 @@ internal sealed partial class CommunicationMapWindow
         Select(host);
         if (!_details.Children.OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "MapRenameHost"))
             throw new InvalidOperationException("外部ホストの名前を編集するボタンがありません。");
-        _preferences.HostNames[host] = "試験用ホスト";
+        await VerifyIpNameForSmoke(host);
         _preferences.Groups[group] = _preferences.Groups[group].Where(path => path != peer.Path).ToArray();
         Render(true, reset: true);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);

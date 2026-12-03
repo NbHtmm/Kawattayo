@@ -138,7 +138,7 @@ internal sealed partial class DesktopWindow
         var command = tool.ContextMenu!.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "通信マップ"));
         command.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
         Require(_communicationMap is { IsVisible: true } && IsVisible, "通信マップを独立画面で開く");
-        Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際のTCP接続をピンに配線");
+        Require(await _communicationMap!.VerifyLoopbackForSmoke(Environment.ProcessId, timeout.Token), "実際の自己TCP接続を箱に集約");
         await _communicationMap.VerifyDensePinsForSmoke(Environment.ProcessId, listeners,
             Path.Combine(fixture, "communication-map-dense.png"));
         _communicationMap.Close();

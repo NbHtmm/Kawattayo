@@ -45,6 +45,11 @@ internal sealed partial class CommunicationMapWindow
         foreach (var edge in SelfEdges(graph))
         {
             var box = drawing.Boxes[edge.LeftNode];
+            // 自己通信専用として集約したピンには、ホバー配線を作らない。
+            if (!box.Pins.ContainsKey(edge.LeftPin) || !box.Pins.ContainsKey(edge.RightPin))
+            {
+                continue;
+            }
             var wire = new SelfWire(edge.Protocol, edge.Key, ToCanvasPoints(CommunicationRoutes.SelfLinkRoute(box, edge.LeftPin, edge.RightPin)));
             Add(edge.LeftPin);
             if (edge.RightPin != edge.LeftPin) Add(edge.RightPin);

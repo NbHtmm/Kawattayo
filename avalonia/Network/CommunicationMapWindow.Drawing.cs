@@ -43,12 +43,17 @@ internal sealed partial class CommunicationMapWindow
         Dictionary<string, MapPoint>? positions, Dictionary<string, MapBoxSize>? sizes)
     {
         sizes ??= new(StringComparer.Ordinal);
-        var ports = MapPortPresentation.Create(graph, _bundles);
+        var ports = MapPortPresentation.Create(graph, _bundles, keepSelfPins: _showingReplay);
         foreach (var node in ports.Diagram.Nodes)
         {
-            if (!ports.Inactive(node.Key).Any()) continue;
+            int summaries = (ports.Inactive(node.Key).Any() ? 1 : 0) + (ports.SelfOnly(node.Key).Any() ? 1 : 0);
+            // 件数表示を2行追加する場合も、名前とPIDを押しつぶさない。
+            if (summaries == 0)
+            {
+                continue;
+            }
             var size = sizes.GetValueOrDefault(node.Key, new MapBoxSize(138, 60));
-            sizes[node.Key] = new(Math.Max(size.Width, 208), Math.Max(size.Height, 86));
+            sizes[node.Key] = new(Math.Max(size.Width, 208), Math.Max(size.Height, 72 + 14 * summaries));
         }
         var normal = WithoutSelfLinks(ports.Diagram);
         return CommunicationRoutes.Route(normal, layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
@@ -59,7 +64,7 @@ internal sealed partial class CommunicationMapWindow
     {
         if (_mapDrag is not null) return;
         _lastDrawing = drawing;
-        var ports = MapPortPresentation.Create(graph, _bundles);
+        var ports = MapPortPresentation.Create(graph, _bundles, keepSelfPins: _showingReplay);
         _canvas.Children.Clear();
         _displayRoutes.Clear();
         _edgeHits.Clear();
@@ -112,7 +117,7 @@ internal sealed partial class CommunicationMapWindow
         _canvas.Children.Add(_selfOverlay);
         foreach (var node in ports.Diagram.Nodes)
         {
-            DrawNode(node, drawing.Boxes[node.Key], ports.Inactive(node.Key), graph.Omitted != 0);
+            DrawNode(node, drawing.Boxes[node.Key], ports, graph.Omitted != 0);
         }
         RefreshSelfWireActivity(graph);
         UpdateTraceOverlay();
@@ -220,7 +225,7 @@ internal sealed partial class CommunicationMapWindow
         AddAt(pin + offset, label);
     }
 
-    private void DrawNode(MapNode node, MapBox box, IEnumerable<MapPin> inactive, bool hasOmissions)
+    private void DrawNode(MapNode node, MapBox box, MapPortPresentation ports, bool hasOmissions)
     {
         string displayName = _showingReplay ? node.Name : NodeDisplayName(node);
         string? mockName = !_showingReplay && node.Process is { } owner ? _mockEditor?.MockName(owner) : null;
@@ -244,18 +249,19 @@ internal sealed partial class CommunicationMapWindow
             processId.TextWrapping = TextWrapping.NoWrap;
             content = new StackPanel { Spacing = 2, Children = { name, processId } };
         }
-        string counts = string.Join(" / ", inactive.GroupBy(pin => pin.Protocol).OrderBy(group => group.Key)
-            .Select(group => $"{group.Key} {group.Select(pin => pin.Endpoint.Port).Distinct().Count()}"));
-        string summaryText = hasOmissions ? $"線未表示: {counts}" : $"未接続・未観測: {counts}";
-        if (counts.Length != 0)
+        var summaries = new[]
         {
-            var summary = Hint(summaryText);
-            summary.FontSize = 11;
-            summary.TextWrapping = TextWrapping.NoWrap;
-            AutomationProperties.SetAutomationId(summary, "MapInactivePortSummary");
-            if (content is StackPanel stack) stack.Children.Add(summary);
-            else content = new StackPanel { Spacing = 2, Children = { content, summary } };
-            ToolTip.SetTip(summary, "待受・バインド済みで、図に対応する通信線がないポートです。");
+            MakePortSummary(ports.Inactive(node.Key), hasOmissions ? "線未表示" : "未接続・未観測",
+                "MapInactivePortSummary", "図に対応する通信線がないポートです。"),
+            MakePortSummary(ports.SelfOnly(node.Key), "自己通信のみ", "MapSelfPortSummary",
+                "同じプロセス内だけで通信するポートです。箱を選ぶと詳細を確認できます。")
+        }.OfType<TextBlock>().ToArray();
+        // ピンを増やさず、プロトコル別の件数を箱の中に表示する。
+        if (summaries.Length != 0)
+        {
+            var stack = content as StackPanel ?? new StackPanel { Spacing = 2, Children = { content } };
+            stack.Children.AddRange(summaries);
+            content = stack;
         }
         var button = new Button
         {
@@ -287,7 +293,10 @@ internal sealed partial class CommunicationMapWindow
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, "MapTopologyNode");
         string tip = label;
-        if (counts.Length != 0) tip += "\n" + summaryText;
+        foreach (var summary in summaries)
+        {
+            tip += "\n" + summary.Text;
+        }
         if (movable) tip += _placementKeys.ContainsKey(node.Key) ? "\nドラッグして配置を変更" : "\nドラッグして一時的に移動";
         ToolTip.SetTip(button, tip);
         button.Click += (_, _) =>
@@ -367,6 +376,24 @@ internal sealed partial class CommunicationMapWindow
             dot.Click += (_, _) => Select(key);
             AddAt(new Point(position.Point.X - 6, position.Point.Y - 6), dot);
         }
+    }
+
+    /// @brief 非表示ポートの件数を既存の箱に収まる短い書式で返す。
+    private static TextBlock? MakePortSummary(IEnumerable<MapPin> pins, string title, string id, string help)
+    {
+        string counts = string.Join(" / ", pins.GroupBy(pin => pin.Protocol).OrderBy(group => group.Key)
+            .Select(group => $"{group.Key} {group.Select(pin => pin.Endpoint.Port).Distinct().Count()}"));
+        // 該当するポートがない分類は、空の行を表示しない。
+        if (counts.Length == 0)
+        {
+            return null;
+        }
+        var summary = Hint($"{title}: {counts}");
+        summary.FontSize = 11;
+        summary.TextWrapping = TextWrapping.NoWrap;
+        AutomationProperties.SetAutomationId(summary, id);
+        ToolTip.SetTip(summary, help);
+        return summary;
     }
 
     // 上下に並ぶ別名は隣のピンへ被せない。全文はツールチップとインスペクターに残る。
@@ -476,17 +503,18 @@ internal sealed partial class CommunicationMapWindow
             _details.Children.Add(ActionButton("表示セットから外す", () => UpdateGroup(missing, remove: true)));
             return;
         }
-        if (IsExternal(node))
+        // 同一PCで所有プロセスが不明な場合も、IPをキーに名前を設定できる。
+        if (HostNameKey(node) is { } hostKey)
         {
-            _details.Children.Add(new SelectableTextBlock { Text = node.Name });
+            _details.Children.Add(new SelectableTextBlock { Text = hostKey["remote:".Length..] });
             if (node.Key == _selected)
             {
-                var rename = new Button { Content = "外部ホストの表示名を変更", IsEnabled = !_preferencesBlocked };
+                var rename = new Button { Content = "IP の表示名を変更", IsEnabled = !_preferencesBlocked };
                 AutomationProperties.SetAutomationId(rename, "MapRenameHost");
-                rename.Click += async (_, _) => await EditHostName(node);
+                rename.Click += async (_, _) => await EditHostName(hostKey);
                 _details.Children.Add(rename);
             }
-            if (SelectedGroup is { } hostGroup)
+            if (IsExternal(node) && SelectedGroup is { } hostGroup)
             {
                 bool member = _preferences.Groups[hostGroup].Contains(node.Key, StringComparer.OrdinalIgnoreCase);
                 _details.Children.Add(ActionButton(member ? "表示セットから外す" : "表示セットに追加", () => UpdateGroup(node.Key, member)));
@@ -511,12 +539,14 @@ internal sealed partial class CommunicationMapWindow
                 _details.Children.Add(ActionButton(member ? "表示セットから外す" : "表示セットに追加", () => UpdateGroup(path, member)));
             }
         }
-        var inactive = MapPortPresentation.Create(graph, _bundles).Inactive(node.Key)
-            .Select(pin => pin.Key).ToHashSet(StringComparer.Ordinal);
+        var ports = MapPortPresentation.Create(graph, _bundles);
+        var inactive = ports.Inactive(node.Key).Select(pin => pin.Key).ToHashSet(StringComparer.Ordinal);
+        var selfOnly = ports.SelfOnly(node.Key).Select(pin => pin.Key).ToHashSet(StringComparer.Ordinal);
         var hidden = new StackPanel { Spacing = 4 };
+        var selfGroup = new StackPanel { Spacing = 4 };
         foreach (var pin in node.Pins.OrderBy(p => p.Protocol).ThenBy(p => p.Endpoint.Port))
         {
-            var panel = inactive.Contains(pin.Key) ? hidden : _details;
+            var panel = inactive.Contains(pin.Key) ? hidden : selfOnly.Contains(pin.Key) ? selfGroup : _details;
             string key = PinSelection(node, pin);
             var item = ActionButton(PinText(node, pin) + (key == _selected ? "  ✓" : ""), () => Select(key));
             panel.Children.Add(item);
@@ -535,18 +565,34 @@ internal sealed partial class CommunicationMapWindow
                 }
             }
         }
-        if (hidden.Children.Count != 0)
-        {
-            var list = new Expander { Header = $"未接続・未観測 ({hidden.Children.Count})", Content = hidden,
-                IsExpanded = _expandedInactiveNode == node.Key || node.Pins.Any(pin =>
-                    inactive.Contains(pin.Key) && PinSelection(node, pin) == _selected) };
-            list.Expanded += (_, _) => _expandedInactiveNode = node.Key;
-            list.Collapsed += (_, _) => { if (_expandedInactiveNode == node.Key) _expandedInactiveNode = null; };
-            _details.Children.Add(list);
-        }
+        AddPortGroup(node, hidden, inactive, "未接続・未観測");
+        AddPortGroup(node, selfGroup, selfOnly, "自己通信のみ");
     }
 
-    private string? _expandedInactiveNode;
+    private readonly HashSet<(string Node, string Group)> _expandedPortGroups = [];
+
+    /// @brief 自己通信・未接続の内訳は必要になったときだけ展開する。
+    private void AddPortGroup(MapNode node, StackPanel panel, HashSet<string> keys, string title)
+    {
+        if (panel.Children.Count == 0)
+        {
+            return;
+        }
+        var group = (node.Key, title);
+        var list = new Expander
+        {
+            Header = $"{title} ({panel.Children.Count})", Content = panel,
+            IsExpanded = _expandedPortGroups.Contains(group) || node.Pins.Any(pin =>
+                keys.Contains(pin.Key) && PinSelection(node, pin) == _selected)
+        };
+        list.Expanded += (_, _) =>
+        {
+            _expandedPortGroups.RemoveWhere(item => item.Group == title);
+            _expandedPortGroups.Add(group);
+        };
+        list.Collapsed += (_, _) => _expandedPortGroups.Remove(group);
+        _details.Children.Add(list);
+    }
 
     private static string EdgeActivity(MapEdge edge) => edge.IsHistorical
         ? edge.IsIdle ? "以前に検出・現在は未確認" : "直近の通信を保持中・現在は未確認"
