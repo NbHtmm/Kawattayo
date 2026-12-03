@@ -330,8 +330,9 @@ function Test-SctMapSelectedCaptureDialog($Map,[int]$OwnerId,[int]$MockPid,[int]
     $exePicker = Wait-SctUi 'Wireshark executable picker' { Get-SctOwnedWindow $OwnerId 'Wireshark.exe を選択' }
     Close-SctMapPicker $exePicker
     [void](Wait-SctUi 'Wireshark picker closed' { !(Get-SctOwnedWindow $OwnerId 'Wireshark.exe を選択') })
+    if (Find-SctMapControl $dialog '' 'Wiresharkで結果を開く') { throw 'An empty result action is shown before capture.' }
     Save-SctMapWindow $dialog $OwnerId (Join-Path $Work 'map-selected-capture.png')
-    $dialog.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Invoke-SctMapButton $dialog '' '閉じる'
     Invoke-SctMapButton $Map 'MapMockTab'
 }
 

@@ -112,14 +112,14 @@ internal sealed partial class CommunicationMapWindow
         var minutes = new TextBox { Text = "15", Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
         var size = new TextBox { Text = "512", Width = 90, HorizontalAlignment = HorizontalAlignment.Left };
         var status = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
-        var files = new ComboBox { IsEnabled = false };
+        var files = new ComboBox { IsEnabled = false, IsVisible = false };
         var wireshark = new TextBox { Text = FindWireshark(), PlaceholderText = "Wireshark.exe の場所" };
         var choose = new Button { Content = "参照…" };
         var approximate = new CheckBox { Content = "対象外のパケットを含む可能性を了解して取得" };
         var start = new Button { Content = "Pktmonで参考取得を開始" };
         var stop = new Button { Content = "停止して保存", IsEnabled = false };
         var live = new Button { Content = "Wiresharkでライブ取得を設定" };
-        var open = new Button { Content = "Wiresharkで結果を開く", IsEnabled = false };
+        var open = new Button { Content = "Wiresharkで結果を開く", IsEnabled = false, IsVisible = false };
         var folder = new Button { Content = "保存先を開く", IsEnabled = false };
         string[] results = [];
         string? savedTo = null;
@@ -173,6 +173,7 @@ internal sealed partial class CommunicationMapWindow
             targetList.IsEnabled = minutes.IsEnabled = size.IsEnabled = approximate.IsEnabled = false;
             UpdateTargetButtons();
             open.IsEnabled = folder.IsEnabled = files.IsEnabled = false;
+            open.IsVisible = files.IsVisible = false;
             status.Text = "取得を開始しています…";
             string root = Path.Combine(AppContext.BaseDirectory, "captures");
             string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..12];
@@ -195,7 +196,7 @@ internal sealed partial class CommunicationMapWindow
                 savedFilter = PacketCaptureFlow.Combine(selected, live: false);
                 files.ItemsSource = results.Select(Path.GetFileName).ToArray();
                 files.SelectedIndex = results.Length == 0 ? -1 : 0;
-                files.IsEnabled = open.IsEnabled = results.Length != 0;
+                files.IsVisible = open.IsVisible = files.IsEnabled = open.IsEnabled = results.Length != 0;
                 folder.IsEnabled = true;
                 status.Text = (artifacts.Any(a => a.Status == "収集失敗") ? "一部を保存・変換できませんでした。保存先を確認してください。" : "保存しました。") +
                     Environment.NewLine + savedTo;
@@ -240,14 +241,21 @@ internal sealed partial class CommunicationMapWindow
         var body = new StackPanel { Margin = new Thickness(20), Spacing = 9, Children =
         {
             SectionTitle("取得する通信"), targetList, targetCount,
-            Label("集約線の内訳も選べます。パケットには本文が含まれます。許可された環境で使用してください。"),
+            Label("パケットには本文が含まれます。許可された環境で使用してください。"),
             new Separator(), SectionTitle("Wiresharkで選択した通信だけ取得"),
             new DockPanel { LastChildFill = true, Children = { choose, wireshark } },
             Label("ライブ取得の開始・停止と保存はWireshark側で操作します。"),
             live, files, open, status
         } };
+        // EXEから開いたときは口の変化、集約線から開いたときは内訳の選択方法を案内する。
         if (processScope)
+        {
             body.Children.Insert(3, Hint("一覧取得時点のソケットで絞ります。取得開始後の新規ソケットは追従せず、同じ口が別のEXEに再利用された場合は区別できません。"));
+        }
+        else if (allowApproximate && flows.Length > 1)
+        {
+            body.Children.Insert(3, Hint("集約線や複数線のうち、取得する通信を選べます。"));
+        }
         if (allowApproximate)
         {
             body.Children.Add(new Separator());
@@ -263,7 +271,12 @@ internal sealed partial class CommunicationMapWindow
             });
         }
         DockPanel.SetDock(choose, Dock.Right);
-        dialog.Content = new ScrollViewer { Content = body };
+        var close = ActionButton("閉じる", dialog.Close);
+        close.IsCancel = true;
+        close.HorizontalAlignment = HorizontalAlignment.Right;
+        close.Margin = new Thickness(20, 0, 20, 14);
+        DockPanel.SetDock(close, Dock.Bottom);
+        dialog.Content = new DockPanel { Children = { close, new ScrollViewer { Content = body } } };
         foreach (var check in checks) check.IsCheckedChanged += (_, _) => UpdateTargetButtons();
         approximate.IsCheckedChanged += (_, _) => UpdateTargetButtons();
         UpdateTargetButtons();
