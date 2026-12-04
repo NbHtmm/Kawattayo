@@ -1,5 +1,8 @@
 #if KAWATTAYO_SMOKE
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
+using Avalonia.Threading;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -26,7 +29,7 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(_packetReplay.PacketIndex == selected, "タブ変更でパケットの選択が失われました。");
 
         await WaitForReplayDockVisual("MapReplayPaneDockCloseGraph");
-        FindReplayControl<Button>("MapReplayPaneDockCloseGraph").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await InvokeNativeCloseForSmoke(FindReplayControl<Button>("MapReplayPaneDockCloseGraph"));
         var settings = CommunicationMapSettings.Load(OrganizationPath);
         CheckCaptureSmoke(settings.ReplayWorkspace is { } layout && !layout.Contains("Graph") &&
             layout.Contains("Packets") && layout.Contains("Details"), "閉じた図の状態が保存されません。");
@@ -52,7 +55,7 @@ internal sealed partial class CommunicationMapWindow
     {
         var surface = FindMapDockControl<DockControl>("MapLivePaneDock");
         await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Loaded);
-        FindMapDockControl<Button>("MapLivePaneDockCloseInspector").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await InvokeNativeCloseForSmoke(FindMapDockControl<Button>("MapLivePaneDockCloseInspector"));
         CheckCaptureSmoke(!_livePaneDock.IsShown("Inspector") &&
             _livePaneDock.IsShown("Processes"), "ライブのインスペクターを独立して閉じられません。");
         var settings = CommunicationMapSettings.Load(OrganizationPath);
@@ -74,6 +77,14 @@ internal sealed partial class CommunicationMapWindow
         await Task.Yield();
         CheckCaptureSmoke(_livePaneDock.IsShown("Graph") && _livePaneDock.IsShown("Inspector") &&
             _livePaneDock.IsShown("Processes") && _livePaneDock.IsShown(TimelinePane), "ライブの既定配置へ戻せません。");
+    }
+
+    private static async Task InvokeNativeCloseForSmoke(Button button)
+    {
+        var peer = ControlAutomationPeer.CreatePeerForElement(button);
+        CheckCaptureSmoke(peer is IInvokeProvider, "パネルの閉じる操作を実行できません。");
+        ((IInvokeProvider)peer!).Invoke();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
     }
 
     private T FindMapDockControl<T>(string id) where T : Control => this.GetVisualDescendants().OfType<T>()

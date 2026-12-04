@@ -1,5 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Data;
+using Avalonia.Styling;
 using Dock.Avalonia.Controls;
 using Dock.Model.Avalonia;
 using Dock.Model.Avalonia.Controls;
@@ -22,15 +24,27 @@ internal sealed class MapPaneDock
     internal MapPaneDock(string automationId, (string Id, string Title, Control Content)[] panes,
         MapPaneNode defaults, MapPaneNode? saved)
     {
-        _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(automationId, pane.Id, pane.Title, pane.Content));
+        _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(pane.Id, pane.Title, pane.Content));
         _defaults = defaults;
         AutomationProperties.SetAutomationId(_control, automationId);
         _control.Factory = _factory;
+        // Dock 標準の見出しにある閉じるボタンを使い、現在のタブを操作対象として識別する。
+        _control.Styles.Add(new Style(s => s.Is<ToolChromeControl>().Template().OfType<Button>().Name("PART_CloseButton"))
+        {
+            Setters =
+            {
+                new Setter(AutomationProperties.AutomationIdProperty,
+                    CompiledBinding.Create((IToolDock dock) => dock.ActiveDockable!.Id,
+                        stringFormat: automationId + "Close{0}")),
+                new Setter(AutomationProperties.NameProperty,
+                    CompiledBinding.Create((IToolDock dock) => dock.ActiveDockable!.Title, stringFormat: "{0}を閉じる"))
+            }
+        });
         Apply(saved);
     }
 
     /// @brief テンプレート再生成時も部品の状態を残し、Avalonia の親はひとつに保つ。
-    private Tool CreateTool(string prefix, string id, string title, Control content)
+    private static Tool CreateTool(string id, string title, Control content)
     {
         Border? host = null;
         var tool = new Tool
@@ -46,30 +60,11 @@ internal sealed class MapPaneDock
                 host.Child = null;
             }
             host = new Border { Child = content };
-            return BuildPaneContent(prefix, tool, host);
+            return host;
         });
         return tool;
     }
 
-    /// @brief 単独表示でもタブ表示でも、現在のパネルを閉じるボタンを必ず出す。
-    private Control BuildPaneContent(string prefix, Tool tool, Control content)
-    {
-        var close = new Button
-        {
-            Content = "×", Width = 27, Height = 24, MinHeight = 0,
-            Padding = new Avalonia.Thickness(0),
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
-            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Classes = { "map-mock-action" }
-        };
-        AutomationProperties.SetAutomationId(close, prefix + "Close" + tool.Id);
-        AutomationProperties.SetName(close, tool.Title + "を閉じる");
-        ToolTip.SetTip(close, tool.Title + "を閉じる");
-        close.Click += (_, _) => _factory.CloseDockable(tool);
-        DockPanel.SetDock(close, PanelDock.Top);
-        return new DockPanel { LastChildFill = true, Children = { close, content } };
-    }
     /// @brief 表示メニューはドックの現在の状態から作る。閉じても観測や再生は止めない。
     internal Control BuildCommands(string prefix, Action save)
     {
