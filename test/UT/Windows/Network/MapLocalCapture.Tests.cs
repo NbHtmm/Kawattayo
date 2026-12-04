@@ -21,8 +21,10 @@ public sealed class MapLocalCaptureTests
         Assert.Contains("'127.0.0.1','::1'", runner.Scripts[0]);
         Assert.Contains(Path.GetFileName(root.Path).Replace("'", "''"), runner.Scripts[0]);
         Assert.Equal(owners, runner.Scripts[0].Contains("Add-NetEventProvider"));
-        string name = runner.Scripts[0].Split('\'')[3];
-        Assert.StartsWith("Kawattayo-WFP-", name);
+        var start = System.Text.RegularExpressions.Regex.Match(runner.Scripts[0],
+            "New-NetEventSession -Name '(Kawattayo-WFP-[0-9a-f]{32})'");
+        Assert.True(start.Success);
+        string name = start.Groups[1].Value;
         Assert.Contains($"Name -ceq '{name}'", runner.Scripts[1]);
         Assert.Contains($"Remove-NetEventSession -Name '{name}'", runner.Scripts[1]);
         Assert.DoesNotContain("Remove-NetEventWFPCaptureProvider", runner.Scripts[1]);
@@ -40,6 +42,22 @@ public sealed class MapLocalCaptureTests
         Assert.Contains("Kawattayo-WFP-", runner.Scripts[1]);
         Assert.Contains("Remove-NetEventSession", runner.Scripts[1]);
         Assert.False(Directory.Exists(root.Saved));
+    }
+
+    [Fact]
+    public async Task Wfp_DiagnosticsReturnPlainTextWithoutPowerShellProgressXml()
+    {
+        string script = MapWfpCapture.DiagnosticScript("Write-Progress -Activity 'hidden'; throw 'テスト用の開始エラー'");
+        string command = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        string exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var result = await WindowsCommandRunner.Shared.RunAsync(new(exe,
+            ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", command], Environment.SystemDirectory,
+            OutputEncoding: Encoding.UTF8, ErrorEncoding: Encoding.UTF8), TimeSpan.FromSeconds(15),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("テスト用の開始エラー", result.StandardError);
+        Assert.DoesNotContain("CLIXML", result.StandardError);
+        Assert.DoesNotContain("hidden", result.StandardOutput + result.StandardError);
     }
 
     [Fact]

@@ -7,7 +7,8 @@ namespace ShareFileWatch;
 internal static class MapWfpCapture
 {
     internal const string FileName = "packets-wfp.etl";
-    private const string Setup = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ";
+    private const string Setup = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ";
 
     internal static async Task<MapCommandCapture> Start(ICommandRunner runner, string directory,
         PacketCaptureOptions options, bool owners)
@@ -64,12 +65,17 @@ internal static class MapWfpCapture
 
     private static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
+    /// @brief Windows PowerShell の進捗と構造化出力を出さず、原因のコマンド・例外・エラーIDを平文で返す。
+    internal static string DiagnosticScript(string script) => Setup + "try { " + script +
+        " } catch { $command = $_.InvocationInfo.MyCommand.Name; " +
+        "[Console]::Error.WriteLine(('{0}: {1} [{2}]' -f $command, $_.Exception.Message, $_.FullyQualifiedErrorId)); exit 1 }";
+
     private static async Task Run(ICommandRunner runner, string phase, string script)
     {
         // UTF-16LE の EncodedCommand を使い、パス内の日本語や空白を別引数として解釈させない。
-        string command = Convert.ToBase64String(Encoding.Unicode.GetBytes(Setup + script));
+        string command = Convert.ToBase64String(Encoding.Unicode.GetBytes(DiagnosticScript(script)));
         string exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-        var result = await runner.RunAsync(new(exe, ["-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+        var result = await runner.RunAsync(new(exe, ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", command],
             Environment.SystemDirectory, OutputEncoding: Encoding.UTF8, ErrorEncoding: Encoding.UTF8),
             TimeSpan.FromSeconds(45), CancellationToken.None, maxOutputCharacters: 8192).ConfigureAwait(false);
         if (result.ExitCode != 0)
