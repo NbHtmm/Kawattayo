@@ -39,7 +39,7 @@ function Test-TracePath([string]$Status, [string]$Expected) {
     return $false
 }
 
-function New-CapturePlan([string]$Kind, [string]$File, [string]$Name, [int]$Duration) {
+function New-CapturePlan([string]$Kind, [string]$File, [string]$Name) {
     switch ($Kind) {
         'Pktmon' {
             return @{ Tool='pktmon'; Status=@('status'); Stop=@('stop')
@@ -54,9 +54,9 @@ function New-CapturePlan([string]$Kind, [string]$File, [string]$Name, [int]$Dura
         }
         'Logman' {
             # この実行専用のセッション名を使用。通信とプロセスのイベントだけを有効にする。
-            $limit = ([TimeSpan]::FromSeconds($Duration + 60)).ToString('hh\:mm\:ss')
+            # -ets では -rf は使えない。Enter または Wait-Capture の時間上限で自分のセッションだけ停止する。
             return @{ Tool='logman'; Status=@(); Stop=@('stop',$Name,'-ets')
-                Start=@('create','trace',$Name,'-ets','-o',$File,'-f','bincirc','-max','128','-rf',$limit,
+                Start=@('create','trace',$Name,'-ets','-o',$File,'-f','bincirc','-max','128',
                     '-pf',(Join-Path $PSScriptRoot 'process-providers.txt')) }
         }
     }
@@ -103,9 +103,9 @@ function Save-ProcessSnapshot([string]$Directory) {
     ConvertTo-Json -InputObject $rows | Set-Content -LiteralPath (Join-Path $Directory 'processes-at-start.json') -Encoding UTF8
 }
 
-function Start-AutoPacketCapture([string]$Directory, [string]$Name, [int]$Duration) {
+function Start-AutoPacketCapture([string]$Directory, [string]$Name) {
     $file = Join-Path $Directory 'packets-netsh.etl'
-    $commands = New-CapturePlan Netsh $file $Name $Duration
+    $commands = New-CapturePlan Netsh $file $Name
     $status = $null
     try { $status = Invoke-Native $commands.Tool $commands.Status }
     catch { Write-Warning ("netsh の状態を取得できないため、netsh は開始しません: " + $_.Exception.Message) }
@@ -122,15 +122,15 @@ function Start-AutoPacketCapture([string]$Directory, [string]$Name, [int]$Durati
         }
     }
     $file = Join-Path $Directory 'packets-pktmon.etl'
-    $commands = New-CapturePlan Pktmon $file $Name $Duration
+    $commands = New-CapturePlan Pktmon $file $Name
     Assert-CaptureReady $commands Pktmon
     [void](Invoke-Native $commands.Tool $commands.Start)
     return @{ Mode='Pktmon'; File=$file; Commands=$commands }
 }
 
-function Start-ProcessTrace([string]$Directory, [string]$Name, [int]$Duration) {
+function Start-ProcessTrace([string]$Directory, [string]$Name) {
     $file = Join-Path $Directory 'process-trace.etl'
-    $plan = New-CapturePlan Logman $file $Name $Duration
+    $plan = New-CapturePlan Logman $file $Name
     [void](Invoke-Native $plan.Tool $plan.Start)
     return @{ File=$file; Commands=$plan }
 }
@@ -144,12 +144,12 @@ if ($Plan) {
     if ($Mode -eq 'Auto') {
         $sample = 'C:\Example with spaces'
         @{
-            Packet = @(New-CapturePlan Netsh (Join-Path $sample 'packets-netsh.etl') $id $Seconds
-                New-CapturePlan Pktmon (Join-Path $sample 'packets-pktmon.etl') $id $Seconds)
-            Process = New-CapturePlan Logman (Join-Path $sample 'process-trace.etl') $id $Seconds
+            Packet = @(New-CapturePlan Netsh (Join-Path $sample 'packets-netsh.etl') $id
+                New-CapturePlan Pktmon (Join-Path $sample 'packets-pktmon.etl') $id)
+            Process = New-CapturePlan Logman (Join-Path $sample 'process-trace.etl') $id
         } | ConvertTo-Json -Depth 6
     } else {
-        New-CapturePlan $Mode 'C:\Example with spaces\capture.etl' $id $Seconds | ConvertTo-Json -Depth 3
+        New-CapturePlan $Mode 'C:\Example with spaces\capture.etl' $id | ConvertTo-Json -Depth 3
     }
     exit 0
 }
@@ -191,7 +191,7 @@ try {
         # 初期スナップショットを取る前から起動・終了のイベントを拾う。
         Write-Host "EXE照合用セッション名: $id"
         try {
-            $processTrace = Start-ProcessTrace $directory $id $Seconds
+            $processTrace = Start-ProcessTrace $directory $id
             $processStart = [DateTimeOffset]::UtcNow
             $processStatus = 'running'
         } catch {
@@ -207,12 +207,12 @@ try {
                 Write-Warning ("起動済みプロセスの一覧を保存できませんでした: " + $_.Exception.Message)
             }
         }
-        $packet = Start-AutoPacketCapture $directory $id $Seconds
+        $packet = Start-AutoPacketCapture $directory $id
         $actualMode = $packet.Mode
         $file = $packet.File
         $commands = $packet.Commands
     } else {
-        $commands = New-CapturePlan $Mode $file $id $Seconds
+        $commands = New-CapturePlan $Mode $file $id
         Assert-CaptureReady $commands $Mode
         if ($Mode -eq 'Logman') { Write-Host "セッション名: $id" }
         [void](Invoke-Native $commands.Tool $commands.Start)

@@ -103,12 +103,17 @@ public sealed class MapCommandCaptureTests
         Assert.Equal("netsh.exe", Path.GetFileName(Assert.Single(run.Seen).Executable));
     }
 
-    [Fact]
-    public async Task Start_LogmanOnlyRecordsEventsWithoutRunningPacketTools()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(null)]
+    public async Task Start_LogmanOnlyRecordsEventsWithoutRunningPacketTools(int? minutes)
     {
         using var fixture = new Fixture();
         var run = new Runner();
-        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.None, MapOwnerCapture.Logman), run, fixture.Pending, new());
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.None, MapOwnerCapture.Logman), run, fixture.Pending,
+            new(Minutes: minutes));
+        Assert.Contains("-ets", run.Seen[0].Arguments);
+        Assert.DoesNotContain("-rf", run.Seen[0].Arguments);
         Assert.False(session.CanReplay);
         Assert.Equal("process-trace.etl", Assert.Single(await session.Save(fixture.Saved)).Relative);
         Assert.All(run.Seen, cmd => Assert.Equal("logman.exe", Path.GetFileName(cmd.Executable)));

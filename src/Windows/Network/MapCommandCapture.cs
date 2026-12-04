@@ -147,12 +147,9 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         await File.WriteAllLinesAsync(providers,
             ["Microsoft-Windows-Kernel-Network 0x30 4", "Microsoft-Windows-Kernel-Process 0x10 4"]).ConfigureAwait(false);
         MapReplayProcessSnapshot.TrySave(pending);
-        // セッション名はこの試行で新規に発行する。名前で指定した自分のセッション以外は停止しない。
+        // -ets の直接セッションでは -rf による予約停止は使えない。時間・容量は Monitor が監視する。
+        // 停止はこの試行用の新しいセッション名に限る。
         string[] args = ["create", "trace", name, "-ets", "-o", file, "-f", "bin", "-pf", providers];
-        if (options.Minutes is int minutes)
-        {
-            args = [.. args, "-rf", TimeSpan.FromMinutes(minutes + 1).ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)];
-        }
         await Run(runner, "logman", "start", args, reportMissingTool: true).ConfigureAwait(false);
         return new("Logman（イベントのみ）", false, file, options,
             async () => await Run(runner, "logman", "stop", ["stop", name, "-ets"]).ConfigureAwait(false));
