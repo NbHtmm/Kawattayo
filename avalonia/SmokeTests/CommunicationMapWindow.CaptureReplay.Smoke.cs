@@ -193,8 +193,12 @@ internal sealed partial class CommunicationMapWindow
         var menu = (Flyout)_captureStart.Flyout!;
         var controls = ((StackPanel)menu.Content!).Children.OfType<ComboBox>().ToArray();
         CheckCaptureSmoke(controls.Length == 2 && ReferenceEquals(controls[0], _packetMethod) &&
-            ReferenceEquals(controls[1], _ownerMethod) && _packetMethod.ItemCount == 5 && _ownerMethod.ItemCount == 3,
+            ReferenceEquals(controls[1], _ownerMethod) && _packetMethod.ItemCount == 4 && _ownerMethod.ItemCount == 3,
             "パケットとEXE照合方式を独立して選べません。");
+        MapCaptureMethod[] expectedPacketMethods = [MapCaptureMethod.Netsh, MapCaptureMethod.Pktmon,
+            MapCaptureMethod.Npcap, MapCaptureMethod.None];
+        CheckCaptureSmoke(_packetMethod.Items.OfType<ComboBoxItem>().Select(item => item.Tag)
+            .SequenceEqual(expectedPacketMethods.Cast<object>()), "安定版のパケット採取方式が想定と異なります。");
         _ownerMethod.SelectedIndex = (int)MapOwnerCapture.Netsh;
         CheckCaptureSmoke(ReadCapturePlan().UsesSharedNetsh, "両方で選んだnetshを1つにまとめていません。");
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
