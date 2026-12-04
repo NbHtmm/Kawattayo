@@ -100,6 +100,7 @@ internal sealed partial class CommunicationMapWindow
         var layout = set is null ? null : _preferences.SetLayouts.GetValueOrDefault(set);
         var sizes = new Dictionary<string, MapBoxSize>(StringComparer.Ordinal);
         var positions = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
+        var deviceAnchors = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
         var devices = _packetReplay.Topology.Participants.Where(n => n.Machine is not null)
             .Select(n => n.Machine!).Distinct(StringComparer.Ordinal).ToArray();
         _replayHasDeviceFrames = devices.Length > 0;
@@ -108,21 +109,26 @@ internal sealed partial class CommunicationMapWindow
         foreach (var device in devices)
         {
             _replayDeviceOffsets.Add(device, next);
-            int measured = AddReplayDevicePositions(graph, device, layout, sizes, positions, next);
+            int measured = AddReplayDevicePositions(graph, device, layout, sizes, positions, deviceAnchors, next);
             // 枠を下へ広げることはできるが、上へ動かして別装置を引き寄せない。
             int height = Math.Max(_replayDeviceHeights.GetValueOrDefault(device), measured);
             _replayDeviceHeights[device] = height;
             next += height;
         }
+        var nearby = ReserveReplayPeerSlots(graph, layout, sizes, deviceAnchors);
         foreach (var node in graph.Nodes.Where(n => n.Machine is null))
         {
             if (TryReplayPosition(node, layout, out var saved))
             {
                 positions[node.Key] = saved;
             }
+            else if (nearby.TryGetValue(node.Key, out var side))
+            {
+                positions[node.Key] = side;
+            }
             else if (_replayHasDeviceFrames)
             {
-                // 帰属が分からないIPをいずれかの装置の枠に入れない。
+                // 直接の相手が不明なIPは、どの装置枠にも入れず別に表示する。
                 int index = positions.Values.Count(p => p.Y >= next);
                 positions[node.Key] = new(48 + index % 3 * 260, next + 52 + index / 3 * 118);
             }
@@ -141,8 +147,80 @@ internal sealed partial class CommunicationMapWindow
         return _replayHasDeviceFrames ? drawing with { Width = drawing.Width + 20, Height = drawing.Height + 20 } : drawing;
     }
 
+    /// @brief 所属不明のIPも、分かっている通信相手の右側を優先する。将来の行も先に予約する。
+    private Dictionary<string, MapPoint> ReserveReplayPeerSlots(MapGraph graph, MapSetLayout? layout,
+        Dictionary<string, MapBoxSize> sizes, Dictionary<string, MapPoint> deviceAnchors)
+    {
+        const int pitch = 124;
+        var result = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
+        if (deviceAnchors.Count == 0)
+        {
+            return result;
+        }
+        int right = deviceAnchors.Max(pair => pair.Value.X +
+            Math.Max(180, sizes.GetValueOrDefault(pair.Key).Width)) + 64;
+        // 手動配置で右端まで使っている場合は既存の下段配置に任せる。
+        if (right > MapSetLayout.MaxCoordinate - 180)
+        {
+            return result;
+        }
+
+        var peers = _packetReplay.Topology.Participants.Concat(graph.Nodes)
+            .Where(node => node.Machine is null).DistinctBy(node => node.Key, StringComparer.Ordinal).ToArray();
+        int lastSlot = (MapSetLayout.MaxCoordinate - 54) / pitch;
+        var occupied = new bool[lastSlot + 1];
+        foreach (var node in peers)
+        {
+            // 手動配置の箱の位置を優先し、同じ列の高さだけを塞ぐ。
+            if (TryReplayPosition(node, layout, out var saved) &&
+                saved.X < right + 220 && saved.X + Math.Max(180, sizes.GetValueOrDefault(node.Key).Width) > right)
+            {
+                int start = Math.Clamp((saved.Y - 54) / pitch, 0, lastSlot);
+                int end = Math.Clamp((saved.Y - 54 + Math.Max(100, sizes.GetValueOrDefault(node.Key).Height)) / pitch,
+                    start, lastSlot);
+                Array.Fill(occupied, true, start, end - start + 1);
+            }
+        }
+        foreach (var node in peers)
+        {
+            if (TryReplayPosition(node, layout, out _) ||
+                _packetReplay.Topology.OwnedNeighbor(node.Key) is not { } other ||
+                !deviceAnchors.TryGetValue(other, out var target))
+            {
+                continue;
+            }
+            int slot = NearestReplayPeerSlot(occupied, Math.Clamp((target.Y - 54 + pitch / 2) / pitch, 0, lastSlot));
+            if (slot >= 0)
+            {
+                occupied[slot] = true;
+                result[node.Key] = new(right, 54 + slot * pitch);
+            }
+        }
+        return result;
+    }
+
+    private static int NearestReplayPeerSlot(bool[] occupied, int preferred)
+    {
+        for (int offset = 0; offset < occupied.Length; offset++)
+        {
+            // 距離が同じ場合は上側を選び、再描画でも同じ位置に置く。
+            int above = preferred - offset;
+            if (above >= 0 && !occupied[above])
+            {
+                return above;
+            }
+            int below = preferred + offset;
+            if (below < occupied.Length && !occupied[below])
+            {
+                return below;
+            }
+        }
+        return -1;
+    }
+
     private int AddReplayDevicePositions(MapGraph graph, string device, MapSetLayout? layout,
-        Dictionary<string, MapBoxSize> sizes, Dictionary<string, MapPoint> positions, int offset)
+        Dictionary<string, MapBoxSize> sizes, Dictionary<string, MapPoint> positions,
+        Dictionary<string, MapPoint> deviceAnchors, int offset)
     {
         // 端点がまだ出ていない時点でも、全記録から装置ごとのスペースと並びを予約する。
         var known = _packetReplay.Topology.Participants.Where(n => n.Machine == device).Take(160).ToArray();
@@ -157,9 +235,11 @@ internal sealed partial class CommunicationMapWindow
                 point = new(48 + index % 2 * 275, 60 + index / 2 * 140);
             }
             bottom = Math.Max(bottom, point.Y + sizes.GetValueOrDefault(node.Key, new MapBoxSize(138, 100)).Height);
+            var anchor = point with { Y = point.Y + offset };
+            deviceAnchors[node.Key] = anchor;
             if (visible.ContainsKey(node.Key))
             {
-                positions[node.Key] = point with { Y = point.Y + offset };
+                positions[node.Key] = anchor;
             }
             index++;
         }

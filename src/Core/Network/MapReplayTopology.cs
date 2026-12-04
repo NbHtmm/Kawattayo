@@ -19,6 +19,7 @@ internal sealed class MapReplayTopology
     private readonly Packet?[] _packets;
     private readonly Flow[] _first;
     private readonly Dictionary<string, Flow> _byKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _ownedNeighbors = new(StringComparer.Ordinal);
     private Shape? _shape;
 
     internal MapReplayTopology(MapReplayRow[] rows)
@@ -54,9 +55,22 @@ internal sealed class MapReplayTopology
             flow = CreateFlow(index, key, row);
             _byKey.Add(key, flow);
             first.Add(flow);
+            RememberOwnedNeighbor(flow.Left.Node, flow.Right.Node);
+            RememberOwnedNeighbor(flow.Right.Node, flow.Left.Node);
         }
         return new(flow, Direction(flow, row));
     }
+
+    private void RememberOwnedNeighbor(MapNode node, MapNode other)
+    {
+        // 最初の相手を固定することで、別の通信を再生しても配置を動かさない。
+        if (node.Machine is null && other.Machine is not null)
+        {
+            _ownedNeighbors.TryAdd(node.Key, other.Key);
+        }
+    }
+
+    internal string? OwnedNeighbor(string nodeKey) => _ownedNeighbors.GetValueOrDefault(nodeKey);
 
     internal string? FlowAt(int index) =>
         index >= 0 && index < _packets.Length ? _packets[index]?.Flow.Edge.Key : null;

@@ -23,6 +23,10 @@ public sealed class MapReplayParticipantsTests
         var next = Assert.Single(all.Nodes, node => node.Machine == "2");
         Assert.Equal("表示機", next.MachineLabel);
         Assert.Single(next.Pins);
+        var future = all.Edges.Single(edge => edge.Key == rows[1].FlowKey);
+        string peer = future.LeftNode == next.Key ? future.RightNode : future.LeftNode;
+        Assert.Equal(next.Key, sut.OwnedNeighbor(peer));
+        Assert.Null(sut.OwnedNeighbor(next.Key));
         var last = sut.ObserveThrough(1, overview: true);
         Assert.Equal(2, last.Edges.Length);
         Assert.Same(all.Nodes, last.Nodes);

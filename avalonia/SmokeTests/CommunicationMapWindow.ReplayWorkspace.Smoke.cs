@@ -98,6 +98,7 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(CountReplayFrames() == 1, "再生位置までに登場した装置だけを描画できません。");
         toggle.IsChecked = true;
         var overview = _packetReplay.Topology.ObserveThrough(0, overview: true);
+        VerifyReplayIpNearDeviceForSmoke(overview);
         CheckCaptureSmoke(CountReplayFrames() == 3 && _displayRoutes.Count == overview.Edges.Length &&
             _displayRoutes.Count > 1 && _canvas.Children.OfType<Button>().Count(pin =>
                 AutomationProperties.GetAutomationId(pin) == "MapTopologyPin") > 2,
@@ -106,6 +107,19 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(CountReplayFrames() == 1, "再生位置に応じた表示に戻せません。");
         await ChangeSeekSliderForSmoke(slider, 6);
         CheckCaptureSmoke(CountReplayFrames() == 3, "再生位置に応じて、残りの装置が表示されません。");
+    }
+
+    /// @brief 帰属不明の IP を、全装置の下ではなく、通信相手の高さ近くに置く。
+    private void VerifyReplayIpNearDeviceForSmoke(MapGraph graph)
+    {
+        var pair = graph.Nodes.Where(node => node.Machine is null)
+            .Select(node => (node.Key, Neighbor: _packetReplay.Topology.OwnedNeighbor(node.Key)))
+            .First(node => node.Neighbor is not null);
+        var boxes = _lastDrawing!.Boxes;
+        MapBox peer = boxes[pair.Key];
+        MapBox device = boxes[pair.Neighbor!];
+        CheckCaptureSmoke(peer.X > device.X + device.Width && Math.Abs(peer.Y - device.Y) <= 150,
+            "所属不明のIPが、直接通信する装置から離れています。");
     }
 
     private const string ReplaySetSmokeName = "再生時配置の試験セット";

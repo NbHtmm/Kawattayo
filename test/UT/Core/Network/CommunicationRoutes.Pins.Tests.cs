@@ -62,6 +62,51 @@ public sealed class CommunicationRoutesPinsTests
         Assert.True(Math.Min(Y(200), Y(260)) >= 105 || Math.Max(Y(200), Y(260)) <= 85);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Route_ManualWideBoxUsesTheFacingEdgeAndShortestAlignedPins(bool straightOnly)
+    {
+        var graph = new MapGraph([Node("a", 1), Node("b", 1)],
+            [new("wire", "a", "p0", "b", "p0", MapServer.Unknown)], 0);
+        var places = new Dictionary<string, (int, int)> { ["a"] = (0, 0), ["b"] = (0, 1) };
+        var positions = new Dictionary<string, MapPoint> { ["a"] = new(60, 60), ["b"] = new(65, 200) };
+        var sizes = new Dictionary<string, MapBoxSize> { ["a"] = new(600, 80) };
+        var drawing = CommunicationRoutes.Route(graph, places, preferStraight: false, boundary: 950, positions: positions,
+            straightOnly: straightOnly, sizes: sizes);
+        var a = drawing.Boxes["a"].Pins["p0"];
+        var b = drawing.Boxes["b"].Pins["p0"];
+
+        Assert.Equal(MapPinSide.Bottom, a.Side);
+        Assert.Equal(MapPinSide.Top, b.Side);
+        Assert.Equal(a.Point.X, b.Point.X);
+        Assert.Equal(new[] { a.Point, b.Point }, drawing.Routes["wire"]);
+        var repeated = CommunicationRoutes.Route(graph, places, preferStraight: false, boundary: 950, positions: positions,
+            straightOnly: straightOnly, sizes: sizes);
+        Assert.Equal(drawing.Routes["wire"], repeated.Routes["wire"]);
+    }
+
+    [Fact]
+    public void ImproveStraightPins_PrefersShorterWireWhenObstacleAndCrossingScoresAreEqual()
+    {
+        var graph = new MapGraph([Node("a", 1), Node("b", 1)],
+            [new("wire", "a", "p0", "b", "p0", MapServer.Unknown)], 0);
+        var boxes = new Dictionary<string, MapBox>
+        {
+            ["a"] = new(20, 30, 100, 150, new Dictionary<string, MapPinPlacement> { ["p0"] = new(new(120, 50), MapPinSide.Right) }),
+            ["b"] = new(320, 30, 100, 150, new Dictionary<string, MapPinPlacement> { ["p0"] = new(new(320, 130), MapPinSide.Left) })
+        };
+
+        CommunicationRoutes.ImproveStraightPins(graph, boxes);
+        var a = boxes["a"].Pins["p0"];
+        var b = boxes["b"].Pins["p0"];
+        Assert.Equal((MapPinSide.Right, MapPinSide.Left), (a.Side, b.Side));
+        Assert.Equal(a.Point.Y, b.Point.Y);
+        CommunicationRoutes.ImproveStraightPins(graph, boxes);
+        Assert.Equal(a, boxes["a"].Pins["p0"]);
+        Assert.Equal(b, boxes["b"].Pins["p0"]);
+    }
+
     private static MapNode Node(string key, int count) => new(key, key, null, Enumerable.Range(0, count)
         .Select(i => new MapPin($"p{i}", new IPEndPoint(IPAddress.Loopback, 5000 + i), "TCP", "")).ToArray());
 

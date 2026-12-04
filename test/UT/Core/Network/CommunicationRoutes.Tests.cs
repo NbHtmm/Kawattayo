@@ -247,7 +247,7 @@ public sealed class CommunicationRoutesTests
     }
 
     [Fact]
-    public void Route_StraightPinChangesSideToAvoidABlockedLineWithoutMovingBoxes()
+    public void Route_StraightPinsFindAShortClearLineWithoutMovingBoxes()
     {
         var graph = new MapGraph([new("a", "Wide", null, [Pin("a", 100)]),
             new("b", "Peer", null, [Pin("b", 200)]), new("block", "Block", null, [])],
@@ -262,8 +262,11 @@ public sealed class CommunicationRoutesTests
         var box = drawing.Boxes["a"];
         var pin = box.Pins["a"];
         Assert.Equal((250, 370, 400), (box.X, box.Y, box.Width));
-        Assert.Equal(MapPinSide.Left, pin.Side);
-        Assert.Equal(new[] { pin.Point, drawing.Boxes["b"].Pins["b"].Point }, drawing.Routes["wire"]);
+        var wire = drawing.Routes["wire"];
+        Assert.Equal(new[] { pin.Point, drawing.Boxes["b"].Pins["b"].Point }, wire);
+        // 箱の左側にある通路を通り、上面の近い端を使って従来の左面より距離を短くする。
+        Assert.All(wire, point => Assert.True(point.X < drawing.Boxes["block"].X));
+        Assert.InRange(MapFlowMotion.Distance(wire[0], wire[1]), 230, 235);
     }
 
     private static MapPin Pin(string key, int port, string protocol = "TCP") =>

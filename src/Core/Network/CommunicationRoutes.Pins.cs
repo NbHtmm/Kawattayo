@@ -2,7 +2,7 @@ namespace ShareFileWatch;
 
 internal static partial class CommunicationRoutes
 {
-    /// @brief 直線モードの箱を動かさず、線が箱を貫く回数、交差と重なりの順に減らす。
+    /// @brief 直線モードの箱を動かさず、線が箱を貫く回数、交差、重なり、長さの順に減らす。
     internal static void ImproveStraightPins(MapGraph graph, Dictionary<string, MapBox> boxes)
     {
         if (graph.Edges.Length == 0) return;
@@ -105,18 +105,20 @@ internal static partial class CommunicationRoutes
             var changedIndices = affected.ToHashSet();
 
             // 変更しない線同士は比較不要。対象の線同士は一度だけ数える。
-            (int Boxes, int Crossings, int Conflict) Measure(Segment?[] candidates, int count)
+            (int Boxes, int Crossings, int Conflict, double Length) Measure(Segment?[] candidates, int count)
             {
                 int crossings = 0, conflict = 0;
+                double length = 0;
                 for (int i = 0; i < affected.Length; i++)
                 {
                     if (candidates[i] is not { } candidate) continue;
+                    length += MapFlowMotion.Distance(candidate.A, candidate.B);
                     for (int j = 0; j < wires.Length; j++)
                         if (!changedIndices.Contains(j) && wires[j] is { } wire) Add(candidate, wire);
                     for (int j = 0; j < i; j++)
                         if (candidates[j] is { } wire) Add(candidate, wire);
                 }
-                return (count, crossings, conflict);
+                return (count, crossings, conflict, length);
 
                 void Add(Segment a, Segment b)
                 {
