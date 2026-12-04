@@ -57,6 +57,7 @@ internal interface INodeControl
     void Apply(bool? paused, int? intervalMs, string data);
     int SendOnce(NodeControlRequest request);
     void Reload();
+    void ResetManualConnections();
 }
 
 internal static class NodeControlProtocol
@@ -84,7 +85,9 @@ internal static class NodeControlProtocol
                 case "pause": node.Apply(true, null, null); break;
                 case "resume": node.Apply(false, null, null); break;
                 case "apply": node.Apply(request.Paused, request.IntervalMs, request.Data); break;
-                case "sendOnce": result.BytesSent = node.SendOnce(request); break;
+                case "sendOnce":
+                case "sendStep": result.BytesSent = node.SendOnce(request); break;
+                case "resetManual": node.ResetManualConnections(); break;
                 case "reload": node.Reload(); break;
                 case "shutdown": shutdown = true; break;
                 default:

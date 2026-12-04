@@ -1,11 +1,12 @@
 # 模擬ノード制御API v1
 
-`TrafficNode.exe --config <node.json> --control-stdin` を起動し、標準入力と標準出力をパイプへリダイレクトします。制御ポートをネットワークに公開しません。単体運用では `--control-stdin` を指定せず、設定だけで起動します。
+`TrafficNode.exe --config <node.json> --control-stdin` を起動し、標準入力と標準出力をパイプへリダイレクトします。制御ポートをネットワークに公開しません。画面なしの単体運用では `--control-stdin` を指定せず、`--config` または `--headless` を渡します。引数なしは単体ノード画面を表示します。
 
 ## 設計
 
 - **設定**: `NodeConfiguration` が永続設定とメッセージ定義を検証します。通常はこの内容で動作します。
 - **制御**: GUI や他のランチャーは同じ要求を送ります。`NodeControlProtocol` は JSON の解釈と応答だけを行い、`INodeControl` が状態変更・送信・再読込を担います。
+- **画面**: `PortableNodeView` はノード1台分の WinForms 部品です。単体EXEと「かわったよ」の通信模擬は同じ部品をホストします。Avalonia の Dock に別プロセスのウィンドウを貼り付けません。
 - **通信**: 既存の送受信処理を使い、メッセージ定義指定では共通エンコーダーでバイト列にします。手動送信は定期送信や応答シーケンスの状態を変更しません。
 
 ## 入出力
@@ -18,6 +19,8 @@
 | `pause` / `resume` | 自動送信・自動応答・中継を一時停止／再開する。受信と手動送信は継続する。すでに処理中の通信は完了することがある。 |
 | `apply` | `paused`・`intervalMs`・`data` の指定項目だけを一時変更する。 |
 | `sendOnce` | `status` の `destinations` の0始まり番号を `destination` に指定する。本文は下記の3方式のどれか一つ。 |
+| `sendStep` | `sendOnce` と同じ指定で、接続・UDP送信元ポートを維持する。返信はRXログに出す。 |
+| `resetManual` | 手動操作の接続だけを閉じ、次の手動送信で新しい会話を始める。 |
 | `reload` | 起動時と同じパスの設定を再検証して反映する。停止状態は維持する。 |
 | `shutdown` | 応答を返してノードを終了する。 |
 

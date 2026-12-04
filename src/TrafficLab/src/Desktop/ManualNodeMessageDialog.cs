@@ -44,6 +44,8 @@ internal sealed class ManualNodeMessageDialog : Form
         mode.SelectedIndexChanged += (_, _) => hint.Text = mode.SelectedIndex >= 2
             ? "フィールド値を JSON で入力します。例: {\u0022type\u0022:\u00221\u0022}"
             : mode.SelectedIndex == 1 ? "16進数を入力します。例: 0A1B" : "送りたいテキストを入力します。";
+        var keep = new CheckBox { Text = "続けて同じ接続を使い、返信も記録する", Checked = true, AutoSize = true };
+        body.Controls.Add(keep);
         var error = new Label { AutoSize = true, ForeColor = Graph.Udp };
         body.Controls.Add(error);
         var actions = new FlowLayoutPanel { AutoSize = true };
@@ -55,7 +57,7 @@ internal sealed class ManualNodeMessageDialog : Form
         CancelButton = cancel;
         send.Click += (_, _) =>
         {
-            var request = new NodeControlRequest { Operation = "sendOnce", Destination = target.SelectedIndex };
+            var request = new NodeControlRequest { Operation = keep.Checked ? "sendStep" : "sendOnce", Destination = target.SelectedIndex };
             try
             {
                 if (mode.SelectedIndex >= 2)

@@ -16,6 +16,7 @@ internal static partial class Worker
         List<NodeDestination> liveDestinations) : INodeControl
     {
         private NodeConfiguration profile = configuration;
+        private readonly Dictionary<int, ManualConversation> manualConnections = new();
 
         private IEnumerable<NodeDestination> Destinations =>
             (profile?.Destinations ?? liveDestinations).Where(d => d.Protocol is "TCP" or "UDP");
@@ -74,6 +75,7 @@ internal static partial class Worker
             next = Prepare(next, kind, null, candidate.IntervalMs, candidate.Data);
             runtime.Settings = next;
             profile = candidate;
+            ResetManualConnections();
             previous.Scenario?.Retire(); // 旧ルールの会話状態を残さない。
         }
 
@@ -90,6 +92,12 @@ internal static partial class Worker
             if (bytes.Length is < 1 or > Format.MaxData)
                 throw new InvalidDataException("手動送信データは 1～1200 バイトです。");
             var target = new IPEndPoint(NodeConfiguration.Address(route.Address), route.Port);
+            if (request.Operation == "sendStep")
+            {
+                SendStep(index, route, target, bytes);
+                Emit("TX", route.Protocol, route.Port, bytes);
+                return bytes.Length;
+            }
             using var timeout = new CancellationTokenSource(1500);
             if (route.Protocol == "TCP")
             {
@@ -105,6 +113,29 @@ internal static partial class Worker
             }
             Emit("TX", route.Protocol, route.Port, bytes);
             return bytes.Length;
+        }
+
+        public void ResetManualConnections()
+        {
+            foreach (var connection in manualConnections.Values) connection.Dispose();
+            manualConnections.Clear();
+        }
+
+        private void SendStep(int index, NodeDestination route, IPEndPoint target, byte[] bytes)
+        {
+            if (!manualConnections.TryGetValue(index, out var connection) || connection.Closed)
+            {
+                connection?.Dispose();
+                connection = new ManualConversation(route, target, bindAddress);
+                manualConnections[index] = connection;
+            }
+            try { connection.Send(bytes); }
+            catch
+            {
+                manualConnections.Remove(index);
+                connection.Dispose();
+                throw;
+            }
         }
 
         private static byte[] PrepareMessage(NodeControlRequest request, ProtocolScenario scenario)

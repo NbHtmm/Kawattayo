@@ -87,7 +87,10 @@ function Assert-SctNodeControlScenario([string]$Worker, [string]$Work) {
     $sink = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
     $sink.Client.ReceiveTimeout = 3500
     $config = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json -AsHashtable
-    $config.Destinations = @(@{ Protocol='UDP'; Address='127.0.0.1'; Port=$sink.Client.LocalEndPoint.Port; ManualOnly=$true })
+    $manualServer = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $manualServer.Start()
+    $config.Destinations = @(@{ Protocol='UDP'; Address='127.0.0.1'; Port=$sink.Client.LocalEndPoint.Port; ManualOnly=$true },
+        @{ Protocol='TCP'; Address='127.0.0.1'; Port=$manualServer.LocalEndpoint.Port; ManualOnly=$true; Raw=$true })
     $writeProfile = { $config | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM }
     & $writeProfile
     $launch = [Diagnostics.ProcessStartInfo]::new($Worker)
@@ -98,11 +101,11 @@ function Assert-SctNodeControlScenario([string]$Worker, [string]$Work) {
     $launch.RedirectStandardError = $true
     foreach ($arg in '--config', $configPath, '--control-stdin') { $launch.ArgumentList.Add($arg) }
     $p = [Diagnostics.Process]::Start($launch)
-    $old = $new = $null
+    $old = $new = $manualPeer = $null
     try {
         if ((Read-SctNodeControlLine $p) -notlike 'READY *') { throw 'The scenario node did not start.' }
         $status = Send-SctNodeControl $p @{id=11;operation='status'}
-        if (!$status.success -or $status.destinations.Count -ne 1 -or $sink.Available -ne 0) {
+        if (!$status.success -or $status.destinations.Count -ne 2 -or $sink.Available -ne 0) {
             throw 'Manual-only destination started automatic traffic.'
         }
         $sent = Send-SctNodeControl $p @{id=12;operation='sendOnce';destination=0;formatName='request';
@@ -110,6 +113,21 @@ function Assert-SctNodeControlScenario([string]$Worker, [string]$Work) {
         $remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
         if (!$sent.success -or [Convert]::ToHexString($sink.Receive([ref]$remote)) -ne '230141') {
             throw 'Registered format manual send produced incorrect bytes.'
+        }
+        $accepted = $manualServer.AcceptTcpClientAsync()
+        if (!(Send-SctNodeControl $p @{id=22;operation='sendStep';destination=1;hex='33'}).success) { throw 'First manual step failed.' }
+        $manualPeer = $accepted.WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
+        $manualStream = $manualPeer.GetStream()
+        $manualStream.ReadTimeout = 3500
+        if ($manualStream.ReadByte() -ne 51) { throw 'Manual first step did not send.' }
+        $manualStream.WriteByte(77)
+        do { $rx = Read-SctNodeControlLine $p } until ($rx -like 'RX TCP *')
+        if ($rx.Split(' ')[3] -ne 'TQ==') { throw 'Reply was not observed over the same connection.' }
+        if (!(Send-SctNodeControl $p @{id=23;operation='sendStep';destination=1;hex='34'}).success -or $manualStream.ReadByte() -ne 52) {
+            throw 'The second send did not reuse the existing manual session.'
+        }
+        if (!(Send-SctNodeControl $p @{id=24;operation='resetManual'}).success -or $manualStream.ReadByte() -ne -1) {
+            throw 'Reset did not close the manual stream.'
         }
         $check = {
             param($Client,[string]$Expected)
@@ -132,6 +150,8 @@ function Assert-SctNodeControlScenario([string]$Worker, [string]$Work) {
         & $check $new 'EDIT'
         [void](Send-SctNodeControl $p @{id=14;operation='shutdown'})
     } finally {
+        if ($manualPeer) { $manualPeer.Dispose() }
+        $manualServer.Stop()
         if ($old) { $old.Dispose() }
         if ($new) { $new.Dispose() }
         $sink.Dispose()

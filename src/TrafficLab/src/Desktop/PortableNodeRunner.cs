@@ -7,9 +7,30 @@ using System.Windows.Forms;
 
 namespace TrafficLab;
 
-/// @brief 設定ファイルを編集し、保存した内容で単体ノードを起動する。
-internal sealed class PortableNodeRunner : Form
+/// @brief 同じノード部品を、単体アプリと通信模擬のどちらからもこのウィンドウで開く。
+public sealed class PortableNodeRunner : Form
 {
+    public PortableNodeRunner(string workerPath, string configPath, string registrationDirectory)
+    {
+        Text = "単体ノード操作";
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(840, 605);
+        MinimumSize = new Size(690, 480);
+        BackColor = Graph.Surface;
+        ForeColor = Graph.Ink;
+        Font = new Font("Yu Gothic UI", 10f);
+        var node = new PortableNodeView(workerPath, configPath, registrationDirectory) { Dock = DockStyle.Fill };
+        Controls.Add(node);
+        node.CloseRequested += Close;
+        FormClosing += (_, args) => args.Cancel = !node.ConfirmClose();
+    }
+}
+
+/// @brief 設定・操作・ログはホストウィンドウに依存しないノード1台分の部品に置く。
+internal sealed class PortableNodeView : UserControl
+{
+    internal event Action CloseRequested;
     private readonly string workerPath;
     private readonly string registrationDirectory;
     private string configPath;
@@ -20,13 +41,15 @@ internal sealed class PortableNodeRunner : Form
     private readonly TextBox data = new() { Width = 460, MaxLength = 1200 };
     private readonly NumericUpDown interval = new() { Minimum = 100, Maximum = 60000, Width = 90 };
     private readonly Label status = new() { AutoSize = true };
+    private readonly NodeHistoryPanel history = new();
     private readonly Button start = new() { AutoSize = true, Text = "設定で起動" };
     private readonly Button stop = new() { AutoSize = true, Text = "ノード停止", Enabled = false };
     private readonly Button pause = new() { AutoSize = true, Text = "一時停止", Enabled = false };
     private readonly Button apply = new() { AutoSize = true, Text = "稼働中のノードに適用", Enabled = false };
     private readonly Button edit = new() { AutoSize = true, Text = "メッセージ・シーケンスを編集…" };
     private readonly Button reload = new() { AutoSize = true, Text = "設定を再読込", Enabled = false };
-    private readonly Button manual = new() { AutoSize = true, Text = "1回だけ送信…", Enabled = false };
+    private readonly Button manual = new() { AutoSize = true, Text = "メッセージ送信…", Enabled = false };
+    private readonly Button resetManual = new() { AutoSize = true, Text = "手動接続を閉じる", Enabled = false };
     private readonly Button save = new() { AutoSize = true, Text = "ノード設定を保存…" };
     private readonly System.Windows.Forms.Timer poll = new() { Interval = 120 };
     private readonly System.Diagnostics.Stopwatch startup = new();
@@ -36,7 +59,7 @@ internal sealed class PortableNodeRunner : Form
     private bool controlBusy;
     private bool disposed;
 
-    internal PortableNodeRunner(string workerPath, string configPath, string registrationDirectory)
+    internal PortableNodeView(string workerPath, string configPath, string registrationDirectory)
     {
         this.workerPath = workerPath;
         this.configPath = configPath;
@@ -45,16 +68,16 @@ internal sealed class PortableNodeRunner : Form
         bool traffic = config.Kind == "Traffic";
         bool snmp = config.Kind == "SNMP";
         bool scripted = Format.Scripted(config.Kind);
-        Text = "単体ノード操作";
-        StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(620, 285);
         BackColor = Graph.Surface;
         ForeColor = Graph.Ink;
-        Font = new Font("Yu Gothic UI", 10f);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12) };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, traffic ? 251 : 188));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(layout);
         var body = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            Dock = DockStyle.Fill, Padding = new Padding(14), AutoScroll = true };
-        Controls.Add(body);
+            Dock = DockStyle.Fill, AutoScroll = true };
+        layout.Controls.Add(body, 0, 0);
+        layout.Controls.Add(history, 0, 1);
         body.Controls.Add(new Label { Text = config.Name + "  /  " + config.Kind + "  /  " + config.ListenAddress, AutoSize = true });
         body.Controls.Add(new Label { Text = "実行中の操作は一時的です。保存した設定は単体起動でも使えます。", AutoSize = true });
         if (traffic || snmp)
@@ -75,6 +98,7 @@ internal sealed class PortableNodeRunner : Form
         authoring.Controls.Add(save);
         authoring.Controls.Add(reload);
         authoring.Controls.Add(manual);
+        authoring.Controls.Add(resetManual);
         body.Controls.Add(authoring);
         var actions = new FlowLayoutPanel { AutoSize = true };
         var close = new Button { Text = "停止して閉じる", AutoSize = true };
@@ -89,23 +113,32 @@ internal sealed class PortableNodeRunner : Form
 
         start.Click += (_, _) => Attempt(Start);
         stop.Click += (_, _) => Stop("ノードを停止しました。");
-        close.Click += (_, _) => Close();
+        close.Click += (_, _) => CloseRequested?.Invoke();
         pause.Click += (_, _) => Send(!peer.Paused, false);
         apply.Click += (_, _) => Send(peer.Paused, true);
         edit.Click += (_, _) => Attempt(EditScenario);
         save.Click += (_, _) => Attempt(SaveSettings);
         reload.Click += async (_, _) => await ReloadRunning();
         manual.Click += async (_, _) => await SendOnce();
+        resetManual.Click += async (_, _) =>
+        {
+            var current = peer;
+            if (current == null || controlBusy) return;
+            try
+            {
+                await current.ControlAsync(new NodeControlRequest { Operation = "resetManual" });
+                if (!disposed && peer == current) StatusMessage("手動接続を閉じました。");
+            }
+            catch (Exception ex) { if (!disposed && peer == current) StatusMessage(ex.Message); }
+        };
         data.TextChanged += (_, _) => MarkDirty();
         interval.ValueChanged += (_, _) => MarkDirty();
         status.Text = "設定を読み込みました。";
-        poll.Tick += (_, _) => RefreshStatus();
-        FormClosing += (_, e) =>
-        {
-            if (dirty && MessageBox.Show(this, "保存していない設定を破棄しますか？", Text,
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) e.Cancel = true;
-        };
+        poll.Tick += (_, _) => { history.Flush(); RefreshStatus(); };
     }
+
+    internal bool ConfirmClose() => !dirty || MessageBox.Show(FindForm(), "保存していない設定を破棄しますか？",
+        "単体ノード操作", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
 
     private void MarkDirty()
     {
@@ -122,7 +155,7 @@ internal sealed class PortableNodeRunner : Form
     private void EditScenario()
     {
         using var dialog = new ScenarioEditor(config.Scenario, config.Kind == "Relay", readOnly: false, registrationDirectory);
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
         config.Scenario = dialog.Result;
         MarkDirty();
     }
@@ -134,7 +167,7 @@ internal sealed class PortableNodeRunner : Form
         config.Validate();
         using var picker = new SaveFileDialog { Title = "単体ノード設定を保存", FileName = Path.GetFileName(configPath),
             InitialDirectory = Path.GetDirectoryName(configPath), Filter = "ノード設定 (*.json)|*.json", DefaultExt = "json" };
-        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        if (picker.ShowDialog(FindForm()) != DialogResult.OK) return;
         config.Save(picker.FileName);
         configPath = picker.FileName;
         dirty = false;
@@ -150,6 +183,7 @@ internal sealed class PortableNodeRunner : Form
         pending = 0;
         Volatile.Write(ref lastError, null);
         var candidate = new Peer(workerPath, configPath, config.Kind, e => {
+            history.Enqueue(e);
             if (e.Kind == "ERROR") Volatile.Write(ref lastError, e.Detail);
         });
         try { candidate.Start(); }
@@ -169,8 +203,9 @@ internal sealed class PortableNodeRunner : Form
         peer?.RequestStop();
         peer?.Dispose();
         peer = null;
+        history.Flush();
         start.Enabled = true;
-        stop.Enabled = pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = false;
+        stop.Enabled = pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = resetManual.Enabled = false;
         pause.Text = "一時停止";
         status.Text = message;
     }
@@ -232,7 +267,7 @@ internal sealed class PortableNodeRunner : Form
             if (peer != current || disposed) return;
             if (state.Destinations is not { Count: > 0 }) { StatusMessage("設定にTCP/UDPの送信先がありません。"); return; }
             using var dialog = new ManualNodeMessageDialog(state.Destinations, config.Scenario);
-            if (dialog.ShowDialog(this) != DialogResult.OK || peer != current) return;
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK || peer != current) return;
             var response = await current.ControlAsync(dialog.Request);
             if (!disposed && peer == current) StatusMessage($"{response.BytesSent} バイト送信しました。");
         }
@@ -261,7 +296,7 @@ internal sealed class PortableNodeRunner : Form
         }
         bool ready = peer.Applied != 0;
         bool applying = pending != 0 && peer.Applied != pending;
-        pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = ready && !applying && !controlBusy;
+        pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = resetManual.Enabled = ready && !applying && !controlBusy;
         pause.Text = peer.Paused ? "再開" : "一時停止";
         if (error != null)
             status.Text = error;

@@ -5,8 +5,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $worker = Join-Path $root ('build/embedded-node-' + [Guid]::NewGuid().ToString('N'))
-$project = Join-Path $root 'src/TrafficLab/src/Worker/TrafficNode.csproj'
-dotnet publish $project -c Release -r win-x64 -p:KawattayoLocalRestore=true -p:DebugType=None -o $worker | Out-Host
+$project = Join-Path $root 'src/TrafficLab/src/NodeDesktop/TrafficNode.Desktop.csproj'
+dotnet publish $project -c Release -r win-x64 --self-contained true `
+    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:PublishTrimmed=false `
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:KawattayoLocalRestore=true -p:DebugType=None -o $worker | Out-Host
 if ($LASTEXITCODE) { throw 'TrafficLab node build failed.' }
 $resource = Join-Path $worker 'TrafficNode.exe'
 $main = Join-Path $root 'avalonia/Kawattayo.Avalonia.csproj'

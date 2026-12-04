@@ -20,7 +20,7 @@ internal static class NodeBundle
                     writer.Write(config.ToJson());
                 CopyResource(zip, "使い方.md", "guide");
                 CopyResource(zip, "licenses/Kawattayo-MIT.txt", "kawattayo");
-                foreach (var name in new[] { "SharpSnmpLib-MIT.txt", "dotnet-runtime-LICENSE.txt", "dotnet-nativeaot-NOTICES.txt" })
+                foreach (var name in new[] { "SharpSnmpLib-MIT.txt", "dotnet-runtime-LICENSE.txt", "dotnet-runtime-NOTICES.txt", "dotnet-windowsdesktop-LICENSE.txt" })
                     CopyResource(zip, "licenses/" + name, name);
             }
             File.Move(tmp, path, true);

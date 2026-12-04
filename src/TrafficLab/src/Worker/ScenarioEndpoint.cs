@@ -131,7 +131,8 @@ internal sealed class ScenarioEndpoint
             emit("RULE", protocol, port, Format.Utf8.GetBytes($"「{state.Name}」に一致するルールなし"));
             return null;
         }
-        emit("RULE", protocol, port, Format.Utf8.GetBytes($"{state.Name} / {rule.Name}"));
+        var nextState = string.IsNullOrEmpty(rule.Next) ? state.Name : rule.Next;
+        emit("RULE", protocol, port, Format.Utf8.GetBytes($"{state.Name} / {rule.Name} → {nextState}"));
         byte[] result = null;
         if (!rule.Drop)
         {

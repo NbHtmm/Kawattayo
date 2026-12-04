@@ -154,6 +154,7 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         $reopened.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         Move-Item -LiteralPath $saved -Destination (Join-Path $scripted 'node.json') -Force
         Assert-SctStandaloneScenario (Join-Path $scripted 'TrafficNode.exe') $scripted
+        Assert-SctStandaloneNodeGui (Join-Path $scripted 'TrafficNode.exe') $scripted
         Assert-SctNodeControl (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-test')
         Assert-SctNodeControlScenario (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-scenario')
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
@@ -193,7 +194,8 @@ function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
     $launch.RedirectStandardInput = $true
     $launch.RedirectStandardOutput = $true
     $launch.RedirectStandardError = $true
-    # 引数なしで EXE の隣を読む。標準入力を閉じても単体動作を続ける。
+    # ヘッドレス起動で EXE の隣を読む。標準入力を閉じても単体動作を続ける。
+    $launch.ArgumentList.Add('--headless')
     $p = [Diagnostics.Process]::Start($launch)
     $udp = $tcp = $null
     try {
@@ -227,5 +229,42 @@ function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
         if ($udp) { $udp.Dispose() }
         if (!$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
         $p.Dispose()
+    }
+}
+
+# Explorerと同様に引数なしで、かわったよのないフォルダーのEXEを開く。
+function Assert-SctStandaloneNodeGui([string]$Exe,[string]$Work) {
+    $launch = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $launch.UseShellExecute = $false
+    $launch.WorkingDirectory = [IO.Path]::GetTempPath()
+    $app = [Diagnostics.Process]::Start($launch)
+    try {
+        $view = Wait-SctUi 'standalone node GUI from TrafficNode.exe' { Get-SctOwnedWindow $app.Id '単体ノード操作' }
+        if (!(Get-SctUiLabel $view 'メッセージ・シーケンスを編集…') -or
+            !(Get-SctUiLabel $view 'メッセージ送信…') -or !(Get-SctUiLabel $view '通信ログ')) {
+            throw 'The standalone GUI is missing shared node controls.'
+        }
+        Invoke-SctUiButton $view '設定で起動'
+        $label = Wait-SctUi 'standalone GUI exposes live ports' { Get-SctUiLabel $view 'TCP ' -Prefix }
+        if ($label.Current.Name -notmatch 'UDP (\d+)') { throw 'No UDP port was displayed.' }
+        $udp = [Net.Sockets.UdpClient]::new()
+        try {
+            $udp.Connect('127.0.0.2', [int]$Matches[1])
+            $udp.Client.ReceiveTimeout = 3500
+            $remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+            [void]$udp.Send([byte[]]@(32,1,65), 3)
+            if ([Convert]::ToHexString($udp.Receive([ref]$remote)) -ne '40055245414459') { throw 'GUI first reply did not match.' }
+            [void]$udp.Send([byte[]]@(96,1,90), 3)
+            if ([Convert]::ToHexString($udp.Receive([ref]$remote)) -ne '80024F4B') { throw 'GUI second reply did not match.' }
+            [void](Wait-SctUi 'live log shows executed sequence rule' {
+                Get-SctUiLabel $view 'second / second → first'
+            })
+            Save-SctMapWindow $view $app.Id (Join-Path $Work 'standalone-node.png')
+        } finally { $udp.Dispose() }
+        Invoke-SctTrafficLabDialogButton $view '停止して閉じる' $app.Id
+        if (!$app.WaitForExit(5000)) { throw 'The standalone GUI did not stop.' }
+    } finally {
+        if (!$app.HasExited) { $app.Kill(); [void]$app.WaitForExit(3000) }
+        $app.Dispose()
     }
 }

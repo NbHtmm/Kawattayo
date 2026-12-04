@@ -66,6 +66,7 @@ public sealed class NodeControlProtocolTests
             if (paused.HasValue) Paused = paused.Value;
         }
         public int SendOnce(NodeControlRequest request) => Convert.FromHexString(request.Hex).Length;
+        public void ResetManualConnections() { }
         public void Reload() => throw new InvalidDataException("不正な設定");
     }
 }
