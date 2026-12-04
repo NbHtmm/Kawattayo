@@ -35,7 +35,7 @@ internal static class InventoryTests
         {
             // 比較データを混入させない一方、意図して追加した画面・連携の設定は許可する。
             string[] allowedSettings = ["Pinned", "MonitorEntryLimit", "CollectorPinned", "CollectorRecursive",
-                "CollectorExclusions", "WinMergeExecutable", "LowServerLoad", "WatchDirectoryTime", "NotifyDeleted", "ExcludedFilePatterns",
+                "CollectorExclusions", "WinMergeExecutable", "TrafficNodeExecutable", "LowServerLoad", "WatchDirectoryTime", "NotifyDeleted", "ExcludedFilePatterns",
                 "TextSizePoints", "RenotifyUnread", "ReadOnFileOpen", "RecursiveFolders", "DarkMode", "Version", "PollSeconds",
                 "Paused", "KeepInTray", "Items", "WaitForStable", "StableSeconds"];
             string[] allowedRegistration = ["Id", "Path", "DisplayName", "IsFolder", "RecursiveOverride", "Recursive", "WaitForStableOverride"];
