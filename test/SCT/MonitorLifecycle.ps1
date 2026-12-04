@@ -36,6 +36,12 @@ function Invoke-SctMonitorLifecycle([string]$Package, [string]$Work, [string]$Mo
             $main = Get-SctMonitorWindow $p
             if ($main -and (Get-SctUiLabel $main '未読 0 件') -and (Get-SctUiLabel $main '最終巡回 ' -Prefix)) { $main }
         }
+        # 版番号を実行ファイルのメタデータと照合し、RC が安定版に見えないことも確認する。
+        $productVersion = ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -split '\+', 2)[0]
+        $expectedTitle = "かわったよ v$productVersion · Avalonia"
+        if ($productVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $view.Current.Name -cne $expectedTitle) {
+            throw "Version mismatch: expected '$expectedTitle', got '$($view.Current.Name)'."
+        }
         switch ($Mode) {
             'FolderOffline' { Test-SctLocalFolderOffline $p $view $root $file $evidence }
             'Exclusions' { Test-SctFolderExclusions $p $view $root $evidence }

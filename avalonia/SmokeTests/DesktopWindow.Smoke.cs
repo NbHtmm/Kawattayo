@@ -42,8 +42,7 @@ internal sealed partial class DesktopWindow
                 Require(__inbox.Items.Count == 3 && __inbox.Items.Cast<Row>().Last().Path == sample, "再帰ツリーの展開");
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 var collapse = this.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "すべて折りたたむ"));
-                var productVersion = typeof(DesktopWindow).Assembly.GetName().Version!.ToString(3);
-                Require(Title == $"かわったよ v{productVersion} · Avalonia", "タイトルとビルドのバージョンが一致");
+                Require(Title == $"{DesktopIdentity.WindowTitle} · Avalonia", "タイトルとビルドのバージョンが一致");
                 Require(collapse is { IsEffectivelyVisible: true, Bounds.Width: > 0, Bounds.Height: > 0 }
                     && collapse.TranslatePoint(default, this) is { } location
                     && location.X >= 0 && location.Y >= 0
