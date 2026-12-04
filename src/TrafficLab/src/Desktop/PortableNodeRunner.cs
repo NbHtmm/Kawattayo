@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Threading.Tasks;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -12,6 +13,7 @@ internal sealed class PortableNodeRunner : Form
     private readonly string workerPath;
     private readonly string registrationDirectory;
     private string configPath;
+    private string startedPath;
     private NodeConfiguration config;
     private Node runningSettings;
     private Peer peer;
@@ -23,12 +25,15 @@ internal sealed class PortableNodeRunner : Form
     private readonly Button pause = new() { AutoSize = true, Text = "一時停止", Enabled = false };
     private readonly Button apply = new() { AutoSize = true, Text = "稼働中のノードに適用", Enabled = false };
     private readonly Button edit = new() { AutoSize = true, Text = "メッセージ・シーケンスを編集…" };
+    private readonly Button reload = new() { AutoSize = true, Text = "設定を再読込", Enabled = false };
+    private readonly Button manual = new() { AutoSize = true, Text = "1回だけ送信…", Enabled = false };
     private readonly Button save = new() { AutoSize = true, Text = "ノード設定を保存…" };
     private readonly System.Windows.Forms.Timer poll = new() { Interval = 120 };
     private readonly System.Diagnostics.Stopwatch startup = new();
     private string lastError;
     private int pending;
     private bool dirty;
+    private bool controlBusy;
     private bool disposed;
 
     internal PortableNodeRunner(string workerPath, string configPath, string registrationDirectory)
@@ -68,6 +73,8 @@ internal sealed class PortableNodeRunner : Form
         if (scripted) authoring.Controls.Add(edit);
         else edit.Visible = false;
         authoring.Controls.Add(save);
+        authoring.Controls.Add(reload);
+        authoring.Controls.Add(manual);
         body.Controls.Add(authoring);
         var actions = new FlowLayoutPanel { AutoSize = true };
         var close = new Button { Text = "停止して閉じる", AutoSize = true };
@@ -87,6 +94,8 @@ internal sealed class PortableNodeRunner : Form
         apply.Click += (_, _) => Send(peer.Paused, true);
         edit.Click += (_, _) => Attempt(EditScenario);
         save.Click += (_, _) => Attempt(SaveSettings);
+        reload.Click += async (_, _) => await ReloadRunning();
+        manual.Click += async (_, _) => await SendOnce();
         data.TextChanged += (_, _) => MarkDirty();
         interval.ValueChanged += (_, _) => MarkDirty();
         status.Text = "設定を読み込みました。";
@@ -129,7 +138,7 @@ internal sealed class PortableNodeRunner : Form
         config.Save(picker.FileName);
         configPath = picker.FileName;
         dirty = false;
-        status.Text = peer == null ? "設定を保存しました。" : "設定を保存しました。メッセージとシーケンスは次回の起動から有効です。";
+        status.Text = peer == null ? "設定を保存しました。" : "設定を保存しました。稼働中のノードには「設定を再読込」で反映できます。";
     }
 
     private void Start()
@@ -146,6 +155,7 @@ internal sealed class PortableNodeRunner : Form
         try { candidate.Start(); }
         catch { candidate.Dispose(); throw; }
         peer = candidate;
+        startedPath = Path.GetFullPath(configPath);
         start.Enabled = false;
         stop.Enabled = true;
         status.Text = "起動中…";
@@ -160,7 +170,7 @@ internal sealed class PortableNodeRunner : Form
         peer?.Dispose();
         peer = null;
         start.Enabled = true;
-        stop.Enabled = pause.Enabled = apply.Enabled = false;
+        stop.Enabled = pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = false;
         pause.Text = "一時停止";
         status.Text = message;
     }
@@ -181,6 +191,66 @@ internal sealed class PortableNodeRunner : Form
         RefreshStatus();
     }
 
+    private async Task ReloadRunning()
+    {
+        var current = peer;
+        if (current == null || controlBusy) return;
+        if (dirty) { status.Text = "先に編集中の設定を保存してください。"; return; }
+        if (!string.Equals(startedPath, Path.GetFullPath(configPath), StringComparison.OrdinalIgnoreCase))
+        { status.Text = "別名で保存した設定を使うには、ノードを再起動してください。"; return; }
+        try
+        {
+            var candidate = NodeConfiguration.Load(startedPath);
+            controlBusy = true;
+            RefreshStatus();
+            await current.ControlAsync(new NodeControlRequest { Operation = "reload" });
+            if (peer != current || disposed) return;
+            config = candidate;
+            runningSettings = candidate.ToNode();
+            if (config.Kind is "Traffic" or "SNMP") data.Text = config.Data;
+            if (config.Kind == "Traffic") interval.Value = config.IntervalMs;
+            dirty = false;
+            StatusMessage("設定を再読込しました。");
+        }
+        catch (Exception ex) { if (!disposed && peer == current) StatusMessage(ex.Message); }
+        finally
+        {
+            controlBusy = false;
+            if (!disposed && peer == current) RefreshStatus();
+        }
+    }
+
+    private async Task SendOnce()
+    {
+        var current = peer;
+        if (current == null || controlBusy) return;
+        try
+        {
+            controlBusy = true;
+            RefreshStatus();
+            var state = await current.ControlAsync(new NodeControlRequest { Operation = "status" });
+            if (peer != current || disposed) return;
+            if (state.Destinations is not { Count: > 0 }) { StatusMessage("設定にTCP/UDPの送信先がありません。"); return; }
+            using var dialog = new ManualNodeMessageDialog(state.Destinations, config.Scenario);
+            if (dialog.ShowDialog(this) != DialogResult.OK || peer != current) return;
+            var response = await current.ControlAsync(dialog.Request);
+            if (!disposed && peer == current) StatusMessage($"{response.BytesSent} バイト送信しました。");
+        }
+        catch (Exception ex) { if (!disposed && peer == current) StatusMessage(ex.Message); }
+        finally
+        {
+            controlBusy = false;
+            if (!disposed && peer == current) RefreshStatus();
+        }
+    }
+
+    private long showStatusUntil;
+    private void StatusMessage(string message)
+    {
+        status.Text = message;
+        showStatusUntil = Environment.TickCount64 + 4500;
+    }
+
     private void RefreshStatus()
     {
         string error = Volatile.Read(ref lastError);
@@ -191,13 +261,13 @@ internal sealed class PortableNodeRunner : Form
         }
         bool ready = peer.Applied != 0;
         bool applying = pending != 0 && peer.Applied != pending;
-        pause.Enabled = apply.Enabled = ready && !applying;
+        pause.Enabled = apply.Enabled = reload.Enabled = manual.Enabled = ready && !applying && !controlBusy;
         pause.Text = peer.Paused ? "再開" : "一時停止";
         if (error != null)
             status.Text = error;
         else if (!ready && startup.ElapsedMilliseconds > 5500)
             status.Text = "ノード設定の反映がタイムアウトしました。";
-        else if (ready)
+        else if (ready && Environment.TickCount64 >= showStatusUntil)
             status.Text = $"TCP {peer.TcpPort}  /  UDP {peer.UdpPort}  /  送信 {Interlocked.Read(ref peer.Sent)}  受信 {Interlocked.Read(ref peer.Received)}";
     }
 

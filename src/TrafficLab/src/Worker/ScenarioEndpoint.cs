@@ -15,6 +15,8 @@ internal sealed class ScenarioEndpoint
     private readonly Func<bool> paused;
     private readonly Action<string, string, int, byte[]> emit;
     private readonly Dictionary<IPEndPoint, Conversation> udpPeers = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<NetworkStream, byte> tcpPeers = new();
+    private volatile bool retired;
     private readonly IPEndPoint tcpTarget, udpTarget;
     private readonly IPAddress bindAddress;
 
@@ -36,25 +38,50 @@ internal sealed class ScenarioEndpoint
         public void Dispose() { Tcp?.Dispose(); Udp?.Dispose(); }
     }
 
+    internal void Retire()
+    {
+        retired = true;
+        foreach (var stream in tcpPeers.Keys) stream.Close();
+        lock (udpPeers)
+        {
+            foreach (var peer in udpPeers.Values) peer.Dispose();
+            udpPeers.Clear();
+        }
+    }
+
     public void ServeTcp(NetworkStream stream, int port)
     {
+        tcpPeers.TryAdd(stream, 0);
         using var conversation = new Conversation { State = plan.Initial };
-        stream.WriteTimeout = 1500;
         try
         {
-            while (true)
+            if (retired) return;
+            stream.WriteTimeout = 1500;
+            while (!retired)
             {
                 stream.ReadTimeout = 30000; // Idle timeout; a partial frame has its own shorter deadline.
                 var frame = plan.Codec(conversation.State.RequestFormat).Read(stream);
                 if (frame == null) return;
                 var reply = Process(conversation, frame, "TCP", port);
-                if (reply != null) stream.Write(reply);
+                if (!retired && reply != null) stream.Write(reply);
             }
         }
-        catch (Exception ex) when (Expected(ex)) { Warn("TCP", port, ex); }
+        catch (Exception ex) when (Expected(ex) || ex is ObjectDisposedException)
+        {
+            if (!retired) Warn("TCP", port, ex);
+        }
+        finally { tcpPeers.TryRemove(stream, out _); }
     }
 
     public void ServeUdp(UdpClient listener, IPEndPoint peer, byte[] data)
+    {
+        lock (udpPeers)
+        {
+            if (!retired) ServeDatagram(listener, peer, data);
+        }
+    }
+
+    private void ServeDatagram(UdpClient listener, IPEndPoint peer, byte[] data)
     {
         if (data.Length is < 1 or > Format.MaxData) return;
         long now = Environment.TickCount64;
@@ -78,7 +105,7 @@ internal sealed class ScenarioEndpoint
             var frame = plan.Codec(conversation.State.RequestFormat).Read(frameData, datagram: true);
             if (frame == null) return;
             var reply = Process(conversation, frame, "UDP", peer.Port);
-            if (reply != null) listener.Send(reply, reply.Length, peer);
+            if (!retired && reply != null) listener.Send(reply, reply.Length, peer);
         }
         catch (Exception ex) when (Expected(ex))
         {

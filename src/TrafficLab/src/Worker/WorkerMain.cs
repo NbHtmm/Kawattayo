@@ -28,7 +28,7 @@ internal static class WorkerMain
         {
             var path = args.Length == 0 ? Path.Combine(AppContext.BaseDirectory, "node.json") : args[1];
             var config = NodeConfiguration.Load(path);
-            return Worker.Run(config.ListenPort, config.Kind, config.RawTcp, config, controlled);
+            return Worker.Run(config.ListenPort, config.Kind, config.RawTcp, config, controlled, Path.GetFullPath(path));
         }
         catch (Exception ex)
         {

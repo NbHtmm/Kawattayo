@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -31,6 +32,7 @@ namespace TrafficLab
         private readonly Action<TrafficEvent> emit;
         private readonly object pipe = new object();
         private bool started;
+        private readonly ConcurrentDictionary<int, TaskCompletionSource<NodeControlResponse>> controlRequests = new();
         private readonly bool scripted;
 
         public Peer(int id, string path, int port, string kind, bool rawTcp, Action<TrafficEvent> emit)
@@ -52,7 +54,12 @@ namespace TrafficLab
             foreach (var argument in arguments) Process.StartInfo.ArgumentList.Add(argument);
             Process.OutputDataReceived += (s, e) => {
                 if (e.Data != null) Read(e.Data);
-                else Ready.TrySetException(new IOException(Filename + " が起動処理を完了しませんでした。"));
+                else
+                {
+                    var error = new IOException(Filename + " が終了し、制御パイプが閉じました。");
+                    Ready.TrySetException(error);
+                    foreach (var request in controlRequests.Values) request.TrySetException(error);
+                }
             };
             Process.ErrorDataReceived += (s, e) => {
                 if (String.IsNullOrEmpty(e.Data)) return;
@@ -81,8 +88,27 @@ namespace TrafficLab
         {
             Format.CheckNode(node);
             int id = Interlocked.Increment(ref sequence);
-            Command(NodeConfiguration.SetCommand(node.Kind, node.Interval, node.Data, paused, id));
+            WriteRequest(new NodeControlRequest { Id = id, Operation = "apply", Paused = paused,
+                IntervalMs = node.Kind == "Traffic" ? node.Interval : null, Data = node.Kind is "Traffic" or "SNMP" ? node.Data : null });
             return id;
+        }
+
+        private void WriteRequest(NodeControlRequest request) =>
+            Command(JsonSerializer.Serialize(request, NodeControlJson.Default.NodeControlRequest));
+
+        internal async Task<NodeControlResponse> ControlAsync(NodeControlRequest request)
+        {
+            request.Id = Interlocked.Increment(ref sequence);
+            var completion = new TaskCompletionSource<NodeControlResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            controlRequests[request.Id] = completion;
+            try
+            {
+                WriteRequest(request);
+                var response = await completion.Task.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);
+                if (!response.Success) throw new InvalidOperationException(response.Error);
+                return response;
+            }
+            finally { controlRequests.TryRemove(request.Id, out _); }
         }
 
         private void Log(string kind, string protocol, int port, string detail)
@@ -92,6 +118,27 @@ namespace TrafficLab
 
         private void Read(string line)
         {
+            if (line.StartsWith('{'))
+            {
+                try
+                {
+                    var response = JsonSerializer.Deserialize(line, NodeControlJson.Default.NodeControlResponse);
+                    if (response == null || response.Version != 1) return;
+                    if (response.Operation == "apply")
+                    {
+                        if (response.Success)
+                        {
+                            Paused = response.Paused;
+                            Applied = response.Id;
+                            Log(Paused ? "PAUSE" : "ACTIVE", "", 0, Paused ? "自動動作を停止" : "設定を適用");
+                        }
+                        else Log("ERROR", "", 0, response.Error);
+                    }
+                    if (controlRequests.TryGetValue(response.Id, out var pending)) pending.TrySetResult(response);
+                }
+                catch (JsonException) { Log("ERROR", "", 0, "制御応答の形式を読み取れません。"); }
+                return;
+            }
             var f = line.Split(' ');
             int port;
             if (f.Length == 3 && f[0] == "READY" && Int32.TryParse(f[1], out TcpPort) && Int32.TryParse(f[2], out UdpPort))

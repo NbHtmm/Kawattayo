@@ -9,24 +9,20 @@ using System.Threading;
 
 namespace TrafficLab
 {
-    internal static class Worker
+    internal static partial class Worker
     {
-        private sealed class Transmission
+        private sealed record Transmission(int Interval, byte[] Data, bool Paused)
         {
-            internal readonly int Interval;
-            internal readonly byte[] Data;
-            internal readonly bool Paused;
-            internal Transmission(int interval, byte[] data, bool paused) { Interval = interval; Data = data; Paused = paused; }
+            internal string Community { get; init; } = "public";
+            internal int Offset { get; init; }
+            internal SnmpAgent.OidView SnmpOids { get; init; }
+            internal bool ReplyOnReceive { get; init; }
+            internal ScenarioEndpoint Scenario { get; init; }
         }
 
         private sealed class Runtime
         {
             internal volatile Transmission Settings = new Transmission(1000, new byte[0], true);
-            internal string Community = "public";
-            internal int Offset;
-            internal SnmpAgent.OidView SnmpOids;
-            internal bool ReplyOnReceive;
-            internal volatile ScenarioEndpoint Scenario;
             internal readonly System.Diagnostics.Stopwatch Uptime = System.Diagnostics.Stopwatch.StartNew();
             internal readonly Semaphore Connections = new Semaphore(48, 48);
         }
@@ -41,7 +37,7 @@ namespace TrafficLab
             Console.WriteLine(kind + " " + protocol + " " + Format.Num(port) + " " + Convert.ToBase64String(data));
         }
 
-        public static int Run(int port, string kind, bool rawTcp, NodeConfiguration config = null, bool controlled = false)
+        public static int Run(int port, string kind, bool rawTcp, NodeConfiguration config = null, bool controlled = false, string configPath = null)
         {
             Console.InputEncoding = Format.Utf8;
             Console.OutputEncoding = Format.Utf8;
@@ -66,14 +62,19 @@ namespace TrafficLab
                     if (tcp != null) Start(() => ReceiveTcp(tcp, rt, rawTcp, scripted));
                     Start(() => ReceiveUdp(udp, rt, kind));
                     Console.WriteLine("READY " + (tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port) + " " + ((IPEndPoint)udp.Client.LocalEndPoint).Port);
+                    var destinations = new List<NodeDestination>();
+                    var control = new NodeRuntimeControl(rt, kind, bindAddress, tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port,
+                        ((IPEndPoint)udp.Client.LocalEndPoint).Port, config, configPath, destinations);
                     var routes = new HashSet<string>();
                     // 設定で初期状態を作り、GUI管理時だけ同じ操作を標準入力で受け付ける。
                     var commands = config?.SetupCommands().Append(
                         NodeConfiguration.SetCommand(kind, config.IntervalMs, config.Data, false, -1));
                     using var initial = commands?.GetEnumerator();
+                    bool apiActive = false;
                     string ReadCommand()
                     {
                         if (initial != null && initial.MoveNext()) return initial.Current;
+                        if (controlled) apiActive = true;
                         if (config == null || controlled) return Console.ReadLine();
                         // ファイルから起動したノードは親プロセスや標準入力がなくても動作する。
                         Thread.Sleep(Timeout.Infinite);
@@ -82,18 +83,24 @@ namespace TrafficLab
                     string line;
                     while ((line = ReadCommand()) != null)
                     {
+                        if (apiActive || line.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal))
+                        {
+                            apiActive = true;
+                            bool shutdown = NodeControlProtocol.Handle(line, control, out var reply);
+                            Console.WriteLine(reply);
+                            if (shutdown) return 0;
+                            continue;
+                        }
                         var fields = line.Split(' ');
                         if (fields.Length == 1 && fields[0] == "STOP") return 0;
                         if (fields.Length == 5 && fields[0] == "SET" && (fields[2] == "0" || fields[2] == "1"))
                         {
                             int interval = Format.Int(fields[1]);
                             string data = Format.Decode(fields[3]);
-                            if (kind == "Traffic") Format.CheckTransmission(interval, data);
-                            else if (!scripted) Format.CheckNode(new Node { Kind = kind, Community = rt.Community, Data = data, TimeOffset = rt.Offset });
-                            rt.Settings = new Transmission(interval, Format.Utf8.GetBytes(data), fields[2] == "1");
+                            control.Apply(fields[2] == "1", interval, data);
                             Console.WriteLine("STATE " + fields[2] + " " + Format.Num(Format.Int(fields[4])));
                         }
-                        else if ((fields.Length == 3 || fields.Length == 4) && fields[0] == "ROUTE" && kind == "Relay" && rt.Scenario == null)
+                        else if ((fields.Length == 3 || fields.Length == 4) && fields[0] == "ROUTE" && kind == "Relay" && rt.Settings.Scenario == null)
                         {
                             int target = Format.Int(fields[2]);
                             var address = fields.Length == 4 ? NodeConfiguration.Address(fields[3]) : IPAddress.Loopback;
@@ -103,24 +110,23 @@ namespace TrafficLab
                             else if (fields[1] == "UDP" && !endpoint.Equals(udp.Client.LocalEndPoint)) udpTarget = endpoint;
                             else throw new InvalidDataException("中継先には、このノードとは別の宛先を指定してください。");
                         }
-                        else if (fields.Length == 2 && fields[0] == "SCENARIO" && scripted && rt.Scenario == null)
+                        else if (fields.Length == 2 && fields[0] == "SCENARIO" && scripted && rt.Settings.Scenario == null)
                         {
                             var plan = ProtocolScenario.FromJson(Format.Decode(fields[1])).Compile(kind == "Relay");
-                            rt.Scenario = new ScenarioEndpoint(plan, kind == "Relay", tcpTarget, udpTarget,
-                                bindAddress, () => rt.Settings.Paused, Emit);
+                            rt.Settings = rt.Settings with { Scenario = new ScenarioEndpoint(plan, kind == "Relay",
+                                tcpTarget, udpTarget, bindAddress, () => rt.Settings.Paused, Emit) };
                         }
                         else if (fields.Length == 3 && fields[0] == "SERVICE" && Format.Service(kind) && rt.Settings.Paused)
                         {
-                            rt.Community = Format.Decode(fields[1]);
-                            rt.Offset = Format.Int(fields[2]);
+                            rt.Settings = rt.Settings with { Community = Format.Decode(fields[1]), Offset = Format.Int(fields[2]) };
                         }
                         else if (fields.Length == 2 && fields[0] == "OIDS" && kind == "SNMP" && rt.Settings.Paused)
                         {
-                            rt.SnmpOids = SnmpAgent.Compile(SnmpOidTable.Decode(fields[1]));
+                            rt.Settings = rt.Settings with { SnmpOids = SnmpAgent.Compile(SnmpOidTable.Decode(fields[1])) };
                         }
                         else if (fields.Length == 2 && fields[0] == "REPLY" && kind == "Traffic" && rt.Settings.Paused)
                         {
-                            rt.ReplyOnReceive = fields[1] == "1";
+                            rt.Settings = rt.Settings with { ReplyOnReceive = fields[1] == "1" };
                         }
                         else if ((fields.Length == 5 || fields.Length == 6) && fields[0] == "LINK" && Format.Protocol(fields[1]) && kind == "Traffic")
                         {
@@ -132,6 +138,7 @@ namespace TrafficLab
                             string protocol = fields[1];
                             bool raw = fields[3] == "raw";
                             string community = fields[4] == "-" ? "" : Format.Decode(fields[4]);
+                            destinations.Add(new NodeDestination { Protocol = protocol, Address = address.ToString(), Port = target, Raw = raw });
                             Start(() => SendLoop(rt, protocol, new IPEndPoint(address, target), bindAddress, raw, community));
                         }
                         else throw new InvalidDataException("Invalid control message");
@@ -164,7 +171,7 @@ namespace TrafficLab
                             int remotePort = ((IPEndPoint)client.Client.RemoteEndPoint).Port;
                             if (scripted)
                             {
-                                rt.Scenario?.ServeTcp(stream, remotePort);
+                                rt.Settings.Scenario?.ServeTcp(stream, remotePort);
                                 return;
                             }
                             if (rawTcp)
@@ -176,7 +183,7 @@ namespace TrafficLab
                                     var chunk = new byte[read]; Buffer.BlockCopy(buffer, 0, chunk, 0, read);
                                     Emit("RX", "TCP", remotePort, chunk);
                                     var settings = rt.Settings;
-                                    if (rt.ReplyOnReceive && !settings.Paused)
+                                    if (settings.ReplyOnReceive && !settings.Paused)
                                     {
                                         stream.Write(settings.Data, 0, settings.Data.Length);
                                         Emit("TX", "TCP", remotePort, settings.Data);
@@ -198,6 +205,15 @@ namespace TrafficLab
                     finally { rt.Connections.Release(); }
                 });
             }
+        }
+
+        private static void WritePayload(Stream stream, byte[] bytes, bool raw)
+        {
+            if (raw) { stream.Write(bytes, 0, bytes.Length); return; }
+            var frame = new byte[4 + bytes.Length];
+            Buffer.BlockCopy(BitConverter.GetBytes(IPAddress.HostToNetworkOrder(bytes.Length)), 0, frame, 0, 4);
+            Buffer.BlockCopy(bytes, 0, frame, 4, bytes.Length);
+            stream.Write(frame, 0, frame.Length);
         }
 
         private static bool ReadAll(Stream stream, byte[] data)
@@ -222,7 +238,7 @@ namespace TrafficLab
                     var bytes = client.Receive(ref remote);
                     if (Format.Scripted(kind))
                     {
-                        rt.Scenario?.ServeUdp(client, remote, bytes);
+                        rt.Settings.Scenario?.ServeUdp(client, remote, bytes);
                         continue;
                     }
                     if (kind == "Traffic")
@@ -231,7 +247,7 @@ namespace TrafficLab
                         {
                             Emit("RX", "UDP", remote.Port, bytes);
                             var settings = rt.Settings;
-                            if (rt.ReplyOnReceive && !settings.Paused)
+                            if (settings.ReplyOnReceive && !settings.Paused)
                             {
                                 client.Send(settings.Data, settings.Data.Length, remote);
                                 Emit("TX", "UDP", remote.Port, settings.Data);
@@ -244,8 +260,8 @@ namespace TrafficLab
                     if (current.Paused) continue;
                     var received = DateTime.UtcNow;
                     byte[] reply = kind == "SNMP"
-                        ? SnmpAgent.Respond(bytes, rt.Community, Encoding.ASCII.GetString(current.Data), (uint)(rt.Uptime.ElapsedMilliseconds / 10), rt.SnmpOids)
-                        : TimeServer.Respond(bytes, received, rt.Offset);
+                        ? SnmpAgent.Respond(bytes, current.Community, Encoding.ASCII.GetString(current.Data), (uint)(rt.Uptime.ElapsedMilliseconds / 10), current.SnmpOids)
+                        : TimeServer.Respond(bytes, received, current.Offset);
                     if (reply == null) continue;
                     Emit("RX", kind, remote.Port, Format.Utf8.GetBytes("要求 " + bytes.Length + " B"));
                     client.Send(reply, reply.Length, remote);
@@ -322,15 +338,7 @@ namespace TrafficLab
                                 Start(() => ReadTcpReplies(connection, port));
                             }
                         }
-                        var stream = tcp.GetStream();
-                        if (rawTcp) stream.Write(current.Data, 0, current.Data.Length);
-                        else
-                        {
-                            var frame = new byte[4 + current.Data.Length];
-                            Buffer.BlockCopy(BitConverter.GetBytes(IPAddress.HostToNetworkOrder(current.Data.Length)), 0, frame, 0, 4);
-                            Buffer.BlockCopy(current.Data, 0, frame, 4, current.Data.Length);
-                            stream.Write(frame, 0, frame.Length);
-                        }
+                        WritePayload(tcp.GetStream(), current.Data, rawTcp);
                     }
                     else if (protocol == "UDP")
                     {

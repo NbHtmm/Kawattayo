@@ -15,6 +15,8 @@ internal sealed class NodeDestination
     public string Address { get; set; } = "127.0.0.1";
     public int Port { get; set; }
     public bool Raw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ManualOnly { get; set; }
     public string Community { get; set; }
 }
 
@@ -93,13 +95,15 @@ internal sealed class NodeConfiguration
             throw new InvalidDataException("ノード設定の種類・名前・ポートまたはバージョンが正しくありません。");
         Address(ListenAddress);
         Format.CheckNode(ToNode());
-        if (Kind == "Relay" && (Destinations.Count == 0 || Destinations.GroupBy(x => x?.Protocol).Any(g => g.Count() > 1)))
+        var automatic = Destinations.Where(d => d?.ManualOnly != true).ToArray();
+        if (Kind == "Relay" && (automatic.Length == 0 || automatic.GroupBy(x => x?.Protocol).Any(g => g.Count() > 1)))
             throw new InvalidDataException("中継先を TCP・UDP ごとに 1 か所まで指定してください。");
         var distinct = new HashSet<(string, string, int)>();
         foreach (var dest in Destinations)
         {
             if (dest == null || !Format.Protocol(dest.Protocol) || dest.Port is < 1 or > 65535 ||
-                (Kind != "Traffic" && (Kind != "Relay" || Format.Service(dest.Protocol))) ||
+                (dest.ManualOnly && Format.Service(dest.Protocol)) ||
+                (!dest.ManualOnly && Kind != "Traffic" && (Kind != "Relay" || Format.Service(dest.Protocol))) ||
                 !distinct.Add((dest.Protocol, dest.Address, dest.Port)) ||
                 (dest.Address == ListenAddress && dest.Port == PortFor(dest.Protocol)) ||
                 (dest.Protocol == "SNMP" && (string.IsNullOrWhiteSpace(dest.Community) ||
@@ -118,7 +122,7 @@ internal sealed class NodeConfiguration
 
     internal IEnumerable<string> SetupCommands()
     {
-        foreach (var destination in Destinations)
+        foreach (var destination in Destinations.Where(d => !d.ManualOnly))
             yield return RouteCommand(Kind, destination);
         if (Format.Service(Kind))
             yield return $"SERVICE {Format.Encode(Kind == "SNMP" ? Community : "public")} {Format.Num(TimeOffsetSeconds)}";

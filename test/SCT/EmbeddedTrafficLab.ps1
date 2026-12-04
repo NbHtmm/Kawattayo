@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'NodeControlScenario.ps1')
+
 # 軽量版には、開けない専用画面への入口を出さない。
 function Assert-SctLightweightSimulatorMenu([string]$Package, [string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -115,6 +117,8 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         [void](Wait-SctUi 'standalone profile ready' { (Get-SctUiLabel $runner '一時停止').Current.IsEnabled })
         Invoke-SctUiButton $runner '一時停止'
         [void](Wait-SctUi 'standalone profile paused' { Get-SctUiLabel $runner '再開' })
+        Invoke-SctUiButton $runner '設定を再読込'
+        [void](Wait-SctUi 'portable runner reloaded via pipe' { Get-SctUiLabel $runner '設定を再読込しました。' })
         Invoke-SctUiButton $runner '再開'
         [void](Wait-SctUi 'standalone profile resumed' { Get-SctUiLabel $runner '一時停止' })
         Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $process.Id
@@ -150,6 +154,8 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         $reopened.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         Move-Item -LiteralPath $saved -Destination (Join-Path $scripted 'node.json') -Force
         Assert-SctStandaloneScenario (Join-Path $scripted 'TrafficNode.exe') $scripted
+        Assert-SctNodeControl (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-test')
+        Assert-SctNodeControlScenario (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-scenario')
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
             'PASS: shared companion, three independent processes, ZIP export and reload, pause/resume, and file-only TCP/UDP sequence replay.')
     } finally {
