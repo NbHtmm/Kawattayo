@@ -116,6 +116,7 @@ internal sealed partial class CommunicationMapWindow
             SetCaptureStatus("");
             FitMap();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            VerifyReplayTransportLayoutForSmoke(singleRow: true);
             var content = (Control)Content!;
             SaveReplayScreenshot(content, directory, "communication-map-replay-topology.png");
             var decodeScroll = decoded.GetVisualAncestors().OfType<ScrollViewer>().First();
@@ -126,6 +127,7 @@ internal sealed partial class CommunicationMapWindow
             double originalWidth = Width;
             Width = 815;
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            VerifyReplayTransportLayoutForSmoke(singleRow: false);
             CheckCaptureSmoke(_packetReplay.Toolbar.Children.Where(control => control.IsVisible)
                 .All(control => control.Bounds.Right <= _packetReplay.Toolbar.Bounds.Width + 1),
                 "狭い画面で再生操作がはみ出しています。");

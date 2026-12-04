@@ -1,0 +1,126 @@
+using System.Globalization;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace ShareFileWatch;
+
+/// @brief ドックの表示状態に依存しない再生操作。再生時刻や描画は呼び出し側が管理する。
+internal sealed class MapReplayTransport
+{
+    private static readonly Geometry PlayGlyph = Geometry.Parse("M3,1 L15,8 3,15 Z");
+    private static readonly Geometry PauseGlyph = Geometry.Parse("M2,1 H6 V15 H2 Z M10,1 H14 V15 H10 Z");
+    private static readonly Geometry PreviousGlyph = Geometry.Parse("M1,1 H3 V15 H1 Z M15,1 L4,8 15,15 Z");
+    private static readonly Geometry NextGlyph = Geometry.Parse("M15,1 H13 V15 H15 Z M1,1 L12,8 1,15 Z");
+
+    private readonly Button _previous = CreateButton("MapReplayPrevious", "前のパケット", PreviousGlyph);
+    private readonly Button _next = CreateButton("MapReplayNext", "次のパケット", NextGlyph);
+    private readonly Button _play = CreateButton("MapReplayPlay", "再生", PlayGlyph);
+    private readonly TextBlock _position = new()
+    {
+        Text = "未選択", MinWidth = 60, FontFamily = new FontFamily("Consolas, Yu Gothic UI"),
+        VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, Classes = { "map-muted" }
+    };
+    private readonly Slider _seek = new()
+    {
+        Width = 128, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+        Minimum = 0, Maximum = 0, SmallChange = 1, LargeChange = 10,
+        IsSnapToTickEnabled = true, TickFrequency = 1, IsEnabled = false
+    };
+    private bool _synchronizing;
+    private bool _playing;
+    private int _visibleCount;
+
+    internal Control Control { get; }
+
+    internal MapReplayTransport(Action togglePlayback, Action<int> step, Action<int> seek)
+    {
+        _play.Classes.Add("map-accent");
+        _play.Click += (_, _) => togglePlayback();
+        _previous.Click += (_, _) => step(-1);
+        _next.Click += (_, _) => step(1);
+        AutomationProperties.SetAutomationId(_seek, "MapReplaySeek");
+        AutomationProperties.SetName(_seek, "再生位置");
+        ToolTip.SetTip(_seek, "再生位置（←／→で1パケット移動）");
+        AutomationProperties.SetAutomationId(_position, "MapReplayCurrent");
+        _seek.ValueChanged += (_, args) =>
+        {
+            // ボタン・一覧・タイマーからの同期を、新しい操作として扱わない。
+            if (!_synchronizing)
+            {
+                seek((int)Math.Round(args.NewValue));
+            }
+        };
+        Control = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _previous, _play, _next, _seek, _position }
+        };
+        AutomationProperties.SetAutomationId(Control, "MapReplayTransport");
+    }
+
+    /// @brief 対象パケット数と現在位置に合わせて、位置表示と操作の可否を同期する。
+    internal void ShowPosition(int index, int count)
+    {
+        _synchronizing = true;
+        try
+        {
+            _seek.Maximum = Math.Max(0, count - 1);
+            _seek.Value = Math.Max(0, index);
+            _seek.IsEnabled = count > 1;
+        }
+        finally
+        {
+            _synchronizing = false;
+        }
+
+        // 桁数が変わっても横のコマンドやツールバーの折り返しを動かさない。
+        if (_visibleCount != count)
+        {
+            _visibleCount = count;
+            var widthSample = new FormattedText($"{count:N0} / {count:N0}", CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight, new Typeface(_position.FontFamily), _position.FontSize, Brushes.Transparent);
+            _position.MinWidth = Math.Max(60, Math.Ceiling(widthSample.Width));
+        }
+        _position.Text = index < 0 ? "未選択" : $"{index + 1:N0} / {count:N0}";
+        _previous.IsEnabled = index > 0;
+        _next.IsEnabled = index + 1 < count;
+        _play.IsEnabled = count > 1;
+    }
+
+    /// @brief 同じボタンにフォーカスを残したまま、図形・ツールチップ・読み上げ名を切り替える。
+    internal void ShowPlaying(bool playing)
+    {
+        if (_playing == playing)
+        {
+            return;
+        }
+
+        _playing = playing;
+        ((PathIcon)_play.Content!).Data = playing ? PauseGlyph : PlayGlyph;
+        SetButtonLabel(_play, playing ? "一時停止" : "再生");
+    }
+
+    private static Button CreateButton(string id, string label, Geometry glyph)
+    {
+        var button = new Button
+        {
+            MinWidth = 34, MinHeight = 30, Padding = new Thickness(7, 4),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new PathIcon { Data = glyph, Width = 15, Height = 15, IsHitTestVisible = false },
+            IsEnabled = false
+        };
+        AutomationProperties.SetAutomationId(button, id);
+        SetButtonLabel(button, label);
+        return button;
+    }
+
+    private static void SetButtonLabel(Button button, string label)
+    {
+        AutomationProperties.SetName(button, label);
+        ToolTip.SetTip(button, label);
+    }
+}

@@ -253,7 +253,20 @@ function Test-SctMapSequenceExport($Map,[int]$OwnerId,[string]$Work) {
 }
 
 function Test-SctMapSeek($Map) {
-    $seek = (Get-SctMapControl $Map 'MapReplaySeek').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    Assert-SctMapLabel $Map 'MapReplayPlay' '再生'
+    Assert-SctMapLabel $Map 'MapReplayPrevious' '前のパケット'
+    Assert-SctMapLabel $Map 'MapReplayNext' '次のパケット'
+    $seekControl = Get-SctMapControl $Map 'MapReplaySeek'
+    $position = (Get-SctMapControl $Map 'MapReplayCurrent').Current.BoundingRectangle
+    $play = (Get-SctMapControl $Map 'MapReplayPlay').Current.BoundingRectangle
+    $range = $seekControl.Current.BoundingRectangle
+    $centerY = $range.Top + $range.Height / 2
+    if ($range.Width -lt 90 -or $range.Left -lt $play.Right -or $position.Left -lt $range.Right -or
+        [Math]::Abs($centerY - ($play.Top + $play.Height / 2)) -gt 8 -or
+        [Math]::Abs($centerY - ($position.Top + $position.Height / 2)) -gt 8) {
+        throw 'Playback buttons, seek slider and packet position are not on the same row.'
+    }
+    $seek = $seekControl.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
     if ($seek.Current.Maximum -ne 2) { throw 'Seek range is not three packets.' }
     $seek.SetValue(2)
     Assert-SctMapLabel $Map 'MapReplayCurrent' '3 / 3'

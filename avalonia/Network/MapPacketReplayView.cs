@@ -35,7 +35,7 @@ internal sealed partial class MapPacketReplayView
     internal WrapPanel Toolbar { get; }
     internal bool HasRecording => _recording is not null;
     internal string Status => _status.Text ?? "";
-    private readonly ComboBox _filter = new() { Width = 180, MaxDropDownHeight = 350, IsEnabled = false };
+    private readonly ComboBox _filter = new() { Width = 180, MaxDropDownHeight = 350, IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly ListBox _packets = new() { Background = Brushes.Transparent };
     private MapReplayTopology _topology = new([]);
     internal event Action? TopologyChanged;
@@ -45,12 +45,9 @@ internal sealed partial class MapPacketReplayView
     internal CaptureMessageCatalog? MockCatalog => _messageCatalog;
     internal string? CurrentFlow => _topology.FlowAt(_index);
     private readonly TextBlock _status = new() { Text = "ETL・PCAPNG・PCAP の記録を開いてください。", TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _current = new() { Text = "未選択", Classes = { "map-muted" } };
     private readonly SelectableTextBlock _packetInfo = new() { TextWrapping = TextWrapping.Wrap };
     private readonly SelectableTextBlock _payload = new() { FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.NoWrap };
-    private readonly Button _play = new() { Content = "▶ 再生", IsEnabled = false };
-    private readonly Button _previous = new() { Content = "前のパケット", IsEnabled = false };
-    private readonly Button _next = new() { Content = "次のパケット", IsEnabled = false };
+    private readonly MapReplayTransport _transport;
     private readonly DispatcherTimer _timer = new();
     private CancellationTokenSource? _load;
     private MapReplayRecording? _recording;
@@ -71,13 +68,10 @@ internal sealed partial class MapPacketReplayView
         _snapshotHostNames = snapshotHostNames;
 
         AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
-        AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
-        AutomationProperties.SetAutomationId(_next, "MapReplayNext");
-        AutomationProperties.SetAutomationId(_play, "MapReplayPlay");
         AutomationProperties.SetAutomationId(_filter, "MapReplayScope");
         AutomationProperties.SetAutomationId(_machineFilter, "MapReplayMachines");
         ToolTip.SetTip(_machineFilter, "表示する採取元を複数選べます");
-        AutomationProperties.SetAutomationId(_current, "MapReplayCurrent");
+        AutomationProperties.SetAutomationId(_packetDirection, "MapReplayDirection");
         AutomationProperties.SetAutomationId(_status, "MapReplayStatus");
         AutomationProperties.SetAutomationId(_packetInfo, "MapReplayPacketInfo");
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
@@ -86,9 +80,8 @@ internal sealed partial class MapPacketReplayView
         ToolTip.SetTip(_reloadMessages, "通信模擬で登録したメッセージ定義を読み直す");
         _reloadMessages.Click += async (_, _) => await ReloadMessages(TrafficLabIntegration.RegistrationDirectory);
 
-        _play.Click += (_, _) => TogglePlayback();
-        _previous.Click += (_, _) => { StopPlayback(); Seek(_index - 1); };
-        _next.Click += (_, _) => { StopPlayback(); Seek(_index + 1); };
+        _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeek);
+        _seekUpdates.Tick += (_, _) => ApplyQueuedSeek();
         _timer.Tick += (_, _) => PlaybackTick();
         _filter.SelectionChanged += (_, _) => { if (!_settingScopes) ApplyFilter(); };
         ConfigurePacketList();
@@ -101,10 +94,7 @@ internal sealed partial class MapPacketReplayView
 
         var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
         Toolbar = top;
-        var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5,
-            Children = { _previous, _play, _next } };
-        top.Children.Add(transport);
-        _play.Classes.Add("map-accent");
+        top.Children.Add(_transport.Control);
         AutomationProperties.SetName(_filter, "再生対象");
         var scopeLabel = new TextBlock { Text = "再生対象", VerticalAlignment = VerticalAlignment.Center,
             Classes = { "map-muted" } };
@@ -145,13 +135,9 @@ internal sealed partial class MapPacketReplayView
         _status.Margin = new Thickness(4, 5, 4, 0);
         _status.Classes.Add("map-muted");
         layout.Children.Add(_status);
-        var seek = BuildSeekBar();
-        DockPanel.SetDock(seek, PanelDock.Top);
-        seek.Margin = new Thickness(0, 0, 0, 4);
-        layout.Children.Add(seek);
         DockPanel.SetDock(top, PanelDock.Top);
         top.Margin = new Thickness(4, 1, 4, 4);
-        layout.Children.Insert(1, top);
+        layout.Children.Add(top);
         layout.Children.Add(PaneDock.Control);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
@@ -363,7 +349,7 @@ internal sealed partial class MapPacketReplayView
     {
         CancelQueuedSeek();
         _index = Math.Clamp(index, -1, _filtered.Length - 1);
-        SyncSeekBar();
+        _transport.ShowPosition(_index, _filtered.Length);
         _decodeScroll.Offset = Vector.Zero;
         _refresh = true;
         try
@@ -374,7 +360,6 @@ internal sealed partial class MapPacketReplayView
         finally { _refresh = false; }
         if (_index < 0)
         {
-            _current.Text = "未選択";
             _packetInfo.Text = "";
             ShowDirection(null);
             _payload.Text = "";
@@ -384,15 +369,11 @@ internal sealed partial class MapPacketReplayView
         {
             var row = _filtered[_index];
             var packet = row.Packet;
-            _current.Text = $"{_index + 1:N0} / {_filtered.Length:N0}";
             _packetInfo.Text = DescribePacket(row);
             ShowDirection(packet);
             _payload.Text = Hex(packet);
             ShowDecoded(packet);
         }
-        _previous.IsEnabled = _index > 0;
-        _next.IsEnabled = _index + 1 < _filtered.Length;
-        _play.IsEnabled = _filtered.Length > 1;
         TopologyChanged?.Invoke();
     }
 
@@ -491,13 +472,19 @@ private const int RecentDecodeLimit = 256;
         Seek(target);
     }
 
+    private void StepPlayback(int offset)
+    {
+        StopPlayback();
+        Seek(_index + offset);
+    }
+
     private void TogglePlayback()
     {
         if (_playing) { StopPlayback(); return; }
         if (_filtered.Length < 2) return;
         if (_index < 0 || _index == _filtered.Length - 1) Seek(0);
         _playing = true;
-        _play.Content = "⏸ 一時停止";
+        _transport.ShowPlaying(true);
         ScheduleNext();
     }
 
@@ -524,7 +511,7 @@ private const int RecentDecodeLimit = 256;
     {
         _timer.Stop();
         _playing = false;
-        _play.Content = "▶ 再生";
+        _transport.ShowPlaying(false);
     }
 
     private static string Stamp(MapReplayPacket packet) =>
