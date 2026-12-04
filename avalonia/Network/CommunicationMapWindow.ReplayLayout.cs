@@ -13,7 +13,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly Dictionary<string, int> _replayDeviceHeights = new(StringComparer.Ordinal);
     private MapReplayRecording? _replayPositionRecording;
     private MapReplayTopology? _replayPositionTopology;
-    private readonly CheckBox _replayAllParticipants = new() { Content = "最初から全端点を表示" };
+    private readonly CheckBox _replayAllParticipants = new() { Content = "最初から箱・線・ピンを表示" };
     private bool _replayHasDeviceFrames;
     private string? _replayFrameGroup;
     private Dictionary<string, MapPoint> _replayLivePositions = new(StringComparer.OrdinalIgnoreCase);
@@ -21,7 +21,7 @@ internal sealed partial class CommunicationMapWindow
     private Control ReplayParticipantsSwitch()
     {
         AutomationProperties.SetAutomationId(_replayAllParticipants, "MapReplayAllParticipants");
-        ToolTip.SetTip(_replayAllParticipants, "オフ：再生位置までに登場した端点だけ。オン：以降の端点も初めから表示（最大160端点＋選択した通信）。");
+        ToolTip.SetTip(_replayAllParticipants, "オフ：現在位置までに出た通信だけ。オン：表示範囲全体の箱・線・ピン（線は最大42本、現在の通信を優先）。");
         _replayAllParticipants.IsCheckedChanged += (_, _) => RefreshReplayTopology();
         return _replayAllParticipants;
     }

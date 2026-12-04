@@ -132,9 +132,12 @@ internal sealed partial class CommunicationMapWindow
                 .All(control => control.Bounds.Right <= _packetReplay.Toolbar.Bounds.Width + 1),
                 "狭い画面で再生操作がはみ出しています。");
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            CheckCaptureSmoke(ReplayListText(list).Contains("メッセージ: 設備状態レポート"),
-                "狭い一覧ではメッセージ名が2段目に表示されません。");
             var selectedContainer = list.ContainerFromIndex(list.SelectedIndex);
+            var singleRow = selectedContainer?.GetVisualDescendants().OfType<Grid>()
+                .FirstOrDefault(grid => grid.ColumnDefinitions.Count == 7);
+            CheckCaptureSmoke(singleRow is { Children.Count: 7, RowDefinitions.Count: 0 } &&
+                singleRow.Children.OfType<TextBlock>().Any(cell => cell.Text == "設備状態レポート"),
+                "狭い一覧でも、メッセージ名を含む7列が同じ1行に並ぶ必要があります。");
             var selectedPosition = selectedContainer?.TranslatePoint(default, list);
             CheckCaptureSmoke(selectedPosition is { } point && point.Y >= 0 &&
                 point.Y + selectedContainer!.Bounds.Height <= list.Bounds.Height + 1,

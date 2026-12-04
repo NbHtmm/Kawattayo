@@ -140,9 +140,8 @@ internal sealed partial class CommunicationMapWindow
     private static string DemoCapture(string root, string machine) =>
         Path.Combine(Directory.CreateDirectory(Path.Combine(root, machine)).FullName, "capture.pcapng");
 
-    /// @brief 幅に応じた列と2段表示のどちらでも名前を探せるようにする。
-    private static bool ContainsMessage(string[] texts, string name) =>
-        texts.Contains(name) || texts.Contains("メッセージ: " + name);
+    /// @brief メッセージ列の表示から名前を探す。
+    private static bool ContainsMessage(string[] texts, string name) => texts.Contains(name);
 
     /// @brief 現在画面にある一覧のセルだけを調べる。
     private static string[] ReplayListText(ListBox list) =>

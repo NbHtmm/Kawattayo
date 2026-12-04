@@ -97,8 +97,11 @@ internal sealed partial class CommunicationMapWindow
             AutomationProperties.GetAutomationId(control) == "MapReplayAllParticipants");
         CheckCaptureSmoke(CountReplayFrames() == 1, "再生位置までに登場した装置だけを描画できません。");
         toggle.IsChecked = true;
-        CheckCaptureSmoke(CountReplayFrames() == 3 && _displayRoutes.Count == 1,
-            "全端点表示で装置枠が足りないか、未来の線まで描画されています。");
+        var overview = _packetReplay.Topology.ObserveThrough(0, overview: true);
+        CheckCaptureSmoke(CountReplayFrames() == 3 && _displayRoutes.Count == overview.Edges.Length &&
+            _displayRoutes.Count > 1 && _canvas.Children.OfType<Button>().Count(pin =>
+                AutomationProperties.GetAutomationId(pin) == "MapTopologyPin") > 2,
+            "全体表示で、再生位置より後の箱・線・ピンが揃いません。");
         toggle.IsChecked = false;
         CheckCaptureSmoke(CountReplayFrames() == 1, "再生位置に応じた表示に戻せません。");
         await ChangeSeekSliderForSmoke(slider, 6);

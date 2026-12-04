@@ -52,7 +52,7 @@ internal sealed partial class CommunicationMapWindow
             _packetReplay.PacketIndex == current && list.ItemCount == 2,
             "上部の検索は同じパネルを開き、条件と再生位置を維持する必要があります。");
         await VerifySearchScopesForSmoke(list);
-        await VerifyReplayRangeForSmoke(list);
+        await VerifyReplayRangeForSmoke(list, directory);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         SaveReplayScreenshot((Control)Content!, directory, "communication-map-packet-search.png");
         await VerifySearchDockTabForSmoke(query);
@@ -108,7 +108,7 @@ internal sealed partial class CommunicationMapWindow
     }
 
     /// @brief 範囲のつまみと再生位置を同じレールに重ね、一覧・検索・シークに同じ範囲を使う。
-    private async Task VerifyReplayRangeForSmoke(ListBox list)
+    private async Task VerifyReplayRangeForSmoke(ListBox list, string directory)
     {
         var range = FindReplayControl<MapReplayRangeBar>("MapReplayRange");
         var seek = FindReplayControl<Slider>("MapReplaySeek");
@@ -145,6 +145,9 @@ internal sealed partial class CommunicationMapWindow
             "範囲変更後に一覧・トポロジーの時系列・検索が揃っていません。");
         seek.Value = 0;
         CheckCaptureSmoke(seek.Value == 1, "範囲外へシークできてしまいます。");
+        await ChangeSeekSliderForSmoke(seek, 3);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        SaveReplayScreenshot((Control)Content!, directory, "communication-map-replay-range-colors.png");
         range.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Home });
         await WaitForFindStatusForSmoke("2 件");
         CheckCaptureSmoke(list.ItemCount == 2 && _packetReplay.MockRows.Length == 7,

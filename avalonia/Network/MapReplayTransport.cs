@@ -30,8 +30,7 @@ internal sealed class MapReplayTransport
     private readonly Slider _seek = new()
     {
         MinWidth = 80, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch,
-        // Fluent のテンプレート上部にある空白だけを詰め、円形つまみは切らない。
-        Height = 40, MinHeight = 0, Margin = new Thickness(0, -12, 0, 0),
+        Height = 28, MinHeight = 0,
         Minimum = 0, Maximum = 0, SmallChange = 1, LargeChange = 10,
         IsSnapToTickEnabled = true, TickFrequency = 1, IsEnabled = false
     };
@@ -53,7 +52,7 @@ internal sealed class MapReplayTransport
         _next.Click += (_, _) => step(1);
         AutomationProperties.SetAutomationId(_seek, "MapReplaySeek");
         AutomationProperties.SetName(_seek, "再生位置");
-        ToolTip.SetTip(_seek, "丸いつまみ：再生位置（←／→で1パケット移動）　両端の括弧：表示範囲");
+        ToolTip.SetTip(_seek, "丸いつまみ：再生位置（←／→で1パケット移動）　両端の縦つまみ：表示範囲");
         AutomationProperties.SetAutomationId(_position, "MapReplayCurrent");
         _seek.ValueChanged += (_, args) =>
         {
@@ -74,7 +73,10 @@ internal sealed class MapReplayTransport
         };
         _marks = new MapReplaySearchMarks(jumpToMatch);
         _range = new MapReplayRangeBar(setRange);
-        var rail = new Grid { ContextMenu = _range.ResetMenu, Children = { _range, _seek } };
+        ConfigureSeekAppearance();
+        _seek.ValueChanged += (_, _) => _range.ShowCurrent((int)Math.Round(_seek.Value));
+        var rail = new Grid { Background = Brushes.Transparent, ClipToBounds = true,
+            ContextMenu = _range.ResetMenu, Children = { _range, _seek } };
         rail.AddHandler(InputElement.PointerPressedEvent, OnRailPressed, RoutingStrategies.Tunnel);
         var timeline = new StackPanel { Children = { rail, _marks }, Margin = new Thickness(8, 0) };
         var buttons = new StackPanel
@@ -90,6 +92,25 @@ internal sealed class MapReplayTransport
         bar.Children.Add(_position);
         Control = bar;
         AutomationProperties.SetAutomationId(Control, "MapReplayTransport");
+    }
+
+    /// @brief Fluent のつまみ・ネイティブ操作を残し、背景のレールだけを3色の描画に任せる。
+    private void ConfigureSeekAppearance()
+    {
+        _seek.Resources["SliderPreContentMargin"] = new GridLength(4);
+        _seek.Resources["SliderPostContentMargin"] = new GridLength(4);
+        _seek.Resources["SliderHorizontalHeight"] = 28d;
+        _seek.TemplateApplied += (_, args) =>
+        {
+            // 通常・ホバー・押下のどの状態でも、Fluent の二色レールを上から塗らない。
+            foreach (string part in new[] { "PART_DecreaseButton", "PART_IncreaseButton" })
+            {
+                if (args.NameScope.Find<RepeatButton>(part) is { } button)
+                {
+                    button.Background = Brushes.Transparent;
+                }
+            }
+        };
     }
 
     /// @brief Slider のつまみが前面。範囲の端が重なっても現在位置を先に操作する。
@@ -128,6 +149,7 @@ internal sealed class MapReplayTransport
                 FlowDirection.LeftToRight, new Typeface(_position.FontFamily), _position.FontSize, Brushes.Transparent);
             _position.MinWidth = Math.Max(60, Math.Ceiling(widthSample.Width));
         }
+        _range.ShowCurrent(index < 0 ? -1 : start + index);
         _position.Text = index < 0 ? "未選択" : $"{start + index + 1:N0} / {count:N0}";
         _previous.IsEnabled = index > 0;
         _next.IsEnabled = index >= 0 && start + index < end;

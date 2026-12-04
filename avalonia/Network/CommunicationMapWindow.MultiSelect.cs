@@ -216,7 +216,7 @@ internal sealed partial class CommunicationMapWindow
         if (_showingReplay && _replayDrawing is { } replay)
         {
             var graph = _packetReplay.Topology.ObserveThrough(_packetReplay.PacketIndex,
-                allParticipants: _replayAllParticipants.IsChecked == true);
+                overview: _replayAllParticipants.IsChecked == true);
             DrawMapDrawing(graph, replay);
         }
         else if (!_showingReplay && _graph is { } graph && _lastDrawing is { } live)

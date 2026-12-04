@@ -276,6 +276,22 @@ function Test-SctMapSeek($Map) {
     Assert-SctMapLabel $Map 'MapReplayDirection' 'UDP  192.0.2.2:5678 → 192.0.2.1:1234'
 }
 
+# 別の相手に向かう線とピンが、初期位置のまま全体表示に現れる。
+function Test-SctMapOverview($Map) {
+    Assert-SctMapLabel $Map 'MapReplayCurrent' '1 / 3'
+    $pin = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'MapTopologyPin')
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    $before = $Map.FindAll($scope, $pin).Count
+    $toggle = (Get-SctMapControl $Map 'MapReplayAllParticipants').GetCurrentPattern(
+        [Windows.Automation.TogglePattern]::Pattern)
+    $toggle.Toggle()
+    [void](Wait-SctUi 'pins of later packets shown at the start' { $Map.FindAll($scope, $pin).Count -gt $before })
+    Assert-SctMapLabel $Map 'MapReplayCurrent' '1 / 3'
+    $toggle.Toggle()
+    [void](Wait-SctUi 'pins follow playback again' { $Map.FindAll($scope, $pin).Count -eq $before })
+}
+
 # 上部の検索から開き、一致一覧を切り替えても同じ時系列上で移動できる。
 function Test-SctMapSearch($Map) {
     Invoke-SctMapButton $Map 'MapReplayFind'
@@ -524,7 +540,10 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
             }
             'SCT-MAP-011' { Test-SctMapMockFromRecording $map $p.Id $Work }
             'SCT-MAP-012' { Test-SctMapReplayPanes $map $mapSettings }
-            'SCT-MAP-013' { Test-SctMapSearch $map }
+            'SCT-MAP-013' {
+                Test-SctMapOverview $map
+                Test-SctMapSearch $map
+            }
             default { throw "Unknown communication-map case: $CaseId" }
         }
         if ((Get-FileHash -LiteralPath $recording).Hash -ne $fingerprint) { throw 'Original capture was modified.' }

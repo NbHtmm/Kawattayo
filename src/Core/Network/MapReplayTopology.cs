@@ -2,7 +2,7 @@ using System.Net;
 
 namespace ShareFileWatch;
 
-/// @brief 記録を一度索引化し、現在位置までの接続だけを共通の描画モデルへ渡す。
+/// @brief 記録を一度索引化し、現在位置まで、または選択範囲全体の接続を描画モデルへ渡す。
 internal sealed class MapReplayTopology
 {
     private const int PacketKeyCacheLimit = 4096;
@@ -13,7 +13,7 @@ internal sealed class MapReplayTopology
 
     private sealed record Endpoint(MapNode Node, MapPin Pin);
     private sealed record Flow(int FirstIndex, MapEdge Edge, Endpoint Left, Endpoint Right, List<int> Positions);
-    private sealed record Shape(int Count, Flow? Replacement, MapNode[] Nodes, MapEdge[] Edges, bool AllParticipants);
+    private sealed record Shape(int Count, Flow? Replacement, MapNode[] Nodes, MapEdge[] Edges, bool Overview);
     private readonly record struct Packet(Flow Flow, MapDataDirection Direction);
 
     private readonly Packet?[] _packets;
@@ -73,26 +73,19 @@ internal sealed class MapReplayTopology
         return index - positions[next - 1] <= positions[next] - index ? positions[next - 1] : positions[next];
     }
 
-    internal MapGraph ObserveThrough(int index, int limit = 42, bool allParticipants = false)
+    internal MapGraph ObserveThrough(int index, int limit = 42, bool overview = false)
     {
         if (index < 0 || index >= _packets.Length) return new([], [], 0);
-        int low = 0;
-        int high = _first.Length;
-        while (low < high)
-        {
-            int mid = low + (high - low) / 2;
-            if (_first[mid].FirstIndex <= index) low = mid + 1;
-            else high = mid;
-        }
-        int observed = low;
+        // 全体表示の接続一式は固定し、再生位置では現在の線だけを強調する。
+        int observed = overview ? _first.Length : CountThrough(index);
         int visible = Math.Min(observed, Math.Max(1, limit));
         Packet? current = _packets[index];
         Flow? replacement = null;
         if (current is { } active && visible != 0 && active.Flow.FirstIndex > _first[visible - 1].FirstIndex)
             replacement = active.Flow;
         // 同じ接続を表示している間は、端点・ポートを作り直さない。矢印だけ差し替える。
-        if (_shape is not { } shape || shape.Count != visible || shape.AllParticipants != allParticipants || !ReferenceEquals(shape.Replacement, replacement))
-            _shape = shape = BuildShape(visible, replacement, allParticipants);
+        if (_shape is not { } shape || shape.Count != visible || shape.Overview != overview || !ReferenceEquals(shape.Replacement, replacement))
+            _shape = shape = BuildShape(visible, replacement, overview);
         if (current is not { } selected) return new(shape.Nodes, shape.Edges, observed - visible);
         var edges = (MapEdge[])shape.Edges.Clone();
         int slot = Array.IndexOf(edges, selected.Flow.Edge);
@@ -100,7 +93,27 @@ internal sealed class MapReplayTopology
         return new(shape.Nodes, edges, observed - visible);
     }
 
-    private Shape BuildShape(int count, Flow? replacement, bool allParticipants)
+    private int CountThrough(int index)
+    {
+        int low = 0;
+        int high = _first.Length;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            // 直前までに出現した線の範囲だけを選ぶ。
+            if (_first[mid].FirstIndex <= index)
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid;
+            }
+        }
+        return low;
+    }
+
+    private Shape BuildShape(int count, Flow? replacement, bool overview)
     {
         var nodes = new Dictionary<string, (MapNode, Dictionary<string, MapPin>)>(StringComparer.Ordinal);
         var edges = new MapEdge[count];
@@ -112,8 +125,8 @@ internal sealed class MapReplayTopology
             Add(flow.Left);
             Add(flow.Right);
         }
-        // 将来の箱は表示するが、まだ観測していないピンと線は付けない。
-        if (allParticipants)
+        // 混雑時の配線上限で線を省いても、箱は従来の上限まで配置に残す。
+        if (overview)
         {
             foreach (var node in Participants)
             {
@@ -121,7 +134,7 @@ internal sealed class MapReplayTopology
             }
         }
         var result = nodes.Values.Select(node => node.Item1 with { Pins = node.Item2.Values.ToArray() }).ToArray();
-        return new(count, replacement, result, edges, allParticipants);
+        return new(count, replacement, result, edges, overview);
 
         void Add(Endpoint endpoint)
         {

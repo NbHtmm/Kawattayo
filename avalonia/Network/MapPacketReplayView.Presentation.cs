@@ -8,18 +8,13 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
-using Avalonia.Threading;
 
 namespace ShareFileWatch;
 
 internal sealed partial class MapPacketReplayView
 {
-    // 狭い一覧はメッセージ名を各パケットの2段目に回し、アドレスの幅を保つ。
-    private const double WidePacketListThreshold = 605;
-    private const string CompactPacketColumns = "54,90,44,*,*,47";
-    private const string WidePacketColumns = "54,90,44,*,*,1.15*,47";
+    private const string PacketColumns = "52,86,40,*,*,1.15*,43";
     private readonly Border _packetColumnHeader = new() { Classes = { "map-table-header" } };
-    private bool _widePacketList;
     private readonly StackPanel _decodeHeading = new();
     private readonly SelectableTextBlock _decodedTitle = new()
     {
@@ -38,48 +33,9 @@ internal sealed partial class MapPacketReplayView
             Setters = { new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
                 new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch) }
         });
-        _packets.SizeChanged += (_, args) => ChangePacketListWidth(args.NewSize.Width);
-        UpdatePacketColumnHeader();
+        _packetColumnHeader.Child = TableRow(PacketColumns,
+            ["PC : #", "時刻", "方式", "送信元", "宛先", "メッセージ", "Bytes"], header: true);
         RefreshPacketRows();
-    }
-
-    /// @brief 境界を越えたときだけ一覧の構成を作り直す。
-    private void ChangePacketListWidth(double width)
-    {
-        bool wide = width >= WidePacketListThreshold;
-        // ドラッグ中でも、幅が同じ区分なら仮想化された行を維持する。
-        if (_widePacketList == wide)
-        {
-            return;
-        }
-        _widePacketList = wide;
-        UpdatePacketColumnHeader();
-        RefreshPacketRows();
-        Dispatcher.UIThread.Post(BringSelectedPacketIntoView, DispatcherPriority.Loaded);
-    }
-
-    /// @brief 行高が変わるときは、新しいレイアウトで選択行を表示範囲へ戻す。
-    private void BringSelectedPacketIntoView()
-    {
-        if (!_closed && _index >= 0)
-        {
-            _refresh = true;
-            try { UpdateListSelection(scroll: true); }
-            finally { _refresh = false; }
-        }
-    }
-
-    /// @brief 見出しと行の列順を揃える。
-    private void UpdatePacketColumnHeader()
-    {
-        if (_widePacketList)
-        {
-            _packetColumnHeader.Child = TableRow(WidePacketColumns,
-                ["PC : #", "時刻", "方式", "送信元", "宛先", "メッセージ", "Bytes"], header: true);
-            return;
-        }
-        _packetColumnHeader.Child = TableRow(CompactPacketColumns,
-            ["PC : #", "時刻", "方式", "送信元", "宛先", "Bytes"], header: true);
     }
 
     /// @brief 定義再読込時も選択と一覧データを保持して表示だけを更新する。
@@ -105,6 +61,7 @@ internal sealed partial class MapPacketReplayView
         var packet = row.Packet;
         string number = packet.Number.ToString(CultureInfo.InvariantCulture);
         string rowNumber = row.Machine is { } machine ? $"{machine}:{number}" : number;
+        string name = IdentifyPacket(packet).Label;
         string[] cells =
         [
             rowNumber,
@@ -112,35 +69,14 @@ internal sealed partial class MapPacketReplayView
             packet.Protocol,
             packet.Source?.ToString() ?? "不明",
             packet.Destination?.ToString() ?? "不明",
+            name,
             packet.OriginalLength.ToString("N0", CultureInfo.InvariantCulture)
         ];
-        string name = IdentifyPacket(packet).Label;
-        var content = PresentPacketRow(cells, name);
+        var content = TableRow(PacketColumns, cells, proportionalColumn: 5);
         ToolTip.SetTip(content, string.Join("  •  ", new[] { row.MachineLabel, row.File + " #" + number }
             .OfType<string>().Append(cells[3] + " → " + cells[4]).Append("メッセージ: " + name)));
-        AutomationProperties.SetName(content, string.Join(" ", cells) + " メッセージ: " + name);
+        AutomationProperties.SetName(content, string.Join(" ", cells));
         return content;
-    }
-
-    /// @brief 十分な余白があれば列、狭い場合はインデントした2段目にメッセージ名を置く。
-    private Control PresentPacketRow(string[] cells, string message)
-    {
-        if (_widePacketList)
-        {
-            return TableRow(WidePacketColumns, [.. cells[..5], message, cells[5]], proportionalColumn: 5);
-        }
-        return new StackPanel
-        {
-            Children =
-            {
-                TableRow(CompactPacketColumns, cells),
-                new TextBlock
-                {
-                    Text = "メッセージ: " + message, Margin = new Thickness(61, 0, 7, 4),
-                    TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12
-                }
-            }
-        };
     }
 
     /// @brief 列見出しとデータに同じ間隔を使う。長い値の省略は一覧だけ。
@@ -152,6 +88,7 @@ internal sealed partial class MapPacketReplayView
             var cell = new TextBlock
             {
                 Text = cells[i], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 7, 4),
+                TextWrapping = TextWrapping.NoWrap, MaxLines = 1,
                 TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12
             };
             // 見出しは通常フォント、一覧の値は桁が揃う等幅にする。

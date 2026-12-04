@@ -23,7 +23,8 @@ internal sealed partial class CommunicationMapWindow
         if (!_showingReplay || _closed || MapGestureIsActive || _nodeGroupMenu?.IsOpen == true) return;
         var timeline = _packetReplay.Topology;
         SetReplayPlacementKeys(timeline);
-        var graph = timeline.ObserveThrough(_packetReplay.PacketIndex, allParticipants: _replayAllParticipants.IsChecked == true);
+        bool overview = _replayAllParticipants.IsChecked == true;
+        var graph = timeline.ObserveThrough(_packetReplay.PacketIndex, overview: overview);
         string? selected = _packetReplay.CurrentFlow;
         var direction = graph.Edges.FirstOrDefault(edge => edge.Key == selected)?.Data ?? MapDataDirection.None;
         if (reset || _replayDrawing is null || !ReferenceEquals(_replayNodes, graph.Nodes))
@@ -34,7 +35,7 @@ internal sealed partial class CommunicationMapWindow
         }
         UpdateMockAction();
         _mapCount.Text = graph.Nodes.Length == 0 ? "この時点までに表示できる端点はありません" :
-            $"記録した端点 {graph.Nodes.Length}　/　ここまでに観測した通信線 {graph.Edges.Length}" +
+            $"記録した端点 {graph.Nodes.Length}　/　{(overview ? "範囲内の通信線" : "ここまでに観測した通信線")} {graph.Edges.Length}" +
             (graph.Omitted > 0 ? $"（ほか {graph.Omitted} 本）" : "");
         bool changed = selected != _replaySelected || direction != _replayDirection;
         _replaySelected = selected;
