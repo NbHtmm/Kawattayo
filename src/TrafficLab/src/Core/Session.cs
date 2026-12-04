@@ -34,15 +34,22 @@ namespace TrafficLab
         private readonly bool scripted;
 
         public Peer(int id, string path, int port, string kind, bool rawTcp, Action<TrafficEvent> emit)
+            : this(id, path, kind, emit, [Format.Num(port), kind, rawTcp ? "raw" : "framed"]) { }
+
+        internal Peer(string path, string configPath, string kind, Action<TrafficEvent> emit)
+            : this(1, path, kind, emit, ["--config", configPath, "--control-stdin"]) { }
+
+        private Peer(int id, string path, string kind, Action<TrafficEvent> emit, string[] arguments)
         {
             scripted = Format.Scripted(kind);
             Id = id; Path = path; Filename = System.IO.Path.GetFileName(path); this.emit = emit;
-            Process = new Process { StartInfo = new ProcessStartInfo(path, Format.Num(port) + " " + kind + " " + (rawTcp ? "raw" : "framed")) {
+            Process = new Process { StartInfo = new ProcessStartInfo(path) {
                 WorkingDirectory = System.IO.Path.GetDirectoryName(path), UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardInputEncoding = Format.Utf8,
                 StandardOutputEncoding = Format.Utf8, StandardErrorEncoding = Format.Utf8
             }, EnableRaisingEvents = true };
+            foreach (var argument in arguments) Process.StartInfo.ArgumentList.Add(argument);
             Process.OutputDataReceived += (s, e) => {
                 if (e.Data != null) Read(e.Data);
                 else Ready.TrySetException(new IOException(Filename + " が起動処理を完了しませんでした。"));
@@ -74,7 +81,7 @@ namespace TrafficLab
         {
             Format.CheckNode(node);
             int id = Interlocked.Increment(ref sequence);
-            Command("SET " + Format.Num(node.Interval) + " " + (paused ? "1" : "0") + " " + Format.Encode(node.Kind == "NTP" || Format.Scripted(node.Kind) ? "-" : node.Data) + " " + Format.Num(id));
+            Command(NodeConfiguration.SetCommand(node.Kind, node.Interval, node.Data, paused, id));
             return id;
         }
 
@@ -139,16 +146,15 @@ namespace TrafficLab
     {
         public readonly ConcurrentQueue<TrafficEvent> Events = new ConcurrentQueue<TrafficEvent>();
         public readonly Dictionary<int, Peer> Peers = new Dictionary<int, Peer>();
-        public readonly string Folder;
-        private readonly string template;
+         private readonly string workerPath;
         private bool disposed;
         private int queued;
         public int Dropped;
 
         public Session(string templatePath)
         {
-            template = templatePath;
-            Folder = Path.Combine(Path.GetTempPath(), "KawattayoTrafficLab", Guid.NewGuid().ToString("N"));
+            workerPath = Path.GetFullPath(templatePath);
+
         }
 
         private void Emit(TrafficEvent e)
@@ -170,17 +176,12 @@ namespace TrafficLab
             var managed = topology.Nodes.Where(n => n.Kind != "External").ToArray();
             if (managed.Length == 0) throw new InvalidOperationException("先に模擬ノードを追加してください。");
             var externalIds = new HashSet<int>(topology.Nodes.Where(n => n.Kind == "External").Select(n => n.Id));
-            var rawReceivers = new HashSet<int>(topology.Links.Where(l => l.Protocol == "TCP" && externalIds.Contains(l.From)).Select(l => l.To));
-            rawReceivers.UnionWith(managed.Where(n => Format.Scripted(n.Kind) || (n.Kind == "Traffic" &&
-                (n.ReplyOnReceive || topology.Links.Any(l => l.To == n.Id && topology.Nodes.Any(r => r.Id == l.From && r.Kind == "Relay"))))).Select(n => n.Id));
-            if (!File.Exists(template)) throw new FileNotFoundException("同じフォルダーに TrafficNode.exe が必要です。");
-            Directory.CreateDirectory(Folder);
+            var rawReceivers = new HashSet<int>(managed.Where(n => NodeConfiguration.UsesRawTcp(topology, n)).Select(n => n.Id));
+            if (!File.Exists(workerPath)) throw new FileNotFoundException("同じフォルダーに TrafficNode.exe が必要です。");
             foreach (var n in managed)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string path = Path.Combine(Folder, String.Format("TrafficNode-{0:00}.exe", n.Id));
-                File.Copy(template, path, false);
-                var peer = new Peer(n.Id, path, n.Port, n.Kind, rawReceivers.Contains(n.Id), Emit);
+                var peer = new Peer(n.Id, workerPath, n.Port, n.Kind, rawReceivers.Contains(n.Id), Emit);
                 Peers.Add(n.Id, peer);
                 peer.Start();
             }
@@ -194,33 +195,17 @@ namespace TrafficLab
             }
             await ready.ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            // Every listener must be ready before any sender can start.
-            foreach (var l in topology.Links)
-            {
-                Peer from;
-                if (!Peers.TryGetValue(l.From, out from)) continue; // External software owns its own sockets and routing.
-                var dest = topology.Nodes.Find(n => n.Id == l.To);
-                Peer receiver;
-                int port = Peers.TryGetValue(l.To, out receiver)
-                    ? (l.Protocol == "TCP" ? receiver.TcpPort : receiver.UdpPort) : dest.Port;
-                if (topology.Nodes.Find(n => n.Id == l.From).Kind == "Relay")
-                {
-                    from.Command("ROUTE " + l.Protocol + " " + Format.Num(port));
-                    continue;
-                }
-                bool raw = externalIds.Contains(l.To) || rawReceivers.Contains(l.To);
-                from.Command("LINK " + l.Protocol + " " + Format.Num(port) + " " + (raw ? "raw" : "framed") +
-                    " " + (l.Protocol == "SNMP" ? Format.Encode(dest.Community) : "-"));
-            }
+            // ポートの自動割り当てが確定してから、単体版と同じ設定手順を送る。
             foreach (var n in managed)
             {
-                if (Format.Service(n.Kind))
-                    Peers[n.Id].Command("SERVICE " + Format.Encode(n.Kind == "SNMP" ? n.Community : "public") + " " + Format.Num(n.TimeOffset));
-                if (n.Kind == "Traffic" && n.ReplyOnReceive) Peers[n.Id].Command("REPLY 1");
-                if (n.Kind == "SNMP" && n.SnmpOids != null)
-                    Peers[n.Id].Command("OIDS " + SnmpOidTable.Encode(n.SnmpOids));
-                if (Format.Scripted(n.Kind))
-                    Peers[n.Id].Command("SCENARIO " + Format.Encode(n.Scenario.ToJson()));
+                var config = NodeConfiguration.FromNode(n, rawReceivers.Contains(n.Id));
+                foreach (var link in topology.Links.Where(l => l.From == n.Id))
+                {
+                    var dest = topology.Nodes.Find(candidate => candidate.Id == link.To);
+                    config.Destinations.Add(NodeConfiguration.ToDestination(link.Protocol, dest, ResolvePort(dest, link.Protocol),
+                        externalIds.Contains(dest.Id) || rawReceivers.Contains(dest.Id)));
+                }
+                foreach (var command in config.SetupCommands()) Peers[n.Id].Command(command);
                 if (Format.Service(n.Kind) || Format.Scripted(n.Kind)) Peers[n.Id].Set(n, false);
             }
             foreach (var n in managed.Where(n => n.Kind == "Traffic")) Peers[n.Id].Set(n, false);
@@ -237,16 +222,16 @@ namespace TrafficLab
             }
         }
 
+        internal int ResolvePort(Node node, string protocol) => Peers.TryGetValue(node.Id, out var peer)
+            ? (protocol == "TCP" ? peer.TcpPort : peer.UdpPort) : node.Port;
+
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
             foreach (var p in Peers.Values) p.RequestStop();
             foreach (var p in Peers.Values) p.Dispose();
-            foreach (var peer in Peers.Values)
-                try { File.Delete(peer.Path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            try { if (Directory.Exists(Folder)) Directory.Delete(Folder, false); }
-            catch (IOException) { } catch (UnauthorizedAccessException) { }
+
         }
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
@@ -40,34 +41,46 @@ namespace TrafficLab
             Console.WriteLine(kind + " " + protocol + " " + Format.Num(port) + " " + Convert.ToBase64String(data));
         }
 
-        public static int Run(int port, string kind, bool rawTcp)
+        public static int Run(int port, string kind, bool rawTcp, NodeConfiguration config = null, bool controlled = false)
         {
             Console.InputEncoding = Format.Utf8;
             Console.OutputEncoding = Format.Utf8;
             var rt = new Runtime();
             TcpListener tcp = null;
             bool scripted = Format.Scripted(kind);
-            int tcpTarget = 0, udpTarget = 0;
+            IPEndPoint tcpTarget = null, udpTarget = null;
+            var bindAddress = config == null ? IPAddress.Loopback : NodeConfiguration.Address(config.ListenAddress);
             try
             {
                 if (port < 0 || port > 65535) throw new ArgumentException("Invalid port");
                 if (kind == "Traffic" || scripted)
                 {
-                    tcp = new TcpListener(IPAddress.Loopback, port);
+                    tcp = new TcpListener(bindAddress, config?.PortFor("TCP") ?? port);
                     tcp.ExclusiveAddressUse = true;
                     tcp.Start(48);
                 }
                 using (var udp = new UdpClient(AddressFamily.InterNetwork))
                 {
                     udp.ExclusiveAddressUse = true;
-                    udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                    udp.Client.Bind(new IPEndPoint(bindAddress, config?.PortFor("UDP") ?? port));
                     if (tcp != null) Start(() => ReceiveTcp(tcp, rt, rawTcp, scripted));
                     Start(() => ReceiveUdp(udp, rt, kind));
                     Console.WriteLine("READY " + (tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port) + " " + ((IPEndPoint)udp.Client.LocalEndPoint).Port);
                     var routes = new HashSet<string>();
+                    // 設定で初期状態を作り、GUI管理時だけ同じ操作を標準入力で受け付ける。
+                    var commands = config?.SetupCommands().Append(
+                        NodeConfiguration.SetCommand(kind, config.IntervalMs, config.Data, false, -1));
+                    using var initial = commands?.GetEnumerator();
+                    string ReadCommand()
+                    {
+                        if (initial != null && initial.MoveNext()) return initial.Current;
+                        if (config == null || controlled) return Console.ReadLine();
+                        // ファイルから起動したノードは親プロセスや標準入力がなくても動作する。
+                        Thread.Sleep(Timeout.Infinite);
+                        return null;
+                    }
                     string line;
-                    // Only the launcher can control the worker. Closing the inherited pipe ends this process.
-                    while ((line = Console.ReadLine()) != null)
+                    while ((line = ReadCommand()) != null)
                     {
                         var fields = line.Split(' ');
                         if (fields.Length == 1 && fields[0] == "STOP") return 0;
@@ -80,19 +93,21 @@ namespace TrafficLab
                             rt.Settings = new Transmission(interval, Format.Utf8.GetBytes(data), fields[2] == "1");
                             Console.WriteLine("STATE " + fields[2] + " " + Format.Num(Format.Int(fields[4])));
                         }
-                        else if (fields.Length == 3 && fields[0] == "ROUTE" && kind == "Relay" && rt.Scenario == null)
+                        else if ((fields.Length == 3 || fields.Length == 4) && fields[0] == "ROUTE" && kind == "Relay" && rt.Scenario == null)
                         {
                             int target = Format.Int(fields[2]);
-                            if (target < 1 || target > 65535) throw new InvalidDataException("Invalid relay port");
-                            if (fields[1] == "TCP" && target != ((IPEndPoint)tcp.LocalEndpoint).Port) tcpTarget = target;
-                            else if (fields[1] == "UDP" && target != ((IPEndPoint)udp.Client.LocalEndPoint).Port) udpTarget = target;
-                            else throw new InvalidDataException("Invalid relay route");
+                            var address = fields.Length == 4 ? NodeConfiguration.Address(fields[3]) : IPAddress.Loopback;
+                            if (target < 1 || target > 65535) throw new InvalidDataException("中継先のポートが範囲外です。");
+                            var endpoint = new IPEndPoint(address, target);
+                            if (fields[1] == "TCP" && !endpoint.Equals(tcp.LocalEndpoint)) tcpTarget = endpoint;
+                            else if (fields[1] == "UDP" && !endpoint.Equals(udp.Client.LocalEndPoint)) udpTarget = endpoint;
+                            else throw new InvalidDataException("中継先には、このノードとは別の宛先を指定してください。");
                         }
                         else if (fields.Length == 2 && fields[0] == "SCENARIO" && scripted && rt.Scenario == null)
                         {
                             var plan = ProtocolScenario.FromJson(Format.Decode(fields[1])).Compile(kind == "Relay");
                             rt.Scenario = new ScenarioEndpoint(plan, kind == "Relay", tcpTarget, udpTarget,
-                                () => rt.Settings.Paused, Emit);
+                                bindAddress, () => rt.Settings.Paused, Emit);
                         }
                         else if (fields.Length == 3 && fields[0] == "SERVICE" && Format.Service(kind) && rt.Settings.Paused)
                         {
@@ -107,22 +122,28 @@ namespace TrafficLab
                         {
                             rt.ReplyOnReceive = fields[1] == "1";
                         }
-                        else if (fields.Length == 5 && fields[0] == "LINK" && Format.Protocol(fields[1]) && kind == "Traffic")
+                        else if ((fields.Length == 5 || fields.Length == 6) && fields[0] == "LINK" && Format.Protocol(fields[1]) && kind == "Traffic")
                         {
                             int target = Format.Int(fields[2]);
-                            if (target < 1 || target > 65535 || routes.Count >= Format.MaxLinks || !routes.Add(fields[1] + " " + target))
+                            var address = fields.Length == 6 ? NodeConfiguration.Address(fields[5]) : IPAddress.Loopback;
+                            if (target < 1 || target > 65535 || routes.Count >= Format.MaxLinks ||
+                                !routes.Add(fields[1] + " " + address + " " + target))
                                 throw new InvalidDataException("Invalid route");
                             string protocol = fields[1];
                             bool raw = fields[3] == "raw";
                             string community = fields[4] == "-" ? "" : Format.Decode(fields[4]);
-                            Start(() => SendLoop(rt, protocol, target, raw, community));
+                            Start(() => SendLoop(rt, protocol, new IPEndPoint(address, target), bindAddress, raw, community));
                         }
                         else throw new InvalidDataException("Invalid control message");
                     }
                 }
                 return 0;
             }
-            catch (Exception ex) { Console.Error.WriteLine(Format.Encode(ex.Message)); return 1; }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(config != null && !controlled ? ex.Message : Format.Encode(ex.Message));
+                return 1;
+            }
             finally { if (tcp != null) tcp.Stop(); }
         }
 
@@ -218,7 +239,7 @@ namespace TrafficLab
                         }
                         continue;
                     }
-                    if (!IPAddress.IsLoopback(remote.Address)) continue;
+
                     var current = rt.Settings;
                     if (current.Paused) continue;
                     var received = DateTime.UtcNow;
@@ -269,7 +290,7 @@ namespace TrafficLab
             }
         }
 
-        private static void SendLoop(Runtime rt, string protocol, int port, bool rawTcp, string community)
+        private static void SendLoop(Runtime rt, string protocol, IPEndPoint destination, IPAddress bindAddress, bool rawTcp, string community)
         {
             TcpClient tcp = null;
             UdpClient udp = null;
@@ -279,7 +300,7 @@ namespace TrafficLab
             Transmission last = null;
             bool errorReported = false;
             int requestId = 0;
-            var destination = new IPEndPoint(IPAddress.Loopback, port);
+            var port = destination.Port;
             while (true)
             {
                 var current = rt.Settings;
@@ -293,6 +314,7 @@ namespace TrafficLab
                         if (tcp == null)
                         {
                             tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true, SendTimeout = 500 };
+                            tcp.Client.Bind(new IPEndPoint(bindAddress, 0));
                             tcp.Connect(destination);
                             if (rawTcp)
                             {
@@ -314,7 +336,7 @@ namespace TrafficLab
                     {
                         if (udp == null)
                         {
-                            udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                            udp = new UdpClient(new IPEndPoint(bindAddress, 0));
                             if (rawTcp)
                             {
                                 udp.Connect(destination);
@@ -328,7 +350,7 @@ namespace TrafficLab
                     else
                     {
                         // A single outstanding probe per line; connected UDP rejects another source.
-                        using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                        using (var probe = new UdpClient(new IPEndPoint(bindAddress, 0)))
                         {
                             probe.Client.ReceiveTimeout = 600;
                             probe.Connect(destination);

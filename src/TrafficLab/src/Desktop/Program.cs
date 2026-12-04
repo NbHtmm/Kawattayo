@@ -358,13 +358,13 @@ namespace TrafficLab
                 session.Start(t).GetAwaiter().GetResult();
                 var p = session.Peers[a.Id]; var q = session.Peers[b.Id]; var r = session.Peers[c.Id];
                 Require(session.Peers.Values.Select(x => x.Process.Id).Distinct().Count() == 3, "distinct PIDs");
-                string folder = session.Folder;
-                string saved = Path.Combine(folder, "setup.json");
-                t.Save(saved); t.Save(saved);
-                Require(Topology.Load(saved).Links.Count == 4, "save/load and replace");
-                File.Delete(saved);
+                string saved = Path.Combine(Path.GetTempPath(), "trafficlab-" + Guid.NewGuid().ToString("N") + ".json");
+                try {
+                    t.Save(saved); t.Save(saved);
+                    Require(Topology.Load(saved).Links.Count == 4, "save/load and replace");
+                } finally { File.Delete(saved); }
                 foreach (var peer in session.Peers.Values)
-                    Require(File.ReadAllBytes(peer.Path).SequenceEqual(File.ReadAllBytes(workerPath)), "byte-identical worker copy");
+                    Require(peer.Path == Path.GetFullPath(workerPath), "original companion executable");
                 var items = new List<TrafficEvent>();
                 Action drain = () => { TrafficEvent item; while (session.Read(out item)) items.Add(item); };
                 Func<int, string, string, bool> seen = (id, protocol, detail) => {
@@ -392,7 +392,7 @@ namespace TrafficLab
                 try {
                     session.Dispose();
                     Require(processes.All(x => x.WaitForExit(1500)), "all workers stopped on pipe EOF");
-                    Require(!Directory.Exists(folder), "owned copies cleaned up");
+                    Require(File.Exists(workerPath), "companion preserved after stop");
                 } finally { foreach (var process in processes) process.Dispose(); }
             }
             var occupied = new TcpListener(IPAddress.Loopback, 0);
@@ -409,7 +409,7 @@ namespace TrafficLab
                 }
             } finally { occupied.Stop(); }
             MixedTests.Run(workerPath);
-            return "PASS: external TCP/UDP request/reply, SharpSnmpLib SNMP v2c GET/GETNEXT, configured/numeric OID views and reject cases, NTP v3/v4 simulated offset, internal service probes.\r\nPASS: 3 distinct EXE copies/PIDs, topology save/load, four live TCP/UDP routes, pause with receive continuing, live Unicode settings, resume, pipe EOF cleanup, port conflict.";
+            return "PASS: external TCP/UDP request/reply, SharpSnmpLib SNMP v2c GET/GETNEXT, configured/numeric OID views and reject cases, NTP v3/v4 simulated offset, internal service probes.\r\nPASS: one companion EXE and three distinct PIDs, topology save/load, four live TCP/UDP routes, pause with receive continuing, live Unicode settings, resume, pipe EOF cleanup, port conflict.";
         }
     }
 }

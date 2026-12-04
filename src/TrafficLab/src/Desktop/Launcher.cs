@@ -118,8 +118,14 @@ namespace TrafficLab
             sample.Click += (s,e) => samples.Show(sample, new Point(0, sample.Height));
             FormClosed += (s,e) => samples.Dispose();
             open.Click += (s, e) => Try(() => {
-                using (var box = new OpenFileDialog { Filter = "通信構成 (*.json)|*.json" })
-                    if (box.ShowDialog(this) == DialogResult.OK && ConfirmReplace()) ChangeModel(Topology.Load(box.FileName));
+                using var box = new OpenFileDialog { Title = "通信構成・単体ノード設定を開く", Filter = "通信構成 (*.json)|*.json|単体ノード設定 (node.json)|*.json" };
+                if (box.ShowDialog(this) != DialogResult.OK) return;
+                if (box.FilterIndex == 2 || Path.GetFileName(box.FileName).Equals("node.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var runner = new PortableNodeRunner(workerPath, box.FileName, registrationDirectory);
+                    runner.ShowDialog(this);
+                }
+                else if (ConfirmReplace()) ChangeModel(Topology.Load(box.FileName));
             });
             save.Click += (s, e) => Try(() => {
                 using (var box = new SaveFileDialog { Filter = "通信構成 (*.json)|*.json", DefaultExt = "json", FileName = "traffic-lab.json" })
@@ -203,6 +209,31 @@ namespace TrafficLab
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
         }
 
+        private void AddNodeExport(FlowLayoutPanel buttons, Node node)
+        {
+            if (node.Kind == "External") return;
+            var export = ButtonOf("ノードを書き出す…");
+            export.Enabled = !busy;
+            export.Click += (s, e) => Try(() => {
+                var config = NodeConfiguration.Export(graph.Model, node, (dest, protocol) =>
+                    session == null ? dest.Port : session.ResolvePort(dest, protocol));
+                if (session != null && session.Peers.TryGetValue(node.Id, out var peer) && node.Port == 0)
+                {
+                    if (peer.TcpPort != 0) config.TcpListenPort = peer.TcpPort;
+                    config.UdpListenPort = peer.UdpPort;
+                }
+                using var picker = new SaveFileDialog { FileName = $"TrafficNode-{node.Id:00}.zip",
+                    Title = "模擬ノードを保存", Filter = "模擬ノード ZIP (*.zip)|*.zip", DefaultExt = "zip" };
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                NodeBundle.Write(picker.FileName, workerPath, config);
+                ShowStatus("ノードEXEと設定・メッセージ定義を ZIP に書き出しました。", false);
+            });
+            // 右側のインスペクター内で、他の操作を圧迫しない行に置く。
+            buttons.WrapContents = true;
+            buttons.MaximumSize = new Size(270, 0);
+            buttons.Controls.Add(export);
+        }
+
         private void ChangeModel(Topology t)
         {
             graph.Model = t;
@@ -228,7 +259,7 @@ namespace TrafficLab
             history.Items.Clear();
             var candidate = new Session(workerPath);
             SetUi();
-            ShowStatus("ノードEXEをコピーし、待ち受けを準備しています…", false);
+            ShowStatus("同梱のノードを起動し、待ち受けを準備しています…", false);
             Exception failed = null;
             try
             {
@@ -320,6 +351,7 @@ namespace TrafficLab
             pane.Controls.Add(buttons);
             var apply = ButtonOf("設定を適用"); apply.Enabled = !busy; applyButton = apply;
             buttons.Controls.Add(apply);
+            AddNodeExport(buttons, node);
             apply.Click += (s,e) => Try(() => {
                 var name = nameBox.Text.Trim();
                 if (String.IsNullOrWhiteSpace(name) || name.Any(Char.IsControl)) throw new ArgumentException("ノード名を入力してください。");
@@ -464,6 +496,7 @@ namespace TrafficLab
             pane.Controls.Add(buttons);
             var update = ButtonOf("設定を適用"); update.Enabled = !busy && (!graph.Locked || (snmp && node.SnmpOids == null));
             buttons.Controls.Add(update);
+            AddNodeExport(buttons, node);
             update.Click += (s,e) => Try(() => {
                 string title = name.Text.Trim();
                 if (String.IsNullOrWhiteSpace(title) || title.Any(Char.IsControl)) throw new ArgumentException("表示名を入力してください。");

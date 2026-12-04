@@ -17,12 +17,46 @@ function Assert-SctLightweightSimulatorMenu([string]$Package, [string]$Work) {
     }
 }
 
-# 統合版の単体EXEだけを別フォルダーに置き、公開のツールメニューから通しで操作する。
+# モーダル子画面を開く WinForms ボタンは、UI Automation の同期 Invoker を待たない。
+function Invoke-SctTrafficLabDialogButton($window,[string]$Name,[int]$ProcessId) {
+    if (!('SctTrafficLabButtonNative' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SctTrafficLabButtonNative
+{
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    public static bool Click(IntPtr button, int expected)
+    {
+        GetWindowThreadProcessId(button, out int owner);
+        var name = new StringBuilder(256);
+        GetClassName(button, name, name.Capacity);
+        var cls = name.ToString();
+        return owner == expected && (cls == "Button" || cls.StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase))
+            && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+"@
+    }
+    [void](Wait-SctUi "invoke $Name" {
+        $element = Get-SctUiLabel $window $Name
+        if ($element -and $element.Current.IsEnabled) {
+            [SctTrafficLabButtonNative]::Click([IntPtr]$element.Current.NativeWindowHandle, $ProcessId)
+        }
+    })
+}
+
+# 本体と配布用ノードを別フォルダーに置き、公開のツールメニューから通しで操作する。
 function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
     $fixture = Join-Path $Work 'かわったよ.exe'
     Copy-Item -LiteralPath $Executable -Destination $fixture
+    $workerPath = Join-Path $Work 'TrafficNode.exe'
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Executable) 'TrafficNode.exe') -Destination $workerPath
     [IO.File]::WriteAllText((Join-Path $Work 'settings.json'),
         '{"Version":1,"KeepInTray":false,"Items":[],"DarkMode":true}')
     $process = Start-SctUnreadApp $fixture
@@ -46,9 +80,24 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         }
         Invoke-SctUiButton $simulator '全ノード起動'
         [void](Wait-SctUi 'internal node workers running' { Get-SctUiLabel $simulator '●  セッション稼働中' })
-        $nodes = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name LIKE 'TrafficNode-%'")
-        if ($nodes.Count -ne 3) { throw 'The sample should start exactly three communication nodes.' }
+        $nodes = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='TrafficNode.exe'")
+        if ($nodes.Count -ne 3 -or @($nodes | Where-Object { $_.ExecutablePath -ne $workerPath }).Count) {
+            throw 'The sample should start all three nodes from the original companion EXE.'
+        }
         Save-SctMapWindow $simulator $process.Id (Join-Path $Work 'embedded-trafficlab.png')
+        $portableZip = Join-Path $Work 'portable-node.zip'
+        Invoke-SctTrafficLabDialogButton $simulator 'ノードを書き出す…' $process.Id
+        $export = Wait-SctUi 'portable node export picker' { Get-SctOwnedWindow $process.Id '模擬ノードを保存' }
+        Submit-SctNativePicker $export $process.Id $portableZip -SavePicker
+        [void](Wait-SctUi 'portable node ZIP written' { Test-Path -LiteralPath $portableZip })
+        $standalone = Join-Path $Work 'separate-machine-fixture'
+        [IO.Compression.ZipFile]::ExtractToDirectory($portableZip, $standalone)
+        $nodeConfig = Join-Path $standalone 'node.json'
+        $exported = Get-Content -Raw -LiteralPath $nodeConfig | ConvertFrom-Json
+        if ($exported.Name -ne '送信側 A' -or $exported.Destinations.Count -ne 2 -or
+            (Get-FileHash (Join-Path $standalone 'TrafficNode.exe')).Hash -ne (Get-FileHash $workerPath).Hash) {
+            throw 'The exported bundle lost endpoints or changed the worker bytes.'
+        }
         $simulator.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         [void](Wait-SctUi 'simulator window closed' { !(Get-SctOwnedWindow $process.Id $title) })
         foreach ($worker in $nodes) {
@@ -58,10 +107,119 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         }
         & $open
         $reopened = Wait-SctUi 'same-process simulator reopens' { Get-SctOwnedWindow $process.Id $title }
+        Invoke-SctTrafficLabDialogButton $reopened '開く…' $process.Id
+        $import = Wait-SctUi 'portable configuration picker' { Get-SctOwnedWindow $process.Id '通信構成・単体ノード設定を開く' }
+        Submit-SctNativePicker $import $process.Id $nodeConfig -FilePicker
+        $runner = Wait-SctUi 'portable node controls' { Get-SctOwnedWindow $process.Id '単体ノード操作' }
+        Invoke-SctUiButton $runner '設定で起動'
+        [void](Wait-SctUi 'standalone profile ready' { (Get-SctUiLabel $runner '一時停止').Current.IsEnabled })
+        Invoke-SctUiButton $runner '一時停止'
+        [void](Wait-SctUi 'standalone profile paused' { Get-SctUiLabel $runner '再開' })
+        Invoke-SctUiButton $runner '再開'
+        [void](Wait-SctUi 'standalone profile resumed' { Get-SctUiLabel $runner '一時停止' })
+        Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $process.Id
+        [void](Wait-SctUi 'portable controller closed' { !(Get-SctOwnedWindow $process.Id '単体ノード操作') })
+        $scripted = Join-Path $Work 'scripted'
+        [void][IO.Directory]::CreateDirectory($scripted)
+        Copy-Item -LiteralPath $workerPath -Destination $scripted
+        New-SctStandaloneScenario (Join-Path $scripted 'node.json')
+        Invoke-SctTrafficLabDialogButton $reopened '開く…' $process.Id
+        $import = Wait-SctUi 'scripted configuration picker' { Get-SctOwnedWindow $process.Id '通信構成・単体ノード設定を開く' }
+        Submit-SctNativePicker $import $process.Id (Join-Path $scripted 'node.json') -FilePicker
+        $runner = Wait-SctUi 'scripted node controls' { Get-SctOwnedWindow $process.Id '単体ノード操作' }
+        Invoke-SctTrafficLabDialogButton $runner 'メッセージ・シーケンスを編集…' $process.Id
+        try {
+            $editor = Wait-SctUi 'scenario editor from portable profile' { Get-SctOwnedWindow $process.Id '対向模擬ノード' -Prefix }
+        } catch {
+            $labels = @($runner.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name }) -join ', '
+            throw "Scenario editor did not open: $labels"
+        }
+        if (!(Get-SctUiLabel $editor 'メッセージ形式') -or !(Get-SctUiLabel $editor '応答シーケンス')) {
+            throw 'The portable node editor did not expose both authoring tabs.'
+        }
+        Invoke-SctTrafficLabDialogButton $editor '登録' $process.Id
+        [void](Wait-SctUi 'registered scripted profile' { !(Get-SctOwnedWindow $process.Id '対向模擬ノード' -Prefix) })
+        Invoke-SctTrafficLabDialogButton $runner 'ノード設定を保存…' $process.Id
+        $save = Wait-SctUi 'scripted configuration save picker' { Get-SctOwnedWindow $process.Id '単体ノード設定を保存' }
+        $saved = Join-Path $scripted 'edited-node.json'
+        Submit-SctNativePicker $save $process.Id $saved -SavePicker
+        [void](Wait-SctUi 'scripted configuration saved' { Test-Path -LiteralPath $saved })
+        Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $process.Id
+        [void](Wait-SctUi 'scripted runner closed' { !(Get-SctOwnedWindow $process.Id '単体ノード操作') })
         $reopened.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        Move-Item -LiteralPath $saved -Destination (Join-Path $scripted 'node.json') -Force
+        Assert-SctStandaloneScenario (Join-Path $scripted 'TrafficNode.exe') $scripted
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-            'PASS: embedded simulator editor in the main process, three node workers, shutdown and reopen from a single EXE.')
+            'PASS: shared companion, three independent processes, ZIP export and reload, pause/resume, and file-only TCP/UDP sequence replay.')
     } finally {
         Stop-SctPreferenceFixture $process
+    }
+}
+
+# かわったよを使わず、ノードEXEと設定ファイルだけで連続する応答を再現する。
+function New-SctStandaloneScenario([string]$Path) {
+    $format = { param($name) @{ Name=$name; Fields=@(
+        @{Name='type'; Bits=3}, @{Name='flags'; Bits=5}, @{Name='size'; Bits=8},
+        @{Name='body'; Kind='Text'; LengthFrom='size'})
+    } }
+    $settings = @{
+        Version=1; Name='単体試験'; Kind='Scenario'; RawTcp=$true
+        ListenAddress='127.0.0.2'; ListenPort=0
+        Scenario=@{ Formats=@((& $format 'request'), (& $format 'response')); States=@(
+            @{Name='first'; RequestFormat='request'; Rules=@(
+                @{Name='first'; Match=@{type='1'}; ReplyFormat='response';
+                    Reply=@{type='2'; flags='0'; body='READY'}; Next='second'})},
+            @{Name='second'; RequestFormat='request'; Rules=@(
+                @{Name='second'; Match=@{type='3'}; ReplyFormat='response';
+                    Reply=@{type='4'; flags='0'; body='OK'}; Next='first'})}
+        ) }
+    }
+    $settings | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $Path -Encoding utf8NoBOM
+}
+
+function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
+    if (!(Test-Path -LiteralPath (Join-Path $Work 'node.json'))) { throw 'The standalone fixture has no node.json.' }
+    $launch = [Diagnostics.ProcessStartInfo]::new($Worker)
+    $launch.WorkingDirectory = [IO.Path]::GetTempPath()
+    $launch.UseShellExecute = $false
+    $launch.CreateNoWindow = $true
+    $launch.RedirectStandardInput = $true
+    $launch.RedirectStandardOutput = $true
+    $launch.RedirectStandardError = $true
+    # 引数なしで EXE の隣を読む。標準入力を閉じても単体動作を続ける。
+    $p = [Diagnostics.Process]::Start($launch)
+    $udp = $tcp = $null
+    try {
+        $p.StandardInput.Close()
+        $ready = $p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+        if ($ready -notmatch '^READY (\d+) (\d+)$') { throw "Standalone ready: $ready" }
+        $tcpPort = [int]$Matches[1]; $udpPort = [int]$Matches[2]
+        $state = $p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+        if ($state -ne 'STATE 0 -1') { throw "Standalone configuration was not applied: $state" }
+
+        $udp = [Net.Sockets.UdpClient]::new()
+        $udp.Connect('127.0.0.2', $udpPort)
+        $udp.Client.ReceiveTimeout = 3000
+        $tcp = [Net.Sockets.TcpClient]::new('127.0.0.2', $tcpPort)
+        $stream = $tcp.GetStream()
+        $stream.ReadTimeout = 3000
+        $remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+        foreach ($case in @(
+            @{ Input=[byte[]]@(32,1,65); Expect=[byte[]]@(64,5,82,69,65,68,89) },
+            @{ Input=[byte[]]@(96,1,90); Expect=[byte[]]@(128,2,79,75) })) {
+            [void]$udp.Send($case.Input, $case.Input.Length)
+            $message = $udp.Receive([ref]$remote)
+            if ([Convert]::ToHexString($message) -ne [Convert]::ToHexString($case.Expect)) { throw 'Standalone UDP sequence mismatch.' }
+            $stream.Write($case.Input, 0, $case.Input.Length)
+            $bytes = [byte[]]::new($case.Expect.Length)
+            $stream.ReadExactly($bytes, 0, $bytes.Length)
+            if ([Convert]::ToHexString($bytes) -ne [Convert]::ToHexString($case.Expect)) { throw 'Standalone TCP sequence mismatch.' }
+        }
+    } finally {
+        if ($tcp) { $tcp.Dispose() }
+        if ($udp) { $udp.Dispose() }
+        if (!$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
+        $p.Dispose()
     }
 }

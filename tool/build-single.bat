@@ -12,11 +12,12 @@ if not exist "%PROJECT%" (
     exit /b 1
 )
 
-rem Publish a single EXE including the communication simulator.
+rem Publish the main EXE and the separate, optional TrafficNode.exe companion.
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "tool\publish-embedded.ps1" -OutputDirectory "%STAGE%"
 if errorlevel 1 goto :failed
 
 if not exist bin-single mkdir bin-single || goto :failed
+copy /Y /B "%STAGE%\TrafficNode.exe" "bin-single\TrafficNode.exe" >nul || goto :failed
 copy /Y /B "%STAGE%\Kawattayo.Avalonia.exe" "%OUTPUT%" >nul || goto :failed
 echo Executable: %CD%\%OUTPUT%
 popd

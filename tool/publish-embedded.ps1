@@ -1,4 +1,4 @@
-# Build the full simulator into the same self-contained Windows executable.
+# Publish the simulator editor in the main app and the worker as a separate executable.
 param([Parameter(Mandatory=$true)][string]$OutputDirectory, [switch]$CopyToBin)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

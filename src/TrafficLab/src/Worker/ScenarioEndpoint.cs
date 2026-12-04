@@ -7,20 +7,23 @@ using System.Net.Sockets;
 
 namespace TrafficLab;
 
-// Explicit test endpoint. No packet interception, OS hooks, or traffic outside this PC.
+// 設定された試験用ソケットだけを使う。OSレベルのフックは行わない。
 internal sealed class ScenarioEndpoint
 {
     private readonly ScenarioPlan plan;
     private readonly bool relay;
     private readonly Func<bool> paused;
     private readonly Action<string, string, int, byte[]> emit;
-    private readonly Dictionary<int, Conversation> udpPeers = new();
-    private readonly int tcpPort, udpPort;
+    private readonly Dictionary<IPEndPoint, Conversation> udpPeers = new();
+    private readonly IPEndPoint tcpTarget, udpTarget;
+    private readonly IPAddress bindAddress;
 
-    public ScenarioEndpoint(ScenarioPlan plan, bool relay, int tcpPort, int udpPort, Func<bool> paused,
+    public ScenarioEndpoint(ScenarioPlan plan, bool relay, IPEndPoint tcpTarget, IPEndPoint udpTarget,
+        IPAddress bindAddress, Func<bool> paused,
         Action<string, string, int, byte[]> emit)
     {
-        this.plan = plan; this.relay = relay; this.tcpPort = tcpPort; this.udpPort = udpPort;
+        this.plan = plan; this.relay = relay; this.tcpTarget = tcpTarget; this.udpTarget = udpTarget;
+        this.bindAddress = bindAddress;
         this.paused = paused; this.emit = emit;
     }
 
@@ -53,11 +56,11 @@ internal sealed class ScenarioEndpoint
 
     public void ServeUdp(UdpClient listener, IPEndPoint peer, byte[] data)
     {
-        if (!IPAddress.IsLoopback(peer.Address) || data.Length is < 1 or > Format.MaxData) return;
+        if (data.Length is < 1 or > Format.MaxData) return;
         long now = Environment.TickCount64;
         // Only the UDP listener thread touches this bounded table. Preserve source ports for
         // stateful upstream endpoints and evict idle conversations on the next datagram.
-        if (!udpPeers.TryGetValue(peer.Port, out var conversation) || now - conversation.Seen >= 60000)
+        if (!udpPeers.TryGetValue(peer, out var conversation) || now - conversation.Seen >= 60000)
         {
             foreach (var entry in udpPeers.Where(kv => now - kv.Value.Seen >= 60000).ToArray())
             {
@@ -66,7 +69,7 @@ internal sealed class ScenarioEndpoint
             }
             if (udpPeers.Count >= 128) return;
             conversation = new Conversation { State = plan.Initial };
-            udpPeers.Add(peer.Port, conversation);
+            udpPeers.Add(peer, conversation);
         }
         conversation.Seen = now;
         try
@@ -80,7 +83,7 @@ internal sealed class ScenarioEndpoint
         catch (Exception ex) when (Expected(ex))
         {
             conversation.Dispose();
-            udpPeers.Remove(peer.Port);
+            udpPeers.Remove(peer);
             Warn("UDP", peer.Port, ex);
         }
     }
@@ -122,9 +125,9 @@ internal sealed class ScenarioEndpoint
     private byte[] Forward(Conversation conversation, string protocol, byte[] outgoing, MessageCodec reply,
         Dictionary<string, string> rewriteReply)
     {
-        int port = protocol == "TCP" ? tcpPort : udpPort;
-        if (port == 0) throw new InvalidDataException($"{protocol} の中継先が未接続です。");
-        var target = new IPEndPoint(IPAddress.Loopback, port);
+        var target = protocol == "TCP" ? tcpTarget : udpTarget;
+        if (target == null) throw new InvalidDataException($"{protocol} の中継先が未接続です。");
+        var port = target.Port;
         DecodedFrame received = null;
         if (protocol == "TCP")
         {
@@ -132,6 +135,7 @@ internal sealed class ScenarioEndpoint
             {
                 using var timeout = new System.Threading.CancellationTokenSource(1500);
                 var connection = conversation.Tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+                connection.Client.Bind(new IPEndPoint(bindAddress, 0));
                 connection.ConnectAsync(target, timeout.Token).AsTask().GetAwaiter().GetResult();
             }
             var stream = conversation.Tcp.GetStream();
@@ -153,7 +157,7 @@ internal sealed class ScenarioEndpoint
         {
             if (conversation.Udp == null)
             {
-                conversation.Udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                conversation.Udp = new UdpClient(new IPEndPoint(bindAddress, 0));
                 conversation.Udp.Connect(target);
                 conversation.Udp.Client.ReceiveTimeout = 800;
             }

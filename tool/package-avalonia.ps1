@@ -63,6 +63,9 @@ try {
         $source = Join-Path $root "docs/$name"
         $target = Join-Path $docs $name
         $text = ([IO.File]::ReadAllText($source)).Replace('../tool/support-capture/README.md', 'support-capture/README.md')
+        if ($NativeAot -and $name -eq 'QUICKSTART.md') {
+            $text = $text.Replace('通信模擬を使う場合は `TrafficNode.exe` も同じフォルダに置いてください。[模擬ノードを別 PC で実行する手順](traffic-node.md)も参照してください。', '')
+        }
         [IO.File]::WriteAllText($target, $text)
         return $target
     }
@@ -102,6 +105,8 @@ try {
         foreach ($name in 'dotnet-runtime-NOTICES.txt','dotnet-windowsdesktop-LICENSE.txt','dotnet-nativeaot-NOTICES.txt','SharpSnmpLib-MIT.txt') {
             $entries["licenses/$name"] = Join-Path $root "src/TrafficLab/licenses/$name"
         }
+        $entries['TrafficNode.exe'] = Join-Path $PublishDirectory 'TrafficNode.exe'
+        $entries['traffic-node.md'] = Join-Path $root 'docs/traffic-node.md'
         $entries['通信模擬-プロトコル仕様.md'] = Join-Path $root 'src/TrafficLab/PROTOCOL-JSON.md'
     }
     Add-Type -AssemblyName System.IO.Compression

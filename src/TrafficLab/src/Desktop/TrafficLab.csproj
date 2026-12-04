@@ -8,6 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/TrafficLab.Core.csproj" />
+    <EmbeddedResource Include="../../../../docs/traffic-node.md" LogicalName="TrafficLab.NodeBundle.guide" />
+    <EmbeddedResource Include="../../../../LICENSE" LogicalName="TrafficLab.NodeBundle.kawattayo" />
+    <EmbeddedResource Include="../../licenses/SharpSnmpLib-MIT.txt;../../licenses/dotnet-runtime-LICENSE.txt;../../licenses/dotnet-nativeaot-NOTICES.txt"
+      LogicalName="TrafficLab.NodeBundle.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../Core/MessageCodec.cs" LogicalName="TrafficLab.CodeGen.MessageCodec.cs" />
     <EmbeddedResource Include="../../ProtocolExample.tlproto.json" LogicalName="TrafficLab.ProtocolExample.json" />
     <EmbeddedResource Include="../../general-ja-en.csv;../../technical-ja-en.csv;../../english-to-code.csv"

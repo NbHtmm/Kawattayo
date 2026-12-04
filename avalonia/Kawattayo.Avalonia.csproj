@@ -16,10 +16,12 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(KawattayoTrafficLabWorker)' != ''">
     <DefineConstants>$(DefineConstants);KAWATTAYO_TRAFFICLAB</DefineConstants>
+    <!-- 非トリミングの通信模擬版では、既存エディターのルール・翻訳用 JSON がリフレクションを使う。 -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
   <ItemGroup Condition="'$(KawattayoTrafficLabWorker)' != ''">
     <ProjectReference Include="../src/TrafficLab/src/Embedded/TrafficLab.Embedded.csproj" />
-    <EmbeddedResource Include="$(KawattayoTrafficLabWorker)" LogicalName="Kawattayo.TrafficNode.exe" />
+    <Content Include="$(KawattayoTrafficLabWorker)" Link="TrafficNode.exe" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <EmbeddedResource Include="../src/TrafficLab/licenses/SharpSnmpLib-MIT.txt" LogicalName="Kawattayo.Licenses.80 SharpSnmpLib — MIT" />
     <EmbeddedResource Include="../src/TrafficLab/licenses/dotnet-windowsdesktop-LICENSE.txt" LogicalName="Kawattayo.Licenses.81 .NET Windows Desktop — MIT" />
     <EmbeddedResource Include="../src/TrafficLab/licenses/dotnet-nativeaot-NOTICES.txt" LogicalName="Kawattayo.Licenses.82 模擬ノード — 第三者通知" />
@@ -61,6 +63,7 @@
     <Error Condition="'$(KawattayoTrafficLabWorker)' == '' or '$(PublishSingleFile)' != 'true' or '$(KawattayoSmoke)' == 'true'"
            Text="The embedded portable folder requires a non-test single-file build." />
     <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFiles="$(MSBuildProjectDirectory)/../bin/かわったよ.exe" />
+    <Copy SourceFiles="$(KawattayoTrafficLabWorker)" DestinationFiles="$(MSBuildProjectDirectory)/../bin/TrafficNode.exe" />
     <Message Importance="high" Text="Executable: $(MSBuildProjectDirectory)/../bin/かわったよ.exe" />
   </Target>
   <Import Project="EmbeddedLicenses.targets" />
