@@ -110,10 +110,16 @@ internal static class MapReplaySupportImport
                 {
                     packets.Add(new(path, data.Packets, MapReplayCaptureCache.GetPath(path, data.Packets, token)));
                 }
-                if (data.Packets == MapReplayEtlOwners.PacketKind.None &&
+                // ファイル名に依存せず、混在したETLでも読み込み対象外のイベントがあることを示す。
+                if (data.HasWfpTransport)
+                {
+                    warnings.Add($"{Path.GetFileName(path)}: Windows WFP の通信イベントが含まれますが、パケット再生には未対応です。");
+                }
+                // アプリの既定名で保存しても、採取結果に既知のパケットイベントがなければ区別する。
+                else if (data.Packets == MapReplayEtlOwners.PacketKind.None &&
                     Path.GetFileName(path).Equals(MapWfpCapture.FileName, StringComparison.OrdinalIgnoreCase))
                 {
-                    warnings.Add($"{Path.GetFileName(path)}: Windows WFP のパケット再生には未対応です。");
+                    warnings.Add($"{Path.GetFileName(path)}: 再生できるパケットイベントが見つかりません。");
                 }
                 if (data.Warning || traffic.Count + processes.Count + data.Traffic.Length + data.Processes.Length > MaxOwnerItemsPerMachine)
                 {

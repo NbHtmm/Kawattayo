@@ -18,6 +18,20 @@ public sealed class MapReplayEtlOwnersTests
         Assert.Equal((MapReplayEtlOwners.PacketKind)expected, MapReplayEtlOwners.ClassifyPacket(Guid.Parse(provider), id));
 
     [Theory]
+    [InlineData("c22d1b14-c242-49de-9f17-1d76b8b9c458", 60011, true)]
+    [InlineData("c22d1b14-c242-49de-9f17-1d76b8b9c458", 60012, true)]
+    [InlineData("c22d1b14-c242-49de-9f17-1d76b8b9c458", 60021, true)]
+    [InlineData("c22d1b14-c242-49de-9f17-1d76b8b9c458", 60022, true)]
+    [InlineData("c22d1b14-c242-49de-9f17-1d76b8b9c458", 60031, false)]
+    [InlineData("7dd42a49-5329-4832-8dfd-43d979153a88", 60011, false)]
+    public void IsWfpTransport_SeparatesTransportFromAuthAndOtherProviders(string provider, int id, bool expected)
+    {
+        var guid = Guid.Parse(provider);
+        Assert.Equal(expected, MapReplayEtlOwners.IsWfpTransport(guid, id));
+        Assert.Equal(MapReplayEtlOwners.PacketKind.None, MapReplayEtlOwners.ClassifyPacket(guid, id));
+    }
+
+    [Theory]
     [InlineData(10, "TCP", true)]
     [InlineData(43, "UDP", false)]
     public void DecodeNetwork_UsesPayloadPidAndDirectedAddresses(int id, string protocol, bool send)

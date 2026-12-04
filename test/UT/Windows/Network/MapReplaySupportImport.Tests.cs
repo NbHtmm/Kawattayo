@@ -58,6 +58,21 @@ public sealed class MapReplaySupportImportTests
     }
 
     [Fact]
+    public void Discover_ReportsRenamedWfpTraceWithoutTreatingItAsConvertiblePacketFile()
+    {
+        using var root = TempFolder.Create();
+        string path = Path.Combine(root.Path, "renamed.etl");
+        File.WriteAllBytes(path, [1]);
+        var folders = MapReplaySupportImport.Discover([path], TestContext.Current.CancellationToken,
+            (_, _) => new(MapReplayEtlOwners.PacketKind.None, [], [], false, HasWfpTransport: true));
+        var folder = Assert.Single(folders);
+        Assert.Empty(folder.PacketFiles);
+        Assert.False(MapReplaySupportImport.NeedsNetshConverter(folders));
+        Assert.Contains("Windows WFP", Assert.Single(folder.Warnings));
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(path));
+    }
+
+    [Fact]
     public void Discover_RejectsTooManyDeviceFoldersInsteadOfSilentlySkippingCaptures()
     {
         using var root = TempFolder.Create();

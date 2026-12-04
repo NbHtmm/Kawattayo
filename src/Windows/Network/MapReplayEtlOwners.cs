@@ -17,11 +17,13 @@ internal static unsafe partial class MapReplayEtlOwners
     private static readonly Guid Pktmon = new("4d4f80d9-c8bd-4d73-bb5b-19c90402c5ac");
     private static readonly Guid Ndis = new("2ed6006e-4729-4609-b423-3ee7bcd678ef");
     private static readonly Guid Wan = new("d84521f7-2235-4237-a7c0-14e3a9676286");
+    private static readonly Guid WfpTransportProvider = new("c22d1b14-c242-49de-9f17-1d76b8b9c458");
 
     [Flags]
     internal enum PacketKind { None = 0, Pktmon = 1, Ndis = 2 }
 
-    internal sealed record Inspection(PacketKind Packets, MapTraffic[] Traffic, Lifetime[] Processes, bool Warning);
+    internal sealed record Inspection(PacketKind Packets, MapTraffic[] Traffic, Lifetime[] Processes, bool Warning,
+        bool HasWfpTransport = false);
 
     internal sealed record Lifetime(int Pid, long Started, long? Exited, string? Name, string? Path);
 
@@ -31,6 +33,7 @@ internal static unsafe partial class MapReplayEtlOwners
         internal readonly List<MapTraffic> Traffic = [];
         internal readonly List<Lifetime> Processes = [];
         internal PacketKind Packets;
+        internal bool HasWfpTransport;
         internal bool Limited;
         internal bool Malformed;
     }
@@ -43,8 +46,14 @@ internal static unsafe partial class MapReplayEtlOwners
         }
         var state = new ReadState(token);
         ReadNative(path, state);
-        return new(state.Packets, state.Traffic.ToArray(), state.Processes.ToArray(), state.Malformed || state.Limited);
+        return new(state.Packets, state.Traffic.ToArray(), state.Processes.ToArray(), state.Malformed || state.Limited,
+            state.HasWfpTransport);
     }
+
+    /// @brief Transportイベントを識別するだけ。本文の形式が未検証なのでパケットには変換しない。
+    // イベント識別子の出典: Wireshark packet-messageanalyzer.c の ETW WFP Capture。
+    internal static bool IsWfpTransport(Guid provider, int id) =>
+        provider == WfpTransportProvider && id is 60011 or 60012 or 60021 or 60022;
 
     internal static PacketKind ClassifyPacket(Guid provider, int id)
     {
@@ -99,6 +108,7 @@ internal static unsafe partial class MapReplayEtlOwners
         }
         var state = (ReadState)GCHandle.FromIntPtr(record->Context).Target!;
         state.Packets |= ClassifyPacket(record->Provider, record->Id);
+        state.HasWfpTransport |= IsWfpTransport(record->Provider, record->Id);
         if (state.Token.IsCancellationRequested || state.Limited)
         {
             return;
