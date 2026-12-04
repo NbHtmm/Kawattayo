@@ -22,7 +22,7 @@ internal sealed partial class DesktopWindow
         if (__closing) return;
         if (collector is null)
         {
-            collector = new(checkpoints, ShowFromTray, ShowCheckpointCreator, BuildToolsMenu, __state, () => __monitor.UpdateSettings(), CommonSettingsButton);
+            collector = new(checkpoints, ShowCheckpointCreator, BuildToolsMenu, __state, () => __monitor.UpdateSettings(), CommonSettingsButton);
             collector.RestoreBusy = () => restoreWindow?.IsMutating == true;
             collector.OpenRestore = ShowRestoreManager;
             collector.Closed += (_, _) =>

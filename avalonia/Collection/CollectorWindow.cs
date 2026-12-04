@@ -25,7 +25,7 @@ internal sealed class CollectorWindow : Window
     private string? _pendingCheckpointId;
     private Window? _collectionSettings;
 
-    internal CollectorWindow(Checkpoints checkpoints, Action showMonitor, Func<Window, Task> openCheckpointCreator, Func<Button>? tools = null,
+    internal CollectorWindow(Checkpoints checkpoints, Func<Window, Task> openCheckpointCreator, Func<Button>? tools = null,
         AppState? preferences = null, Action? savePreferences = null, Func<Window, Button>? commonSettings = null)
     {
         this.checkpoints = checkpoints;
@@ -68,7 +68,7 @@ internal sealed class CollectorWindow : Window
         }};
         var bottom = new StackPanel { Spacing = 6, Children =
         {
-            new WrapPanel { Children = { collect, cancel, Command("チェックポイント管理…", () => { OpenRestore?.Invoke(); return Task.CompletedTask; }), Command("更新監視を開く", () => { showMonitor(); return Task.CompletedTask; }) } },
+            new WrapPanel { Children = { collect, cancel, Command("チェックポイント管理…", () => { OpenRestore?.Invoke(); return Task.CompletedTask; }) } },
             new ScrollViewer { MaxHeight = 92, Content = status }
         }};
         DockPanel.SetDock(fields, PanelDock.Top);
