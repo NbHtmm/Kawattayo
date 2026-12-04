@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>TrafficLab</AssemblyName>
+    <RootNamespace>TrafficLab</RootNamespace>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 独立版のエントリポイントと開発テストを除き、同じデザイナーを使う。 -->
+    <Compile Include="../Desktop/*.cs"
+      Exclude="../Desktop/Program.cs;../Desktop/*Tests.cs;../Desktop/WarehouseDemo.cs;../Desktop/TranslationScreenshots.cs" />
+    <ProjectReference Include="../Core/TrafficLab.Core.csproj" />
+    <EmbeddedResource Include="../Core/MessageCodec.cs" LogicalName="TrafficLab.CodeGen.MessageCodec.cs" />
+    <EmbeddedResource Include="../../ProtocolExample.tlproto.json" LogicalName="TrafficLab.ProtocolExample.json" />
+    <EmbeddedResource Include="../../general-ja-en.csv;../../technical-ja-en.csv;../../english-to-code.csv"
+      LogicalName="TrafficLab.Dictionary.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../Desktop/Codegen/*" LogicalName="TrafficLab.CodeGen.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

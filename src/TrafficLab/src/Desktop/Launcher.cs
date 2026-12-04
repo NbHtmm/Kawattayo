@@ -25,6 +25,7 @@ namespace TrafficLab
         private readonly Button save = ButtonOf("保存…");
         private readonly TimerUi poll = new TimerUi();
         private readonly string workerPath;
+        private readonly string registrationDirectory;
         private Session session;
         private bool busy, closeRequested;
         private Label peerStatus;
@@ -35,9 +36,10 @@ namespace TrafficLab
 
         private sealed class TimerUi : System.Windows.Forms.Timer { public TimerUi() { Interval = 160; } }
 
-        public Launcher(string workerPath)
+        public Launcher(string workerPath, string registrationDirectory = null)
         {
             this.workerPath = workerPath;
+            this.registrationDirectory = registrationDirectory;
             Text = "通信ラボ  /  Kawattayo Traffic Lab";
             ClientSize = new Size(1260, 830); MinimumSize = new Size(925, 660);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -446,7 +448,7 @@ namespace TrafficLab
                 pane.Controls.Add(note);
                 var edit = ButtonOf(graph.Locked ? "形式・シーケンスを表示…" : "形式・シーケンスを編集…");
                 edit.Click += (_, _) => Try(() => {
-                    using var dialog = new ScenarioEditor(node.Scenario, node.Kind == "Relay", graph.Locked);
+                    using var dialog = new ScenarioEditor(node.Scenario, node.Kind == "Relay", graph.Locked, registrationDirectory);
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     node.Scenario = dialog.Result;
                     ShowStatus("形式とシーケンスを登録しました。", false);

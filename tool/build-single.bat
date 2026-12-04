@@ -12,12 +12,8 @@ if not exist "%PROJECT%" (
     exit /b 1
 )
 
-rem Publish the self-contained EXE and keep debug symbols out of the distribution folder.
-dotnet publish "%PROJECT%" -c Release -r win-x64 --self-contained true ^
-    -p:PublishAot=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true ^
-    -p:EnableCompressionInSingleFile=true -p:PublishTrimmed=true -p:TrimMode=full ^
-    -p:TrimmerRemoveSymbols=true -p:DebugType=None -p:DebugSymbols=false ^
-    -p:KawattayoLocalRestore=true --source https://api.nuget.org/v3/index.json -o "%STAGE%"
+rem Publish a single EXE including the communication simulator.
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "tool\publish-embedded.ps1" -OutputDirectory "%STAGE%"
 if errorlevel 1 goto :failed
 
 if not exist bin-single mkdir bin-single || goto :failed

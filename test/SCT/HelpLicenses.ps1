@@ -14,7 +14,9 @@ function Invoke-SctHelpLicenses([string]$Package, [string]$Work, [switch]$Single
             throw 'The distribution ZIP is missing the Dock.Avalonia license.'
         }
     }
-    $runtimeNotice = if ($SingleExe) { '.NET ランタイム — 第三者通知' } else { '.NET Native AOT — 第三者通知' }
+    $nativeNotice = Join-Path $app 'licenses/dotnet-AOT-NOTICES.txt'
+    $runtimeNotice = if (Test-Path -LiteralPath $nativeNotice -PathType Leaf) { '.NET Native AOT — 第三者通知' }
+        else { '.NET ランタイム — 第三者通知' }
     [IO.File]::WriteAllText((Join-Path $app 'settings.json'), '{"Version":1,"KeepInTray":false,"Items":[]}')
     $process = Start-SctUnreadApp (Join-Path $app 'かわったよ.exe')
     try {

@@ -294,6 +294,7 @@ internal sealed partial class DesktopWindow : Window
             WinDesktop.Message("保存できなかったため終了していません。保存先を確認してから、もう一度終了してください。\n" + error.Message, Handle);
             return;
         }
+        await _trafficLab.Close();
         __closed = true;
         trialWorkspace?.AllowCloseForApplicationExit();
         CloseChildWindows();

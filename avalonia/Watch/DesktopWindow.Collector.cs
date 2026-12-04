@@ -1,5 +1,5 @@
 using Avalonia.Controls;
-using System.Diagnostics;
+using Avalonia.Threading;
 namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
@@ -9,6 +9,7 @@ internal sealed partial class DesktopWindow
     private CommunicationMapWindow? _communicationMap;
     private RestoreCheckpointWindow? restoreWindow;
     private CheckpointCreateWindow? _checkpointCreator;
+    private readonly TrafficLabIntegration _trafficLab = new();
 
     internal void ActivateWindow(WindowRequest request)
     {
@@ -36,28 +37,38 @@ internal sealed partial class DesktopWindow
         FocusTool(collector);
     }
 
-    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace, ShowCommunicationMap, ShowTrafficLab);
+    private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace,
+        ShowCommunicationMap, TrafficLabIntegration.Available ? ShowTrafficLab : null);
 
     private void ShowTrafficLab()
     {
         if (__closing) return;
         try
         {
-            using var process = Process.Start(TrafficLabIntegration.PrepareLaunch(AppContext.BaseDirectory));
-            if (process is null) throw new IOException("通信模擬を起動できませんでした。");
+            AppLog.Info("traffic_lab.open");
+            _trafficLab.Open(error => Dispatcher.UIThread.Post(() => ShowTrafficLabError(error)));
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
-            AppLog.Warning("traffic_lab.launch_failed", e);
-            var error = new Window { Title = "通信模擬", Width = 510, SizeToContent = SizeToContent.Height };
-            var close = new Button { Content = "閉じる" };
-            close.Click += (_, _) => error.Close();
-            error.Content = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(16), Children =
-            {
-                new TextBlock { Text = e.Message, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, close
-            } };
-            error.Show();
+            ShowTrafficLabError(e);
         }
+    }
+
+    private void ShowTrafficLabError(Exception cause)
+    {
+        AppLog.Warning("traffic_lab.launch_failed", cause);
+        if (__closing)
+        {
+            return;
+        }
+        var error = new Window { Title = "通信模擬", Width = 510, SizeToContent = SizeToContent.Height };
+        var close = new Button { Content = "閉じる" };
+        close.Click += (_, _) => error.Close();
+        error.Content = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(16), Children =
+        {
+            new TextBlock { Text = cause.Message, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, close
+        } };
+        error.Show();
     }
 
     /// @brief 通信マップは独立ウィンドウとし、更新監視を閉じない。

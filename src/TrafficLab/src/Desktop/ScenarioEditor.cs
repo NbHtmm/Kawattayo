@@ -15,7 +15,7 @@ internal sealed class ScenarioEditor : Form
     private readonly bool relay;
     public ProtocolScenario Result { get; private set; }
 
-    public ScenarioEditor(ProtocolScenario source, bool relay, bool readOnly = false)
+    public ScenarioEditor(ProtocolScenario source, bool relay, bool readOnly = false, string registrationDirectory = null)
     {
         this.relay = relay;
         Text = relay ? "中継ノード  /  メッセージとシーケンス" : "対向模擬ノード  /  メッセージとシーケンス";
@@ -80,7 +80,7 @@ internal sealed class ScenarioEditor : Form
         var exports = new ContextMenuStrip();
         exports.Items.Add("編集中の定義から C# ソース (.cs)", null, (_, _) => ExportCodec(portable: false));
         exports.Items.Add("編集中の定義から C / C++・Python・C# (.zip)", null, (_, _) => ExportCodec(portable: true));
-        if (Environment.GetEnvironmentVariable(CaptureRegistrationEditor.DirectoryVariable) is { Length: > 0 } registrations)
+        if ((registrationDirectory ?? Environment.GetEnvironmentVariable(CaptureRegistrationEditor.DirectoryVariable)) is { Length: > 0 } registrations)
         {
             var register = Button("通信マップに登録…");
             actions.Controls.Add(register);

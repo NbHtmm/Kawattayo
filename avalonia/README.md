@@ -5,7 +5,7 @@
 ## 開発環境
 
 - Windows x64、.NET 10 SDK
-- Native AOT のビルドには Visual Studio の「C++ によるデスクトップ開発」が必要
+- 同梱する模擬ノードと軽量 Native AOT 版のビルドには、Visual Studio の「C++ によるデスクトップ開発」が必要
 - IDE では [Kawattayo.Avalonia.csproj](Kawattayo.Avalonia.csproj) を開く。依存パッケージの取得元は NuGet.org
 
 ## ビルド方法
@@ -14,14 +14,14 @@
 
 | 目的 | コマンド | 出力 |
 | --- | --- | --- |
-| 開発用に起動する | `tool\build.bat` | `bin\かわったよ.exe` と DLL |
-| Native AOT の配布 ZIP を作る | `pwsh -NoProfile -File tool/package-avalonia.ps1` | `build\Kawattayo_v<Version>_Avalonia_Windows_x64.zip` |
-| 通信模擬も含めた ZIP を作る | `pwsh -NoProfile -File tool/package-avalonia.ps1 -IncludeTrafficLab` | 通常の ZIP に `tools/TrafficLab` を含む別パッケージ |
+| 開発用に起動する | `tool\build.bat` | `bin\かわったよ.exe`（通信模擬を内蔵） |
+| 標準の配布 ZIP を作る | `pwsh -NoProfile -File tool/package-avalonia.ps1` | `build\Kawattayo_v<Version>_Avalonia_Windows_x64.zip` |
+| 軽量版の Native AOT ZIP を作る | `pwsh -NoProfile -File tool/package-avalonia.ps1 -NativeAot` | 専用の通信模擬画面を含まない `.NativeAOT.zip` |
 | 単体 EXE を作る | `tool\build-single.bat` | `bin-single\Kawattayo.Avalonia.exe` |
 
-`build.bat` は PowerShell スクリプトを使わずに .NET SDK を呼びます。Native AOT のローカル復元では SDK ごとのロックを `avalonia/obj/packages.sdk.lock.json` に保存し、Git 管理の `packages.lock.json` は変更しません。単体 EXE は Native AOT ではなく自己完結型の .NET ビルドです。内蔵するネイティブ DLL は起動時に一時フォルダへ展開されます。
+標準 ZIP の本体と単体 EXE は自己完結型の .NET ビルドです。**「ツール → 通信模擬」** は同じプロセスの専用ウィンドウを開きます。WinForms のデザイナーを共有し、模擬ノードのみ、内蔵した実行ファイルから必要数を起動します。通信マップの観測・再生や、箱から作る簡易対向模擬は軽量版でも使えます。
 
-通信マップのライブ観測・再生は通常のZIPと単体EXEの両方で使えます。「通信模擬」の起動には付属フォルダが必要です。本体の単体EXEには同梱しません。開発用の `bin` に通信模擬だけビルドする場合は `pwsh -NoProfile -File tool/build-trafficlab.ps1`。詳しくは [通信模擬の開発](../src/TrafficLab/README.md) を参照してください。
+SDK 依存のロックは `obj/packages.sdk.lock.json` で管理します。単独の通信模擬を開発する方法は [通信模擬の開発](../src/TrafficLab/README.md) を参照してください。
 
 ## 検証・ライセンス
 

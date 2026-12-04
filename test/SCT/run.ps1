@@ -1,6 +1,7 @@
 . (Join-Path $PSScriptRoot 'CaseLedger.ps1')
 . (Join-Path $PSScriptRoot 'MapMockWorker.ps1')
 . (Join-Path $PSScriptRoot 'CommunicationMapScenario.ps1')
+. (Join-Path $PSScriptRoot 'EmbeddedTrafficLab.ps1')
 . (Join-Path $PSScriptRoot 'Evidence.ps1')
 . (Join-Path $PSScriptRoot 'DesktopSetup.ps1')
 . (Join-Path $PSScriptRoot 'UnreadScenario.ps1')
@@ -148,6 +149,14 @@ try {
             Invoke-Case $id { Invoke-SctCommunicationMap $package (Join-Path $out $id) $id }
         }
         $gui = Join-Path $desktop 'かわったよ.exe'
+        Invoke-Case 'SCT-MAP-014' {
+            $native = Test-Path -LiteralPath (Join-Path $desktop 'licenses/dotnet-AOT-NOTICES.txt')
+            if ($native) {
+                Assert-SctLightweightSimulatorMenu $package (Join-Path $out 'SCT-MAP-014')
+            } else {
+                Invoke-SctEmbeddedTrafficLab $gui (Join-Path $out 'SCT-MAP-014')
+            }
+        }
         Invoke-Case 'SCT-GUI-001' {
             $p = Start-Process -FilePath $gui -ArgumentList '--show-collector' -WorkingDirectory $desktop -WindowStyle Hidden -PassThru
             try {

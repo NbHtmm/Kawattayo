@@ -1,15 +1,18 @@
-# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
+# Windows x64 配布 ZIP。標準は通信模擬を内蔵。軽量な Native AOT は明示指定。
 param(
     [string]$PublishDirectory,
     [string]$CliPublishDirectory,
     [string]$AssetsFile,
     [string]$OutputPath,
     [switch]$IncludeTrafficLab,
+    [switch]$NativeAot,
     [switch]$CopyToBin
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($NativeAot -and $IncludeTrafficLab) { throw '通信模擬を含む版は Native AOT ではビルドできません。' }
+if ($PublishDirectory -and !$NativeAot) { throw 'ビルド済みの配布元を渡す場合は -NativeAot も指定してください。' }
 # 呼び出し元で指定された相対パスは、作業ディレクトリを変える前に解決する。
 $paths = $ExecutionContext.SessionState.Path
 if ($PublishDirectory) { $PublishDirectory = $paths.GetUnresolvedProviderPathFromPSPath($PublishDirectory) }
@@ -22,8 +25,12 @@ try {
     $version = ([xml](Get-Content -LiteralPath $project -Raw)).SelectSingleNode("/Project/PropertyGroup/Version").InnerText
     if (!$PublishDirectory) {
         $PublishDirectory = Join-Path $root ('build/avalonia-publish-' + [Guid]::NewGuid().ToString('N'))
-        dotnet publish avalonia/Kawattayo.Avalonia.csproj -c Release -r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size -p:DebugType=None -p:DebugSymbols=false -p:KawattayoLocalRestore=true --source https://api.nuget.org/v3/index.json -o $PublishDirectory
-        if ($LASTEXITCODE) { throw 'Native AOT publish failed.' }
+        if ($NativeAot) {
+            dotnet publish avalonia/Kawattayo.Avalonia.csproj -c Release -r win-x64 -p:PublishAot=true -p:OptimizationPreference=Size -p:DebugType=None -p:DebugSymbols=false -p:KawattayoLocalRestore=true --source https://api.nuget.org/v3/index.json -o $PublishDirectory
+            if ($LASTEXITCODE) { throw 'Native AOT publish failed.' }
+        } else {
+            & (Join-Path $PSScriptRoot 'publish-embedded.ps1') -OutputDirectory $PublishDirectory
+        }
     }
     # ZipFile resolves paths against the process directory, not PowerShell location.
     $PublishDirectory = (Resolve-Path -LiteralPath $PublishDirectory).ProviderPath
@@ -62,9 +69,6 @@ try {
     $entries = [ordered]@{
         'かわったよ.exe' = Join-Path $PublishDirectory 'Kawattayo.Avalonia.exe'
         'Kawattayo-cli.exe' = Join-Path $CliPublishDirectory 'Kawattayo-cli.exe'
-        'av_libglesv2.dll' = Join-Path $PublishDirectory 'av_libglesv2.dll'
-        'libHarfBuzzSharp.dll' = Join-Path $PublishDirectory 'libHarfBuzzSharp.dll'
-        'libSkiaSharp.dll' = Join-Path $PublishDirectory 'libSkiaSharp.dll'
         'ランチャー連携.md' = Join-Path $root 'avalonia/Launcher.md'
         'icons/collector.ico' = Join-Path $root 'src/Assets/collector.ico'
         '使い方.md' = Write-PackageGuide 'QUICKSTART.md'
@@ -83,28 +87,27 @@ try {
         'licenses/MicroCom-LICENSE.txt' = Join-Path $root 'avalonia/MicroCom-LICENSE.txt'
         'licenses/Dock-LICENSE.txt' = Join-Path $root 'avalonia/Dock-LICENSE.txt'
         'licenses/dotnet-LICENSE.txt' = $netLicense
-        'licenses/dotnet-AOT-NOTICES.txt' = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
         'licenses/ANGLE-LICENSE.txt' = Find-PackageFile 'Avalonia.Angle.Windows.Natives' 'LICENSE'
         'licenses/SkiaSharp-LICENSE.txt' = Find-PackageFile 'SkiaSharp' 'LICENSE.txt'
         'licenses/SkiaSharp-NOTICES.txt' = Find-PackageFile 'SkiaSharp.NativeAssets.Win32' 'THIRD-PARTY-NOTICES.txt'
         'licenses/HarfBuzzSharp-LICENSE.txt' = Find-PackageFile 'HarfBuzzSharp' 'LICENSE.txt'
         'licenses/HarfBuzzSharp-NOTICES.txt' = Find-PackageFile 'HarfBuzzSharp.NativeAssets.Win32' 'THIRD-PARTY-NOTICES.txt'
     }
-    if ($IncludeTrafficLab) {
-        $trafficLab = Join-Path $root ('build/trafficlab-package-' + [Guid]::NewGuid().ToString('N'))
-        & (Join-Path $PSScriptRoot 'build-trafficlab.ps1') -OutputDirectory $trafficLab | Out-Null
-        $licenses = Join-Path $trafficLab 'licenses'
-        foreach ($file in Get-ChildItem -LiteralPath $trafficLab -File) {
-            $entries["tools/TrafficLab/$($file.Name)"] = $file.FullName
+    if ($NativeAot) {
+        foreach ($name in 'av_libglesv2.dll','libHarfBuzzSharp.dll','libSkiaSharp.dll') {
+            $entries[$name] = Join-Path $PublishDirectory $name
         }
-        foreach ($file in Get-ChildItem -LiteralPath $licenses -File) {
-            $entries["tools/TrafficLab/licenses/$($file.Name)"] = $file.FullName
+        $entries['licenses/dotnet-AOT-NOTICES.txt'] = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
+    } else {
+        foreach ($name in 'dotnet-runtime-NOTICES.txt','dotnet-windowsdesktop-LICENSE.txt','dotnet-nativeaot-NOTICES.txt','SharpSnmpLib-MIT.txt') {
+            $entries["licenses/$name"] = Join-Path $root "src/TrafficLab/licenses/$name"
         }
+        $entries['通信模擬-プロトコル仕様.md'] = Join-Path $root 'src/TrafficLab/PROTOCOL-JSON.md'
     }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $output = Join-Path $root "build/Kawattayo_v${version}_Avalonia_Windows_x64.zip"
-    if ($IncludeTrafficLab) { $output = [IO.Path]::ChangeExtension($output, 'TrafficLab.zip') }
+    if ($NativeAot) { $output = [IO.Path]::ChangeExtension($output, 'NativeAOT.zip') }
     if ($OutputPath) { $output = $OutputPath }
     foreach ($entry in $entries.GetEnumerator()) {
         if (!(Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
