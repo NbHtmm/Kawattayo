@@ -288,7 +288,7 @@ internal sealed partial class CommunicationMapWindow
         }
         // ヘッダーではなく図の中央の境界からドラッグする。
         int targetBoundary = boundary + 80;
-        DragForSmoke(grip, new(boundary, 140), new(targetBoundary, 140));
+        await VerifyBoundaryPreviewForSmoke(grip, beforeBoundary, targetBoundary);
         var afterBoundary = _lastDrawing!;
         var beforeResize = afterBoundary.Boxes[controller.Key];
         var initial = beforeBoundary.Boxes[controller.Key];
@@ -643,6 +643,58 @@ internal sealed partial class CommunicationMapWindow
                 _zoomLayer.LayoutTransform is not Avalonia.Media.ScaleTransform transform || transform.ScaleX != scale)
                 throw new InvalidOperationException("Ctrl＋ホイールの拡縮が通信マップに反映されません。");
         }
+    }
+
+    /// @brief 押したまま二度動かし、その間は図だけが更新されることを確かめる。
+    private async Task VerifyBoundaryPreviewForSmoke(Border grip, MapDrawing before, int target)
+    {
+        int initial = before.ExternalZoneStart;
+        int halfway = (initial + target) / 2;
+        var start = _canvas.TranslatePoint(new Point(initial, 140), this)!.Value;
+        var middle = _canvas.TranslatePoint(new Point(halfway, 140), this)!.Value;
+        var finish = _canvas.TranslatePoint(new Point(target, 140), this)!.Value;
+        var pointer = new Pointer(71, PointerType.Mouse, true);
+        var pressed = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        string settingsPath = OrganizationPath ?? throw new InvalidOperationException("配置の試験設定がありません。");
+        string originalSettings = File.ReadAllText(settingsPath);
+        grip.RaiseEvent(new PointerPressedEventArgs(grip, pointer, this, start, 0, pressed, KeyModifiers.None));
+        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, this, middle, 1, pressed, KeyModifiers.None));
+        CheckBoundaryPreviewForSmoke(before, halfway, settingsPath, originalSettings);
+
+        pointer.Capture(null);
+        CheckCaptureSmoke(_lastDrawing?.ExternalZoneStart == initial && File.ReadAllText(settingsPath) == originalSettings,
+            "境界のドラッグを中断しても元の配置に戻りません。");
+
+        grip.RaiseEvent(new PointerPressedEventArgs(grip, pointer, this, start, 0, pressed, KeyModifiers.None));
+        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, this, middle, 1, pressed, KeyModifiers.None));
+        CheckBoundaryPreviewForSmoke(before, halfway, settingsPath, originalSettings);
+        _canvas.RaiseEvent(new PointerEventArgs(PointerMovedEvent, _canvas, pointer, this, finish, 2, pressed, KeyModifiers.None));
+        for (int attempt = 0; attempt < 50 && _lastDrawing?.ExternalZoneStart != target; attempt++)
+        {
+            await Task.Delay(20);
+        }
+        CheckBoundaryPreviewForSmoke(before, target, settingsPath, originalSettings);
+        _canvas.RaiseEvent(new PointerReleasedEventArgs(_canvas, pointer, this, finish, 3,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        CheckCaptureSmoke(pointer.Captured is null && CurrentSetLayout?.Boundary == target,
+            "ドラッグ終了後に境界が確定しません。");
+    }
+
+    private void CheckBoundaryPreviewForSmoke(MapDrawing original, int boundary, string settingsPath, string originalSettings)
+    {
+        var showing = _lastDrawing!;
+        int delta = boundary - original.ExternalZoneStart;
+        CheckCaptureSmoke(showing.ExternalZoneStart == boundary && original.Boxes.All(pair =>
+        {
+            var box = showing.Boxes[pair.Key];
+            return box.Y == pair.Value.Y && box.X - pair.Value.X ==
+                (IsExternalKey(pair.Key) ? delta : (int)Math.Round(delta / 2.0));
+        }), "マウスを押している間に、箱が元の相対位置を保って境界に追従しません。");
+        CheckCaptureSmoke(original.Routes.Any(pair =>
+            showing.Routes.TryGetValue(pair.Key, out var route) && !route.SequenceEqual(pair.Value)),
+            "ドラッグ中の箱とピンに合わせて配線が更新されません。");
+        CheckCaptureSmoke(File.ReadAllText(settingsPath) == originalSettings,
+            "マウスを離す前に配置設定が書き換わりました。");
     }
 
     /// @brief ポインターイベントは通常と同じ経路に流し、OSのマウスポインターを操作しない。

@@ -84,6 +84,7 @@ internal sealed partial class CommunicationMapWindow : Window
         {
             _closed = true;
             EndBoxGesture();
+            EndMapDrag();
             _timer.Stop();
             StopObservation();
             _traceWork?.Cancel();

@@ -57,6 +57,7 @@ internal sealed partial class CommunicationMapWindow
     private void InstallMapInteractions(ScrollViewer view)
     {
         _mapViewport = view;
+        _boundaryFrames.Tick += (_, _) => PaintBoundaryPreview();
         InstallSelfHover(view);
         view.ScrollChanged += (_, _) => _scopeBackdrop?.InvalidateVisual();
         view.AddHandler(PointerWheelChangedEvent, (_, e) =>
@@ -69,11 +70,16 @@ internal sealed partial class CommunicationMapWindow
         {
             if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
             var current = DragPointerPosition(e);
-            if (drag.Node is null && !drag.BoundaryDragStarted)
+            // 境界はドラッグ中から箱・ピン・線を動かす。クリックで線を選ぶ既存動作は残す。
+            if (drag.Node is null)
             {
-                drag.BoundaryDragStarted = Math.Abs((current.X - drag.Start.X) * _zoom) >= BoundaryDragThreshold;
-                if (!drag.BoundaryDragStarted) return;
-                drag.Preview.IsVisible = true;
+                drag.BoundaryDragStarted |= Math.Abs((current.X - drag.Start.X) * _zoom) >= BoundaryDragThreshold;
+                if (drag.BoundaryDragStarted)
+                {
+                    QueueBoundaryPreview(DragPosition(drag, current).X);
+                    e.Handled = true;
+                }
+                return;
             }
             if (drag.ResizeBox is { } box)
             {
@@ -129,9 +135,12 @@ internal sealed partial class CommunicationMapWindow
             Render(true);
             e.Handled = true;
         };
-        _canvas.PointerCaptureLost += (_, _) =>
+        _canvas.PointerCaptureLost += (_, e) =>
         {
-            if (_mapDrag is null) return;
+            if (_mapDrag?.Pointer != e.Pointer)
+            {
+                return;
+            }
             EndMapDrag();
             if (_showingReplay) RefreshReplayTopology();
             else Render(true);
@@ -184,7 +193,14 @@ internal sealed partial class CommunicationMapWindow
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
             IsHitTestVisible = false, IsVisible = node is not null, Opacity = .8 };
         _mapDrag = new(e.Pointer, SelectedGroup, node, origin, DragPointerPosition(e), preview, resizeBox, boundaryEdge);
-        AddAt(new Point(origin.X, origin.Y), preview);
+        if (node is null)
+        {
+            BeginBoundaryPreview();
+        }
+        else
+        {
+            AddAt(new Point(origin.X, origin.Y), preview);
+        }
         UpdateSelfHover();
         e.Pointer.Capture(_canvas);
         e.Handled = true;
@@ -195,6 +211,7 @@ internal sealed partial class CommunicationMapWindow
         if (_mapDrag is not { } drag) return;
         _mapDrag = null;
         _canvas.Children.Remove(drag.Preview);
+        EndBoundaryPreview();
         if (drag.Pointer.Captured == _canvas) drag.Pointer.Capture(null);
     }
 
@@ -223,8 +240,7 @@ internal sealed partial class CommunicationMapWindow
         {
             var internalBoxes = drawingBefore.Boxes
                 .Where(pair => !pair.Key.StartsWith("remote:", StringComparison.Ordinal)).ToArray();
-            var adjustment = CommunicationRoutes.AdjustInternalBoundary(
-                internalBoxes.Select(pair => pair.Value).ToArray(), drawingBefore.ExternalZoneStart, point.X);
+            var adjustment = BoundaryAdjustment(drawingBefore, point.X);
             point = point with { X = adjustment.Boundary };
             // 登録していない内部の箱も、表示中は同じ距離だけ動かす。
             shifted = internalBoxes.ToDictionary(pair => pair.Key,

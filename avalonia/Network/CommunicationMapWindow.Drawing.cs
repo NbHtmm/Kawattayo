@@ -60,10 +60,15 @@ internal sealed partial class CommunicationMapWindow
             boundary, positions, _preferences.Display.StraightOnly, sizes);
     }
 
-    private void DrawMapDrawing(MapGraph graph, MapDrawing drawing)
+    private void DrawMapDrawing(MapGraph graph, MapDrawing drawing, bool boundaryPreview = false)
     {
-        if (MapGestureIsActive) return;
+        // ドラッグ中に表示を差し替えてよいのは、開始時の図を使う境界プレビューだけ。
+        if (MapGestureIsActive && !boundaryPreview)
+        {
+            return;
+        }
         _lastDrawing = drawing;
+        _lastDrawnGraph = graph;
         _selectedBoxes.IntersectWith(drawing.Boxes.Keys);
         var ports = MapPortPresentation.Create(graph, _bundles, keepSelfPins: _showingReplay);
         _canvas.Children.Clear();

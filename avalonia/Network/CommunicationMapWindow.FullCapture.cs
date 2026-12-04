@@ -180,7 +180,8 @@ internal sealed partial class CommunicationMapWindow
         {
             SaveWorkspace(!replay);
         }
-        ShowWorkspace(replay);        if (replay)
+        ShowWorkspace(replay);
+        if (replay)
         {
             _traceWork?.Cancel();
             RefreshReplayTopology();
