@@ -8,6 +8,11 @@ function Invoke-SctHelpLicenses([string]$Package, [string]$Work, [switch]$Single
         Copy-Item -LiteralPath $Package -Destination (Join-Path $app 'かわったよ.exe')
     } else {
         [IO.Compression.ZipFile]::ExtractToDirectory($Package, $app)
+        $dockLicense = Join-Path $app 'licenses/Dock-LICENSE.txt'
+        if (!(Test-Path -LiteralPath $dockLicense -PathType Leaf) -or
+            !([IO.File]::ReadAllText($dockLicense)).Contains('Wiesław Šoltés')) {
+            throw 'The distribution ZIP is missing the Dock.Avalonia license.'
+        }
     }
     $runtimeNotice = if ($SingleExe) { '.NET ランタイム — 第三者通知' } else { '.NET Native AOT — 第三者通知' }
     [IO.File]::WriteAllText((Join-Path $app 'settings.json'), '{"Version":1,"KeepInTray":false,"Items":[]}')
@@ -20,10 +25,11 @@ function Invoke-SctHelpLicenses([string]$Package, [string]$Work, [switch]$Single
         Invoke-SctUiButton $monitor 'ヘルプ…'
         $help = Wait-SctUi 'help window' { Get-SctOwnedWindow $process.Id 'かわったよ | ヘルプ' }
         Wait-SctLicenseText $help 'Kawattayo contributors'
-        $names = @('ANGLE — BSD-3-Clause', 'MicroCom.Runtime — MIT', $runtimeNotice)
-        foreach ($i in 0..2) {
+        $names = @('ANGLE — BSD-3-Clause', 'MicroCom.Runtime — MIT', 'Dock.Avalonia — MIT', $runtimeNotice)
+        $phrases = @('The ANGLE Project Authors', 'Nikita Tsukanov', 'Wiesław Šoltés', 'THIRD-PARTY')
+        for ($i = 0; $i -lt $names.Count; $i++) {
             Select-SctLicense $help $names[$i]
-            Wait-SctLicenseText $help (@('The ANGLE Project Authors', 'Nikita Tsukanov', 'THIRD-PARTY')[$i])
+            Wait-SctLicenseText $help $phrases[$i]
         }
         Invoke-SctUiButton $help 'すべてテキストで保存…'
         $picker = Wait-SctUi 'native save-file picker' { Get-SctOwnedWindow $process.Id 'ライセンスと第三者通知を保存' }
@@ -45,7 +51,7 @@ function Invoke-SctHelpLicenses([string]$Package, [string]$Work, [switch]$Single
                 ([IO.File]::ReadAllText($destination)).Contains($runtimeNotice)) { $true }
         })
         $saved = [IO.File]::ReadAllText($destination)
-        foreach ($part in @('Kawattayo contributors','The ANGLE Project Authors','Nikita Tsukanov','HarfBuzzSharp — 第三者通知')) {
+        foreach ($part in @('Kawattayo contributors','The ANGLE Project Authors','Nikita Tsukanov','Wiesław Šoltés','HarfBuzzSharp — 第三者通知')) {
             if (!$saved.Contains($part)) { throw "Missing text in export: $part" }
         }
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'), 'PASS: app, third-party and native runtime notices are visible and exported by the packaged EXE.')

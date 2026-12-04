@@ -46,16 +46,11 @@ function Invoke-SctCommonAppearance([string]$Package,[string]$Work) {
             try { ([IO.File]::ReadAllText($config) | ConvertFrom-Json).DarkMode }
             catch { $false } # An atomic settings update can temporarily hold the file.
         })
-        $local.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $restore.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $trial.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $collector.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        [void](Wait-SctUi 'tool windows closed before restart' {
-            !(Get-SctOwnedWindow $p.Id 'かわったよ · 差分収集') -and !(Get-SctOwnedWindow $p.Id 'かわったよ | 試験ワークスペース')
-        })
-        foreach ($child in @($settings,$targets,$history,$helpWindow)) {
+        # Close requests are asynchronous. Confirm each child is gone before closing its owner.
+        foreach ($child in @($local,$common,$restore,$trial,$collector,$settings,$targets,$history,$helpWindow)) {
+            $title = $child.Current.Name
             $child.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+            [void](Wait-SctUi "closed window: $title" { !(Get-SctOwnedWindow $p.Id $title) })
         }
         Invoke-SctUiButton $main '閉じる'
         if (!$p.WaitForExit(7000) -or $p.ExitCode -ne 0) { throw 'Cannot restart the fixture safely.' }

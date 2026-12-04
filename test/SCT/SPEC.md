@@ -189,7 +189,7 @@ SCTは、**利用者が配布版で目的を達成できるか**を確かめる�
 
 ### SCT-GUI-024
 
-配布ZIPのEXEを起動し、タイトルバーの「ヘルプ…」で本体、ANGLE、MicroCom.Runtime、.NET Native AOTの通知を開く。「すべてテキストで保存…」で試験用ディレクトリへ出力し、同梱ライセンス本文が含まれることを確認する。
+配布ZIPの `licenses/Dock-LICENSE.txt` を確認する。配布ZIPのEXEを起動し、タイトルバーの「ヘルプ…」で本体、ANGLE、MicroCom.Runtime、Dock.Avalonia、.NET Native AOTの通知を開く。「すべてテキストで保存…」で試験用ディレクトリへ出力し、同梱ライセンス本文が含まれることを確認する。
 
 ### SCT-GUI-025
 

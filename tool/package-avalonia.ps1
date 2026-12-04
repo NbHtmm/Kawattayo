@@ -80,6 +80,7 @@ try {
         'LICENSE.txt' = Join-Path $root 'LICENSE'
         'licenses/Avalonia-LICENSE.txt' = Join-Path $root 'avalonia/Avalonia-LICENSE.txt'
         'licenses/MicroCom-LICENSE.txt' = Join-Path $root 'avalonia/MicroCom-LICENSE.txt'
+        'licenses/Dock-LICENSE.txt' = Join-Path $root 'avalonia/Dock-LICENSE.txt'
         'licenses/dotnet-LICENSE.txt' = $netLicense
         'licenses/dotnet-AOT-NOTICES.txt' = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
         'licenses/ANGLE-LICENSE.txt' = Find-PackageFile 'Avalonia.Angle.Windows.Natives' 'LICENSE'
