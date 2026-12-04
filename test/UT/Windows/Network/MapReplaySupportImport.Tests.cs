@@ -57,6 +57,43 @@ public sealed class MapReplaySupportImportTests
         finally { temp.Delete(recursive: true); }
     }
 
+    [Fact]
+    public void Discover_RejectsTooManyDeviceFoldersInsteadOfSilentlySkippingCaptures()
+    {
+        using var root = TempFolder.Create();
+        for (int index = 0; index < 130; index++)
+        {
+            Directory.CreateDirectory(Path.Combine(root.Path, $"PC-{index:D3}"));
+        }
+        File.WriteAllBytes(Path.Combine(root.Path, "local.pcap"), [1]);
+        var error = Assert.Throws<InvalidDataException>(() => MapReplaySupportImport.Discover(
+            [root.Path], TestContext.Current.CancellationToken));
+        Assert.Contains("機器フォルダ", error.Message);
+    }
+
+    [Fact]
+    public void Discover_IgnoresCacheWhenExactly128DeviceFoldersExist()
+    {
+        using var root = TempFolder.Create();
+        Directory.CreateDirectory(Path.Combine(root.Path, MapReplayCaptureCache.FolderName));
+        for (int index = 0; index < 128; index++)
+        {
+            var device = Directory.CreateDirectory(Path.Combine(root.Path, $"PC-{index:D3}"));
+            File.WriteAllBytes(Path.Combine(device.FullName, "same-name.pcap"), [1]);
+        }
+        var machines = MapReplaySupportImport.Discover([root.Path], TestContext.Current.CancellationToken);
+        Assert.Equal(128, machines.Length);
+        Assert.Equal(128, machines.Select(machine => machine.Machine).Distinct().Count());
+    }
+
+    /// @brief テストが作ったフォルダだけを片付ける。
+    private sealed class TempFolder : IDisposable
+    {
+        internal static TempFolder Create() => new();
+        internal string Path { get; } = Directory.CreateTempSubdirectory("kw-replay-devices-").FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+
     private sealed class Conversion : ICommandRunner
     {
         internal List<ProcessCommand> Commands { get; } = [];

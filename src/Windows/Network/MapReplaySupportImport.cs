@@ -27,17 +27,7 @@ internal static class MapReplaySupportImport
                 {
                     AddFile(groups, file);
                 }
-                {
-                    foreach (string child in Directory.EnumerateDirectories(path).Take(MaxFiles + 1))
-                    {
-                        if (Path.GetFileName(child).Equals(MapReplayCaptureCache.FolderName, StringComparison.OrdinalIgnoreCase) ||
-                            (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-                        foreach (string file in Directory.EnumerateFiles(child).Where(IsCaptureFile).Take(MaxFiles + 1))
-                        {
-                            AddFile(groups, file);
-                        }
-                    }
-                }
+                AddChildFolders(path, groups, token);
             }
             else
             {
@@ -49,6 +39,32 @@ internal static class MapReplaySupportImport
             }
         }
         return groups.Select((group, index) => CreateFolder(group.Key, group.Value, index + 1, inspect ?? MapReplayEtlOwners.Inspect, token)).ToArray();
+    }
+
+    /// @brief 機器フォルダを走査し、上限に達したときは一部だけの結果を表示しない。
+    private static void AddChildFolders(string root, Dictionary<string, HashSet<string>> groups, CancellationToken token)
+    {
+        int folderCount = 0;
+        foreach (string child in Directory.EnumerateDirectories(root))
+        {
+            token.ThrowIfCancellationRequested();
+            // キャッシュや参照先は独立した機器として数えず、再帰して探索しない。
+            if (Path.GetFileName(child).Equals(MapReplayCaptureCache.FolderName, StringComparison.OrdinalIgnoreCase) ||
+                (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
+            {
+                continue;
+            }
+            // 上限超過を通知し、列挙順によって機器が欠けたまま再生されるのを防ぐ。
+            if (++folderCount > MaxFiles)
+            {
+                throw new InvalidDataException($"一度に調べる機器フォルダは {MaxFiles} 件までです。機器フォルダを選び直してください。");
+            }
+            foreach (string file in Directory.EnumerateFiles(child).Where(IsCaptureFile).Take(MaxFiles + 1))
+            {
+                token.ThrowIfCancellationRequested();
+                AddFile(groups, file);
+            }
+        }
     }
 
     private static void AddFile(Dictionary<string, HashSet<string>> groups, string file)
