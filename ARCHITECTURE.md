@@ -33,7 +33,7 @@ GUIとCLIは共有プロジェクトを参照する。CLIはAvaloniaを参照し
 
 試験票ではDB保存とエビデンス・CSVの外部出力を分ける。ワーカーで順に処理し、GUIには「DB未保存」と「出力待ち」を別々に表示する。運用・復元手順は [試験ワークスペースの保存形式](docs/trial-workspace-storage.md)、共通処理の選び方は [共通処理と依存関係](docs/architecture-boundaries.md) を参照。
 
-通信マップの表示・制約は [通信マップ（初版）](docs/communication-map.md) を参照。
+通信マップの設計と試験は [通信マップの技術資料](docs/communication-map-dev.md) を参照。
 
 ## 確認
 

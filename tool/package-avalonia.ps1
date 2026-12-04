@@ -1,4 +1,4 @@
-﻿# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
+# Windows x64 用の Native AOT 配布 ZIP。利用者データや PDB は入れない。
 param(
     [string]$PublishDirectory,
     [string]$CliPublishDirectory,
@@ -70,6 +70,7 @@ try {
         '使い方.md' = Write-PackageGuide 'QUICKSTART.md'
         'communication-map.md' = Write-PackageGuide 'communication-map.md'
         'images/monitor.png' = Join-Path $root 'docs/images/monitor.png'
+        'images/settings.png' = Join-Path $root 'docs/images/settings.png'
         'support-capture/README.md' = Join-Path $root 'tool/support-capture/README.md'
         'support-capture/capture-pktmon.bat' = Join-Path $root 'tool/support-capture/capture-pktmon.bat'
         'support-capture/capture-netsh-trace.bat' = Join-Path $root 'tool/support-capture/capture-netsh-trace.bat'
