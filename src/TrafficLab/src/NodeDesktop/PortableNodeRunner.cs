@@ -7,10 +7,14 @@ using System.Windows.Forms;
 
 namespace TrafficLab;
 
-/// @brief 同じノード部品を、単体アプリと通信模擬のどちらからもこのウィンドウで開く。
-public sealed class PortableNodeRunner : Form
+/// @brief TrafficNode 専用の操作ウィンドウ。通信中に閉じた場合は非表示にする。
+internal sealed class PortableNodeRunner : Form
 {
-    public PortableNodeRunner(string workerPath, string configPath, string registrationDirectory)
+    private readonly PortableNodeView _node;
+    private bool _stopOnClose;
+    internal event Action<string> UnattendedFailure;
+
+    internal PortableNodeRunner(string workerPath, string configPath, string registrationDirectory)
     {
         Text = "単体ノード操作";
         StartPosition = FormStartPosition.CenterParent;
@@ -20,10 +24,40 @@ public sealed class PortableNodeRunner : Form
         BackColor = Graph.Surface;
         ForeColor = Graph.Ink;
         Font = new Font("Yu Gothic UI", 10f);
-        var node = new PortableNodeView(workerPath, configPath, registrationDirectory) { Dock = DockStyle.Fill };
-        Controls.Add(node);
-        node.CloseRequested += Close;
-        FormClosing += (_, args) => args.Cancel = !node.ConfirmClose();
+        _node = new PortableNodeView(workerPath, configPath, registrationDirectory) { Dock = DockStyle.Fill };
+        Controls.Add(_node);
+        _node.CloseRequested += StopAndClose;
+        _node.UnexpectedExit += message => UnattendedFailure?.Invoke(message);
+    }
+
+    internal void StartConfiguredNode() => _node.StartConfiguredNode();
+
+    internal void CopyStatus(NodeControlResponse response)
+    {
+        _node.CopyStatus(response);
+        response.GuiVisible = Visible;
+    }
+
+    private void StopAndClose()
+    {
+        _stopOnClose = true;
+        Close();
+        _stopOnClose = false;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs args)
+    {
+        // ウィンドウの×は通信を止めず、編集中の内容も保持する。OS の終了要求は妨げない。
+        if (args.CloseReason == CloseReason.UserClosing && !_stopOnClose && _node.IsRunning)
+        {
+            Hide();
+            args.Cancel = true;
+        }
+        else if (args.CloseReason == CloseReason.UserClosing)
+        {
+            args.Cancel = !_node.ConfirmClose();
+        }
+        base.OnFormClosing(args);
     }
 }
 
@@ -31,9 +65,11 @@ public sealed class PortableNodeRunner : Form
 internal sealed class PortableNodeView : UserControl
 {
     internal event Action CloseRequested;
+    internal event Action<string> UnexpectedExit;
+    internal bool IsRunning => peer?.Alive == true;
     private readonly string workerPath;
     private readonly string registrationDirectory;
-    private string configPath;
+    private readonly string configPath;
     private string startedPath;
     private NodeConfiguration config;
     private Node runningSettings;
@@ -134,11 +170,21 @@ internal sealed class PortableNodeView : UserControl
         data.TextChanged += (_, _) => MarkDirty();
         interval.ValueChanged += (_, _) => MarkDirty();
         status.Text = "設定を読み込みました。";
-        poll.Tick += (_, _) => { history.Flush(); RefreshStatus(); };
+        poll.Tick += OnPoll;
+    }
+
+    private void OnPoll(object sender, EventArgs args)
+    {
+        // 画面が閉じている間はログを有限のキューに残し、リストの再描画は行わない。
+        if (Visible)
+        {
+            history.Flush();
+        }
+        RefreshStatus();
     }
 
     internal bool ConfirmClose() => !dirty || MessageBox.Show(FindForm(), "保存していない設定を破棄しますか？",
-        "単体ノード操作", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
+        "未保存の設定", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
 
     private void MarkDirty()
     {
@@ -169,14 +215,33 @@ internal sealed class PortableNodeView : UserControl
             InitialDirectory = Path.GetDirectoryName(configPath), Filter = "ノード設定 (*.json)|*.json", DefaultExt = "json" };
         if (picker.ShowDialog(FindForm()) != DialogResult.OK) return;
         config.Save(picker.FileName);
-        configPath = picker.FileName;
+        // 別名保存を行っても、パイプの対象を勝手に切り替えない。
+        if (!string.Equals(configPath, Path.GetFullPath(picker.FileName), StringComparison.OrdinalIgnoreCase))
+        {
+            status.Text = "別名で保存しました。コピーを使うには別のノードとして開いてください。";
+            return;
+        }
         dirty = false;
         status.Text = peer == null ? "設定を保存しました。" : "設定を保存しました。稼働中のノードには「設定を再読込」で反映できます。";
     }
 
-    private void Start()
+    private void Start() => StartConfiguredNode();
+
+    internal void StartConfiguredNode()
     {
-        if (dirty) { status.Text = "未保存の変更があります。先にノード設定を保存してください。"; return; }
+        // 起動要求が重なっても現在の子ノードを使う。
+        if (IsRunning)
+        {
+            return;
+        }
+        if (dirty)
+        {
+            throw new InvalidOperationException("未保存の変更があります。先にノード設定を保存してください。");
+        }
+        if (peer != null)
+        {
+            Stop("終了したノードを片付けました。");
+        }
         // 再起動時は設定ファイルが正本。前回の一時的なパイプ操作は引き継がない。
         runningSettings = NodeConfiguration.Load(configPath).ToNode();
         if (runningSettings.Kind != config.Kind) throw new InvalidDataException("ノードの種類が変更されました。設定を開き直してください。");
@@ -279,6 +344,19 @@ internal sealed class PortableNodeView : UserControl
         }
     }
 
+    internal void CopyStatus(NodeControlResponse response)
+    {
+        response.Running = IsRunning;
+        response.Ready = peer != null && peer.Applied != 0;
+        response.Paused = peer?.Paused ?? false;
+        response.TcpPort = peer?.TcpPort ?? 0;
+        response.UdpPort = peer?.UdpPort ?? 0;
+        if (IsRunning)
+        {
+            response.ProcessId = peer.Process.Id;
+        }
+    }
+
     private long showStatusUntil;
     private void StatusMessage(string message)
     {
@@ -291,7 +369,9 @@ internal sealed class PortableNodeView : UserControl
         string error = Volatile.Read(ref lastError);
         if (!peer.Alive)
         {
-            Stop(error ?? "ノードが終了しました。");
+            string failure = error ?? "ノードが終了しました。";
+            Stop(failure);
+            UnexpectedExit?.Invoke(failure);
             return;
         }
         bool ready = peer.Applied != 0;

@@ -63,6 +63,7 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         '{"Version":1,"KeepInTray":false,"Items":[],"DarkMode":true}')
     $process = Start-SctUnreadApp $fixture
     $title = 'かわったよ | 通信模擬'
+    $nodeHostPid = $null
     try {
         $monitor = Wait-SctUi 'standalone integrated monitor' { Get-SctMonitorWindow $process }
         $open = {
@@ -112,7 +113,10 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         Invoke-SctTrafficLabDialogButton $reopened '開く…' $process.Id
         $import = Wait-SctUi 'portable configuration picker' { Get-SctOwnedWindow $process.Id '通信構成・単体ノード設定を開く' }
         Submit-SctNativePicker $import $process.Id $nodeConfig -FilePicker
-        $runner = Wait-SctUi 'portable node controls' { Get-SctOwnedWindow $process.Id '単体ノード操作' }
+        $profile = Wait-SctUi 'portable profile named pipe' { Invoke-SctNodeGuiPipe $nodeConfig 'status' }
+        $nodeHostPid = $profile.hostProcessId
+        if ($nodeHostPid -eq $process.Id) { throw 'The node GUI still belongs to Kawattayo.' }
+        $runner = Wait-SctUi 'external portable node controls' { Get-SctOwnedWindow $nodeHostPid '単体ノード操作' }
         Invoke-SctUiButton $runner '設定で起動'
         [void](Wait-SctUi 'standalone profile ready' { (Get-SctUiLabel $runner '一時停止').Current.IsEnabled })
         Invoke-SctUiButton $runner '一時停止'
@@ -121,8 +125,20 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         [void](Wait-SctUi 'portable runner reloaded via pipe' { Get-SctUiLabel $runner '設定を再読込しました。' })
         Invoke-SctUiButton $runner '再開'
         [void](Wait-SctUi 'standalone profile resumed' { Get-SctUiLabel $runner '一時停止' })
-        Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $process.Id
-        [void](Wait-SctUi 'portable controller closed' { !(Get-SctOwnedWindow $process.Id '単体ノード操作') })
+        # かわったよを閉じても、外部ノードは同じプロセスとポートで動作し続ける。
+        $before = Invoke-SctNodeGuiPipe $nodeConfig 'status'
+        Stop-SctPreferenceFixture $process
+        $process = $null
+        $after = Invoke-SctNodeGuiPipe $nodeConfig 'status'
+        if (!$after.running -or $before.processId -ne $after.processId -or $before.udpPort -ne $after.udpPort) {
+            throw 'Closing Kawattayo changed the external running node.'
+        }
+        Invoke-SctUiButton $runner '停止して閉じる'
+        [void](Wait-SctUi 'portable controller closed' { !(Get-Process -Id $nodeHostPid -ErrorAction SilentlyContinue) })
+        $process = Start-SctUnreadApp $fixture
+        $monitor = Wait-SctUi 'new integrated monitor' { Get-SctMonitorWindow $process }
+        & $open
+        $reopened = Wait-SctUi 'simulator reopens in new application instance' { Get-SctOwnedWindow $process.Id $title }
         $scripted = Join-Path $Work 'scripted'
         [void][IO.Directory]::CreateDirectory($scripted)
         Copy-Item -LiteralPath $workerPath -Destination $scripted
@@ -130,10 +146,12 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         Invoke-SctTrafficLabDialogButton $reopened '開く…' $process.Id
         $import = Wait-SctUi 'scripted configuration picker' { Get-SctOwnedWindow $process.Id '通信構成・単体ノード設定を開く' }
         Submit-SctNativePicker $import $process.Id (Join-Path $scripted 'node.json') -FilePicker
-        $runner = Wait-SctUi 'scripted node controls' { Get-SctOwnedWindow $process.Id '単体ノード操作' }
-        Invoke-SctTrafficLabDialogButton $runner 'メッセージ・シーケンスを編集…' $process.Id
+        $profile = Wait-SctUi 'scripted profile named pipe' { Invoke-SctNodeGuiPipe (Join-Path $scripted 'node.json') 'status' }
+        $nodeHostPid = $profile.hostProcessId
+        $runner = Wait-SctUi 'external scripted node controls' { Get-SctOwnedWindow $nodeHostPid '単体ノード操作' }
+        Invoke-SctTrafficLabDialogButton $runner 'メッセージ・シーケンスを編集…' $nodeHostPid
         try {
-            $editor = Wait-SctUi 'scenario editor from portable profile' { Get-SctOwnedWindow $process.Id '対向模擬ノード' -Prefix }
+            $editor = Wait-SctUi 'scenario editor from portable profile' { Get-SctOwnedWindow $nodeHostPid '対向模擬ノード' -Prefix }
         } catch {
             $labels = @($runner.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
                 ForEach-Object { $_.Current.Name }) -join ', '
@@ -142,15 +160,17 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         if (!(Get-SctUiLabel $editor 'メッセージ形式') -or !(Get-SctUiLabel $editor '応答シーケンス')) {
             throw 'The portable node editor did not expose both authoring tabs.'
         }
-        Invoke-SctTrafficLabDialogButton $editor '登録' $process.Id
-        [void](Wait-SctUi 'registered scripted profile' { !(Get-SctOwnedWindow $process.Id '対向模擬ノード' -Prefix) })
-        Invoke-SctTrafficLabDialogButton $runner 'ノード設定を保存…' $process.Id
-        $save = Wait-SctUi 'scripted configuration save picker' { Get-SctOwnedWindow $process.Id '単体ノード設定を保存' }
+        Invoke-SctTrafficLabDialogButton $editor '登録' $nodeHostPid
+        [void](Wait-SctUi 'registered scripted profile' { !(Get-SctOwnedWindow $nodeHostPid '対向模擬ノード' -Prefix) })
+        Invoke-SctTrafficLabDialogButton $runner 'ノード設定を保存…' $nodeHostPid
+        $save = Wait-SctUi 'scripted configuration save picker' { Get-SctOwnedWindow $nodeHostPid '単体ノード設定を保存' }
         $saved = Join-Path $scripted 'edited-node.json'
-        Submit-SctNativePicker $save $process.Id $saved -SavePicker
+        Submit-SctNativePicker $save $nodeHostPid $saved -SavePicker
         [void](Wait-SctUi 'scripted configuration saved' { Test-Path -LiteralPath $saved })
-        Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $process.Id
-        [void](Wait-SctUi 'scripted runner closed' { !(Get-SctOwnedWindow $process.Id '単体ノード操作') })
+        Invoke-SctTrafficLabDialogButton $runner '停止して閉じる' $nodeHostPid
+        $confirm = Wait-SctUi 'close without applying a saved copy' { Get-SctOwnedWindow $nodeHostPid '未保存の設定' }
+        Invoke-SctTrafficLabDialogButton $confirm 'OK' $nodeHostPid
+        [void](Wait-SctUi 'scripted runner closed' { !(Get-Process -Id $nodeHostPid -ErrorAction SilentlyContinue) })
         $reopened.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         Move-Item -LiteralPath $saved -Destination (Join-Path $scripted 'node.json') -Force
         Assert-SctStandaloneScenario (Join-Path $scripted 'TrafficNode.exe') $scripted
@@ -160,7 +180,11 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
             'PASS: shared companion, three independent processes, ZIP export and reload, pause/resume, and file-only TCP/UDP sequence replay.')
     } finally {
-        Stop-SctPreferenceFixture $process
+        if ($nodeHostPid) {
+            $lastHost = Get-Process -Id $nodeHostPid -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'TrafficNode'
+            if ($lastHost) { Stop-SctPreferenceFixture $lastHost }
+        }
+        if ($process) { Stop-SctPreferenceFixture $process }
     }
 }
 
@@ -195,16 +219,19 @@ function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
     $launch.RedirectStandardOutput = $true
     $launch.RedirectStandardError = $true
     # ヘッドレス起動で EXE の隣を読む。標準入力を閉じても単体動作を続ける。
-    $launch.ArgumentList.Add('--headless')
+    $launch.ArgumentList.Add('--nogui')
     $p = [Diagnostics.Process]::Start($launch)
     $udp = $tcp = $null
     try {
         $p.StandardInput.Close()
-        $ready = $p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
-        if ($ready -notmatch '^READY (\d+) (\d+)$') { throw "Standalone ready: $ready" }
-        $tcpPort = [int]$Matches[1]; $udpPort = [int]$Matches[2]
-        $state = $p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
-        if ($state -ne 'STATE 0 -1') { throw "Standalone configuration was not applied: $state" }
+        $profile = Join-Path $Work 'node.json'
+        $ready = Wait-SctUi 'headless node ready' {
+            $state = Invoke-SctNodeGuiPipe $profile 'status'
+            if ($state.ready) { $state }
+        }
+        if ($ready.guiVisible -or (Get-SctOwnedWindow $p.Id '単体ノード操作')) { throw 'Headless startup opened a GUI.' }
+        $tcpPort = $ready.tcpPort; $udpPort = $ready.udpPort
+        Assert-SctParallelNodeProfiles $Worker $profile $ready
 
         $udp = [Net.Sockets.UdpClient]::new()
         $udp.Connect('127.0.0.2', $udpPort)
@@ -213,6 +240,7 @@ function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
         $stream = $tcp.GetStream()
         $stream.ReadTimeout = 3000
         $remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+        $step = 0
         foreach ($case in @(
             @{ Input=[byte[]]@(32,1,65); Expect=[byte[]]@(64,5,82,69,65,68,89) },
             @{ Input=[byte[]]@(96,1,90); Expect=[byte[]]@(128,2,79,75) })) {
@@ -223,12 +251,64 @@ function Assert-SctStandaloneScenario([string]$Worker, [string]$Work) {
             $bytes = [byte[]]::new($case.Expect.Length)
             $stream.ReadExactly($bytes, 0, $bytes.Length)
             if ([Convert]::ToHexString($bytes) -ne [Convert]::ToHexString($case.Expect)) { throw 'Standalone TCP sequence mismatch.' }
+            if ($step++ -eq 0) {
+                # 1 手目と 2 手目の間に GUI を開閉し、同じ TCP 接続と UDP の会話状態で試験を続ける。
+                $null = Invoke-SctNodeGuiPipe $profile 'showGui'
+                $window = Wait-SctUi 'GUI shown by named pipe' { Get-SctOwnedWindow $p.Id '単体ノード操作' }
+                $second = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]::new($Worker))
+                try {
+                    if (!$second.WaitForExit(8000) -or $second.ExitCode -ne 0) { throw 'Opening the running node did not reuse its GUI.' }
+                } finally {
+                    if (!$second.HasExited) { $second.Kill(); [void]$second.WaitForExit(3000) }
+                    $second.Dispose()
+                }
+                $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+                $hidden = Wait-SctUi 'window closed but still recording' {
+                    $current = Invoke-SctNodeGuiPipe $profile 'status'
+                    if (!$current.guiVisible) { $current }
+                }
+                if ($hidden.processId -ne $ready.processId -or $hidden.udpPort -ne $udpPort -or $hidden.tcpPort -ne $tcpPort) {
+                    throw 'Opening or closing the GUI changed the running node.'
+                }
+            }
         }
+        $null = Invoke-SctNodeGuiPipe $profile 'showGui'
+        $reopened = Wait-SctUi 'GUI reopens after hiding' { Get-SctOwnedWindow $p.Id '単体ノード操作' }
+        Invoke-SctTrafficLabDialogButton $reopened '停止して閉じる' $p.Id
+        if (!$p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Explicit stop and close did not exit cleanly.' }
     } finally {
         if ($tcp) { $tcp.Dispose() }
         if ($udp) { $udp.Dispose() }
         if (!$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
         $p.Dispose()
+    }
+}
+
+# 同じ EXE でも別の設定は独立したノードとして同時に試験できる。
+function Assert-SctParallelNodeProfiles([string]$Exe, [string]$Original, $Baseline) {
+    $other = Join-Path (Split-Path -Parent $Original) '別の 設定.json'
+    Copy-Item -LiteralPath $Original -Destination $other
+    $launch = [Diagnostics.ProcessStartInfo]::new($Exe)
+    foreach ($argument in '--nogui', '--config', $other) { $launch.ArgumentList.Add($argument) }
+    $app = [Diagnostics.Process]::Start($launch)
+    try {
+        $state = Wait-SctUi 'second configuration ready' {
+            $nodeState = Invoke-SctNodeGuiPipe $other 'status'
+            if ($nodeState.ready) { $nodeState }
+        }
+        if ($state.guiVisible -or $state.hostProcessId -ne $app.Id -or $state.processId -eq $Baseline.processId -or
+            $state.udpPort -eq $Baseline.udpPort) {
+            throw 'Different profile paths failed to isolate the nodes.'
+        }
+        $null = Invoke-SctNodeGuiPipe $other 'showGui'
+        $view = Wait-SctUi 'second configuration shown' { Get-SctOwnedWindow $app.Id '単体ノード操作' }
+        Invoke-SctUiButton $view '停止して閉じる'
+        if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'Second node did not finish.' }
+        $current = Invoke-SctNodeGuiPipe $Original 'status'
+        if (!$current.ready -or $current.processId -ne $Baseline.processId) { throw 'Closing the second node changed the first.' }
+    } finally {
+        if (!$app.HasExited) { $app.Kill(); [void]$app.WaitForExit(3000) }
+        $app.Dispose()
     }
 }
 
@@ -261,10 +341,39 @@ function Assert-SctStandaloneNodeGui([string]$Exe,[string]$Work) {
             })
             Save-SctMapWindow $view $app.Id (Join-Path $Work 'standalone-node.png')
         } finally { $udp.Dispose() }
-        Invoke-SctTrafficLabDialogButton $view '停止して閉じる' $app.Id
-        if (!$app.WaitForExit(5000)) { throw 'The standalone GUI did not stop.' }
+        Invoke-SctUiButton $view '停止して閉じる'
+        if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The standalone GUI did not exit cleanly.' }
     } finally {
         if (!$app.HasExited) { $app.Kill(); [void]$app.WaitForExit(3000) }
         $app.Dispose()
+    }
+}
+
+# 仕様どおりの名前と UTF-8 JSON で、配布 EXE の実パイプを使う。
+function Invoke-SctNodeGuiPipe([string]$Profile, [string]$Operation) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $canonical = [IO.Path]::GetFullPath($Profile).ToUpperInvariant()
+    $identity = [string]::Join([string][char]10, @($sid, $session, $canonical))
+    $name = 'TrafficNode-' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity)))
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, [IO.Pipes.PipeDirection]::InOut,
+        [IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly)
+    $reader = $writer = $null
+    try {
+        $pipe.Connect(400)
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $reader = [IO.StreamReader]::new($pipe, $utf8, $false, 1024, $true)
+        $writer = [IO.StreamWriter]::new($pipe, $utf8, 1024, $true)
+        $writer.WriteLine((@{ version=1; id=1; operation=$Operation } | ConvertTo-Json -Compress))
+        $writer.Flush()
+        $reply = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(4)).GetAwaiter().GetResult() | ConvertFrom-Json
+        if (!$reply.success -or $reply.operation -ne $Operation) { throw "Named pipe failed: $($reply.error)" }
+        return $reply
+    } catch [TimeoutException] {
+        return $null
+    } finally {
+        if ($writer) { $writer.Dispose() }
+        if ($reader) { $reader.Dispose() }
+        $pipe.Dispose()
     }
 }

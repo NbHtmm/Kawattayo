@@ -34,6 +34,11 @@ internal sealed class NodeControlResponse
     public int UdpPort { get; set; }
     public List<NodeControlDestination> Destinations { get; set; }
     public int? BytesSent { get; set; }
+    public bool? GuiVisible { get; set; }
+    public bool? Running { get; set; }
+    public bool? Ready { get; set; }
+    public int? ProcessId { get; set; }
+    public int? HostProcessId { get; set; }
 }
 
 internal sealed class NodeControlDestination

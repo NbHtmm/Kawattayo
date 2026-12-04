@@ -1,46 +1,124 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace TrafficLab;
 
+/// @brief 設定ファイル単位で単体ノードを開き、すでに起動済みなら制御パイプに委ねる。
 internal static class NodeDesktopMain
 {
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length != 0 && args[0] != "--gui")
+        // 既存ランチャーの管理下では、従来の標準入出力プロトコルを変えない。
+        if (args.Length == 3 && (int.TryParse(args[0], out _) || args[2] == "--control-stdin") ||
+            args is ["--headless", ..] or ["--help"] or ["-h"])
         {
-            // 親がパイプを渡した場合はそのまま使う。コンソール起動時だけ親コンソールに接続する。
-            uint outputType = GetFileType(GetStdHandle(-11));
-            if (outputType is not (1 or 3)) AttachConsole(uint.MaxValue);
+            AttachParentConsole();
+            if (args is ["--help"] or ["-h"])
+            {
+                Console.WriteLine("TrafficNode.exe [--gui [node.json] | --nogui [--config node.json]]");
+                return 0;
+            }
             return WorkerMain.Main(args[0] == "--headless" ? args.Skip(1).ToArray() : args);
         }
 
-        ApplicationConfiguration.Initialize();
-        string exe = Environment.ProcessPath ?? throw new InvalidOperationException("ノードEXEの場所を特定できません。");
-        string profile = args.Length == 2 ? args[1] : Path.Combine(AppContext.BaseDirectory, "node.json");
+        bool withoutGui = args is ["--nogui", ..] or ["--config", ..];
         try
         {
-            if (args.Length > 2) throw new ArgumentException("使い方: TrafficNode.exe --gui [node.json]");
-            if (!File.Exists(profile))
+            ApplicationConfiguration.Initialize();
+            if (!TryGetProfile(args, withoutGui, out string profile))
             {
-                using var dialog = new OpenFileDialog { Title = "単体ノード設定を開く", Filter = "ノード設定 (*.json)|*.json" };
-                if (dialog.ShowDialog() != DialogResult.OK) return 0;
-                profile = dialog.FileName;
+                return 0;
             }
-            using var view = new PortableNodeRunner(exe, Path.GetFullPath(profile),
-                Path.Combine(AppContext.BaseDirectory, "traffic-definitions"));
-            Application.Run(view);
+            return OpenProfile(profile, withoutGui);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception
+            or InvalidOperationException or TimeoutException or System.Text.Json.JsonException)
+        {
+            if (withoutGui)
+            {
+                AttachParentConsole();
+                Console.Error.WriteLine(error.Message);
+            }
+            else
+            {
+                MessageBox.Show(error.Message, "模擬ノード", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            return 1;
+        }
+    }
+
+    /// @brief GUI 初回起動時だけ設定ピッカーを出す。明示指定したファイルの誤りはそのまま通知する。
+    private static bool TryGetProfile(string[] args, bool withoutGui, out string profile)
+    {
+        string selected = args switch
+        {
+            [] or ["--gui"] or ["--nogui"] => null,
+            ["--gui", var filename] => filename,
+            ["--config", var filename] => filename,
+            ["--nogui", "--config", var filename] => filename,
+            _ => throw new ArgumentException("使い方: TrafficNode.exe [--gui [node.json] | --nogui [--config node.json]]")
+        };
+        profile = Path.GetFullPath(selected ?? Path.Combine(AppContext.BaseDirectory, "node.json"));
+        if (selected != null || withoutGui || File.Exists(profile))
+        {
+            return true;
+        }
+
+        using var picker = new OpenFileDialog { Title = "単体ノード設定を開く", Filter = "ノード設定 (*.json)|*.json" };
+        if (picker.ShowDialog() != DialogResult.OK)
+        {
+            return false;
+        }
+        profile = Path.GetFullPath(picker.FileName);
+        return true;
+    }
+
+    /// @brief 同じ設定の通信を多重起動しない。同一ユーザー・デスクトップのインスタンスに限る。
+    private static int OpenProfile(string profile, bool withoutGui)
+    {
+        using var user = WindowsIdentity.GetCurrent();
+        using var process = Process.GetCurrentProcess();
+        string key = $"{user.User?.Value}\n{process.SessionId}\n{profile.ToUpperInvariant()}";
+        string channel = "TrafficNode-" + Convert.ToHexString(SHA256.HashData(Format.Utf8.GetBytes(key)));
+        using var lease = new Mutex(false, @"Local\" + channel);
+        bool acquired;
+        try { acquired = lease.WaitOne(0); }
+        catch (AbandonedMutexException) { acquired = true; }
+
+        // 起動中・権限差で接続できないときも、新しい通信ノードを勝手に起動しない。
+        if (!acquired)
+        {
+            NodeGuiPipe.RequestAsync(channel, withoutGui ? "start" : "showGui").GetAwaiter().GetResult();
             return 0;
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or ArgumentException or System.Text.Json.JsonException)
+        try
         {
-            MessageBox.Show(error.Message, "模擬ノード", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return 1;
+            if (withoutGui)
+            {
+                AttachParentConsole();
+            }
+            using var host = new NodeDesktopHost(profile, channel, withoutGui);
+            Application.Run(host);
+            return host.ExitCode;
+        }
+        finally { lease.ReleaseMutex(); }
+    }
+
+    private static void AttachParentConsole()
+    {
+        // パイプやファイルにリダイレクトされた出力は置き換えない。
+        uint outputType = GetFileType(GetStdHandle(-11));
+        if (outputType is not (1 or 3))
+        {
+            AttachConsole(uint.MaxValue);
         }
     }
 

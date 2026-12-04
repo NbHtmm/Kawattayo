@@ -122,8 +122,7 @@ namespace TrafficLab
                 if (box.ShowDialog(this) != DialogResult.OK) return;
                 if (box.FilterIndex == 2 || Path.GetFileName(box.FileName).Equals("node.json", StringComparison.OrdinalIgnoreCase))
                 {
-                    using var runner = new PortableNodeRunner(workerPath, box.FileName, registrationDirectory);
-                    runner.ShowDialog(this);
+                    OpenPortableNode(box.FileName);
                 }
                 else if (ConfirmReplace()) ChangeModel(Topology.Load(box.FileName));
             });
@@ -141,6 +140,19 @@ namespace TrafficLab
             FormClosed += (s,e) => poll.Dispose();
             ChangeModel(Topology.Sample());
             SetUi();
+        }
+
+        /// @brief 単体ノード画面は TrafficNode.exe だけが所有する。
+        private void OpenPortableNode(string profile)
+        {
+            var launch = new ProcessStartInfo(workerPath) { UseShellExecute = false, CreateNoWindow = true };
+            launch.ArgumentList.Add("--gui");
+            launch.ArgumentList.Add(Path.GetFullPath(profile));
+            using var child = Process.Start(launch);
+            if (child == null)
+            {
+                throw new IOException("TrafficNode.exe を起動できませんでした。");
+            }
         }
 
         private void OnClosing(object sender, FormClosingEventArgs e)
