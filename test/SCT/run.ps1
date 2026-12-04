@@ -143,7 +143,7 @@ try {
     }
 
     if ($desktopReady) {
-        foreach ($number in 2..12) {
+        foreach ($number in 2..13) {
             $id = 'SCT-MAP-{0:000}' -f $number
             Invoke-Case $id { Invoke-SctCommunicationMap $package (Join-Path $out $id) $id }
         }

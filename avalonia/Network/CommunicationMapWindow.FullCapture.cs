@@ -123,6 +123,7 @@ internal sealed partial class CommunicationMapWindow
             commands.Children.Add(item);
         }
 
+        commands.Children.Add(_packetReplay.Toolbar);
         _captureStatus.Margin = new Thickness(8, 2, 8, 6);
         _captureOptions.Flyout = BuildCaptureOptions();
         return new StackPanel { Spacing = 4, Children = { Card(commands), liveToolbar, _captureStatus } };
@@ -209,6 +210,7 @@ internal sealed partial class CommunicationMapWindow
         _packetReplay.Toolbar.IsVisible = _showingReplay;
         _packetReplay.Toolbar.IsEnabled = idle && _showingReplay;
         _packetReplay.Body.IsEnabled = idle;
+        UpdateReplaySearchCommand();
         _captureSwitch.Content = _showingReplay ? "ライブに戻る" : "記録表示";
         _captureMode.Text = stage switch
         {

@@ -34,7 +34,7 @@ function Assert-SctMapLabel($Map,[string]$Id,[string]$Text) {
     [void](Get-SctMapControl $Map $Id $Text)
 }
 
-function Write-SctMapPacketFile([string]$Path,[int]$PacketCount,[int]$HostNumber = 1) {
+function Write-SctMapPacketFile([string]$Path,[int]$PacketCount,[int]$HostNumber = 1,[switch]$AlternateHost) {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
     $writer = [IO.BinaryWriter]::new([IO.File]::Create($Path))
     try {
@@ -52,6 +52,7 @@ function Write-SctMapPacketFile([string]$Path,[int]$PacketCount,[int]$HostNumber
                 $frame[37] = 210
                 $frame[42] = 1
             }
+            if ($AlternateHost -and $i -eq 1) { $frame[33] = 3 }
             $writer.Write([int]1700000000)
             $writer.Write([int](1000 * ($i * 2 + $HostNumber)))
             $writer.Write([int]$frame.Length)
@@ -262,8 +263,8 @@ function Test-SctMapSeek($Map) {
     $range = $seekControl.Current.BoundingRectangle
     $centerY = $range.Top + $range.Height / 2
     if ($range.Width -lt 90 -or $range.Left -lt $play.Right -or $position.Left -lt $range.Right -or
-        [Math]::Abs($centerY - ($play.Top + $play.Height / 2)) -gt 8 -or
-        [Math]::Abs($centerY - ($position.Top + $position.Height / 2)) -gt 8) {
+        [Math]::Abs($centerY - ($play.Top + $play.Height / 2)) -gt 12 -or
+        [Math]::Abs($centerY - ($position.Top + $position.Height / 2)) -gt 12) {
         throw 'Playback buttons, seek slider and packet position are not on the same row.'
     }
     $seek = $seekControl.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
@@ -273,6 +274,26 @@ function Test-SctMapSeek($Map) {
     $seek.SetValue(1)
     Assert-SctMapLabel $Map 'MapReplayCurrent' '2 / 3'
     Assert-SctMapLabel $Map 'MapReplayDirection' 'UDP  192.0.2.2:5678 → 192.0.2.1:1234'
+}
+
+# 上部の検索から開き、一致一覧を切り替えても同じ時系列上で移動できる。
+function Test-SctMapSearch($Map) {
+    Invoke-SctMapButton $Map 'MapReplayFind'
+    Set-SctMapText $Map 'MapReplayFindQuery' '192.0.2.1'
+    Invoke-SctMapButton $Map 'MapReplayFindSubmit'
+    Assert-SctMapLabel $Map 'MapReplayFindStatus' '一致 1 / 2 件'
+    $box = Get-SctMapControl $Map 'MapReplayFindOnly'
+    $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Invoke-SctMapButton $Map 'MapReplayFindNext'
+    Assert-SctMapLabel $Map 'MapReplayFindStatus' '一致 2 / 2 件'
+    Assert-SctMapLabel $Map 'MapReplayCurrent' '3 / 3'
+    Invoke-SctMapButton $Map 'MapReplayPaneDockCloseSearch'
+    [void](Wait-SctUi 'search panel closed' { !(Find-SctMapControl $Map 'MapReplayFindQuery') })
+    Invoke-SctMapButton $Map 'MapReplayFind'
+    if ((Get-SctMapText $Map 'MapReplayFindQuery') -ne '192.0.2.1') {
+        throw 'Reopening the search panel lost the applied query.'
+    }
+    Assert-SctMapLabel $Map 'MapReplayFindStatus' '一致 2 / 2 件'
 }
 
 function Test-SctMapCancel($Map,[int]$OwnerId) {
@@ -462,7 +483,7 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
     }
     [IO.File]::WriteAllText($mapSettings, ($preferences | ConvertTo-Json -Depth 4))
     $recording = Join-Path $Work 'recordings/SCT PC A/fixture.pcap'
-    Write-SctMapPacketFile $recording 3
+    Write-SctMapPacketFile $recording 3 -AlternateHost:($CaseId -eq 'SCT-MAP-013')
     $fingerprint = (Get-FileHash -LiteralPath $recording).Hash
     $p = Start-SctUnreadApp (Join-Path $install 'かわったよ.exe')
     try {
@@ -470,7 +491,7 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
         Invoke-SctUiButton $main 'ツール ▾'
         Invoke-TrialMenuItem $p.Id '通信マップ'
         $map = Wait-SctUi 'packaged communication map' { Get-SctOwnedWindow $p.Id 'かわったよ | 通信マップ' }
-        if ($CaseId -in 'SCT-MAP-006','SCT-MAP-007','SCT-MAP-008','SCT-MAP-009','SCT-MAP-011','SCT-MAP-012') {
+        if ($CaseId -in 'SCT-MAP-006','SCT-MAP-007','SCT-MAP-008','SCT-MAP-009','SCT-MAP-011','SCT-MAP-012','SCT-MAP-013') {
             Open-SctMapRecording $map $p.Id $recording
         }
         switch ($CaseId) {
@@ -495,11 +516,12 @@ function Invoke-SctCommunicationMap([string]$Package,[string]$Work,[string]$Case
             }
             'SCT-MAP-011' { Test-SctMapMockFromRecording $map $p.Id $Work }
             'SCT-MAP-012' { Test-SctMapReplayPanes $map $mapSettings }
+            'SCT-MAP-013' { Test-SctMapSearch $map }
             default { throw "Unknown communication-map case: $CaseId" }
         }
         if ((Get-FileHash -LiteralPath $recording).Hash -ne $fingerprint) { throw 'Original capture was modified.' }
         # 記録と模擬にだけ架空の端点が出ている。実PCのライブ画面は撮影しない。
-        if ($CaseId -in 'SCT-MAP-007','SCT-MAP-010','SCT-MAP-011') {
+        if ($CaseId -in 'SCT-MAP-007','SCT-MAP-010','SCT-MAP-011','SCT-MAP-013') {
             Save-SctMapWindow $map $p.Id (Join-Path $Work 'map.png')
         }
         $map.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()

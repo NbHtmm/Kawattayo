@@ -53,7 +53,8 @@ internal sealed partial class CommunicationMapWindow : Window
             () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase),
             _replayGraphHost, _preferences, () => SaveWorkspace(replay: true));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
-        var commands = new List<Button> { MapSettingsButton() };
+        ConfigureReplaySearchCommand();
+        var commands = new List<Button> { _replayFindButton, MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
         Content = WindowCommandBar.Wrap(this, BuildMockShell(BuildBody()), "collector-caption.png", commands.ToArray());

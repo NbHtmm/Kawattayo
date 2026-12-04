@@ -63,7 +63,9 @@ internal sealed partial class MapPacketReplayView
     {
         if (!_closed && _index >= 0)
         {
-            _packets.ScrollIntoView(_index);
+            _refresh = true;
+            try { UpdateListSelection(scroll: true); }
+            finally { _refresh = false; }
         }
     }
 

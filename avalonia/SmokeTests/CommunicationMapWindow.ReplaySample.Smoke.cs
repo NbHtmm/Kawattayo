@@ -61,6 +61,7 @@ internal sealed partial class CommunicationMapWindow
         await VerifyReplayWorkspaceForSmoke(directory);
         await VerifyReplayPaneDockForSmoke();
         await VerifyFixedReplayTransportForSmoke();
+        await VerifyReplaySearchForSmoke(directory, list);
     }
 
     /// @brief 離す操作を挟まず二度シークし、一覧・図・方向・デコードの追従を確認する。

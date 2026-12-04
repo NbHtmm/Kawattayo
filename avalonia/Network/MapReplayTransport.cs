@@ -25,17 +25,18 @@ internal sealed class MapReplayTransport
     };
     private readonly Slider _seek = new()
     {
-        Width = 128, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+        MinWidth = 80, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch,
         Minimum = 0, Maximum = 0, SmallChange = 1, LargeChange = 10,
         IsSnapToTickEnabled = true, TickFrequency = 1, IsEnabled = false
     };
+    private readonly MapReplaySearchMarks _marks;
     private bool _synchronizing;
     private bool _playing;
     private int _visibleCount;
 
     internal Control Control { get; }
 
-    internal MapReplayTransport(Action togglePlayback, Action<int> step, Action<int> seek)
+    internal MapReplayTransport(Action togglePlayback, Action<int> step, Action<int> seek, Action<int>? jumpToMatch = null)
     {
         _play.Classes.Add("map-accent");
         _play.Click += (_, _) => togglePlayback();
@@ -53,11 +54,21 @@ internal sealed class MapReplayTransport
                 seek((int)Math.Round(args.NewValue));
             }
         };
-        Control = new StackPanel
+        _marks = new MapReplaySearchMarks(jumpToMatch ?? seek);
+        var timeline = new DockPanel { Children = { _marks, _seek }, Margin = new Thickness(8, 0) };
+        DockPanel.SetDock(_marks, PanelDock.Bottom);
+        var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
-            Children = { _previous, _play, _next, _seek, _position }
+            Children = { _previous, _play, _next }
         };
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        Grid.SetColumn(timeline, 1);
+        Grid.SetColumn(_position, 2);
+        bar.Children.Add(buttons);
+        bar.Children.Add(timeline);
+        bar.Children.Add(_position);
+        Control = bar;
         AutomationProperties.SetAutomationId(Control, "MapReplayTransport");
     }
 
@@ -89,6 +100,8 @@ internal sealed class MapReplayTransport
         _next.IsEnabled = index + 1 < count;
         _play.IsEnabled = count > 1;
     }
+
+    internal void ShowMatches(int count, int[] positions) => _marks.Show(count, positions);
 
     /// @brief 同じボタンにフォーカスを残したまま、図形・ツールチップ・読み上げ名を切り替える。
     internal void ShowPlaying(bool playing)

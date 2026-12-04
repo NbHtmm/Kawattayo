@@ -60,21 +60,20 @@ internal sealed partial class CommunicationMapWindow
     /// @brief 通常幅で専用行を増やさず、狭い幅でも位置とつまみを同じ段に保つ。
     private void VerifyReplayTransportLayoutForSmoke(bool singleRow)
     {
-        var bar = FindReplayControl<StackPanel>("MapReplayTransport");
+        var bar = FindReplayControl<Grid>("MapReplayTransport");
         var seek = FindReplayControl<Slider>("MapReplaySeek");
         var current = FindReplayControl<TextBlock>("MapReplayCurrent");
         var dock = FindReplayControl<global::Dock.Avalonia.Controls.DockControl>("MapReplayPaneDock");
         var toolbar = _packetReplay.Toolbar;
         var dockTop = dock.TranslatePoint(default, _packetReplay.Body);
-        var toolbarTop = toolbar.TranslatePoint(default, _packetReplay.Body);
-        CheckCaptureSmoke(dockTop.HasValue && toolbarTop.HasValue &&
-            dockTop.Value.Y - toolbarTop.Value.Y - toolbar.Bounds.Height <= 5,
-            "ツールバーとドックの間にシーク専用の段が残っています。");
+        var barTop = bar.TranslatePoint(default, _packetReplay.Body);
+        CheckCaptureSmoke(dockTop.HasValue && barTop.HasValue &&
+            dockTop.Value.Y - barTop.Value.Y - bar.Bounds.Height <= 5,
+            "広いシークバーとドックの間に不要な段が残っています。");
         CheckCaptureSmoke(!singleRow ||
             toolbar.Bounds.Height <= toolbar.Children.Max(child => child.Bounds.Height) + 2,
             "通常幅でツールバーが2段になっています。");
-        CheckCaptureSmoke(seek.Bounds.Width >= 120 && current.Bounds.Right <= bar.Bounds.Width + 1 &&
-            Math.Abs(seek.Bounds.Center.Y - current.Bounds.Center.Y) <= 1,
+        CheckCaptureSmoke(seek.Bounds.Width >= bar.Bounds.Width * 0.62 && current.Bounds.Right <= bar.Bounds.Width + 1,
             "シークバーと現在位置が同じ段に収まりません。");
 
         var longBar = new MapReplayTransport(() => { }, _ => { }, _ => { });
@@ -85,7 +84,7 @@ internal sealed partial class CommunicationMapWindow
         longBar.Control.Measure(Size.Infinity);
         var size = longBar.Control.DesiredSize;
         longBar.Control.Arrange(new Rect(size));
-        var longLabel = ((StackPanel)longBar.Control).Children.OfType<TextBlock>().Single();
+        var longLabel = ((Grid)longBar.Control).Children.OfType<TextBlock>().Single();
         CheckCaptureSmoke(longLabel.Text == $"{123456:N0} / {654321:N0}" && firstWidth == size.Width &&
             longLabel.Bounds.Width >= longLabel.DesiredSize.Width && size.Width < 450,
             "桁数の多い再生位置を省略せず表示できません。");

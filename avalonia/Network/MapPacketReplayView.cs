@@ -80,21 +80,23 @@ internal sealed partial class MapPacketReplayView
         ToolTip.SetTip(_reloadMessages, "通信模擬で登録したメッセージ定義を読み直す");
         _reloadMessages.Click += async (_, _) => await ReloadMessages(TrafficLabIntegration.RegistrationDirectory);
 
-        _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeek);
+        _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeek, JumpToSearchPosition);
+        _find = new MapReplaySearchPanel(SubmitSearch, ApplyPacketList, JumpToHit);
         _seekUpdates.Tick += (_, _) => ApplyQueuedSeek();
         _timer.Tick += (_, _) => PlaybackTick();
         _filter.SelectionChanged += (_, _) => { if (!_settingScopes) ApplyFilter(); };
         ConfigurePacketList();
         _packets.SelectionChanged += (_, _) =>
         {
-            if (_refresh || _packets.SelectedIndex < 0 || _packets.SelectedIndex == _index) return;
+            if (_refresh || _packets.SelectedIndex < 0 || _packets.SelectedIndex >= _listed.Length) return;
+            int index = ReplayIndexForRow(_packets.SelectedIndex);
+            if (index == _index) return;
             StopPlayback();
-            Seek(_packets.SelectedIndex, scroll: false);
+            Seek(index, scroll: false);
         };
 
         var top = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 5 };
         Toolbar = top;
-        top.Children.Add(_transport.Control);
         AutomationProperties.SetName(_filter, "再生対象");
         var scopeLabel = new TextBlock { Text = "再生対象", VerticalAlignment = VerticalAlignment.Center,
             Classes = { "map-muted" } };
@@ -127,7 +129,8 @@ internal sealed partial class MapPacketReplayView
         PaneDock = new MapPaneDock("MapReplayPaneDock", [
             ("Graph", "通信トポロジー", topologyHost),
             ("Packets", "パケット一覧", CommunicationMapWindow.Card(listHost)),
-            ("Details", "デコード・パケット詳細", CommunicationMapWindow.Card(detail))
+            ("Details", "デコード・パケット詳細", CommunicationMapWindow.Card(detail)),
+            (SearchPane, "パケット検索", _find.Control)
         ], DefaultWorkspace(new()), preferences.ReplayWorkspace ?? DefaultWorkspace(preferences.ReplayPanes));
         top.Children.Add(PaneDock.BuildCommands("MapReplay", savePanes));
         var layout = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
@@ -135,9 +138,10 @@ internal sealed partial class MapPacketReplayView
         _status.Margin = new Thickness(4, 5, 4, 0);
         _status.Classes.Add("map-muted");
         layout.Children.Add(_status);
-        DockPanel.SetDock(top, PanelDock.Top);
-        top.Margin = new Thickness(4, 1, 4, 4);
-        layout.Children.Add(top);
+        var transport = _transport.Control;
+        DockPanel.SetDock(transport, PanelDock.Top);
+        transport.Margin = new Thickness(4, 0, 4, 4);
+        layout.Children.Add(transport);
         layout.Children.Add(PaneDock.Control);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
@@ -251,6 +255,7 @@ internal sealed partial class MapPacketReplayView
         _inspect?.Cancel();
         Pause();
         _load?.Cancel();
+        _findWork?.Cancel();
     }
 
     internal void Pause()
@@ -275,6 +280,7 @@ internal sealed partial class MapPacketReplayView
                 return false;
             }
             ClearRecentDecode();
+            ResetSearch();
             _recording = recording;
             ResetScopes();
             return true;
@@ -322,17 +328,11 @@ internal sealed partial class MapPacketReplayView
     {
         if (_recording is not { } recording || _filter.SelectedItem is not Scope scope) return;
         StopPlayback();
-        MapReplayRow? selected = _packets.SelectedItem as MapReplayRow;
+        MapReplayRow? selected = _index >= 0 ? _filtered[_index] : null;
         _index = -1;
         _filtered = recording.Rows.Where(row => IncludesMachine(row.Machine) && scope.Include(row)).ToArray();
         _topology = new MapReplayTopology(_filtered);
-        _refresh = true;
-        try
-        {
-            _packets.ItemsSource = _filtered;
-            _packets.SelectedIndex = -1;
-        }
-        finally { _refresh = false; }
+        _ = RefreshSearchAsync(jump: false);
         int current = selected is null ? -1 : Array.FindIndex(_filtered, row => ReferenceEquals(row, selected));
         int first = _filtered.Length == 0 ? -1 : 0;
         Seek(Math.Max(current, first));
@@ -354,8 +354,7 @@ internal sealed partial class MapPacketReplayView
         _refresh = true;
         try
         {
-            _packets.SelectedIndex = _index;
-            if (_index >= 0 && scroll) _packets.ScrollIntoView(_index);
+            UpdateListSelection(scroll);
         }
         finally { _refresh = false; }
         if (_index < 0)
@@ -374,6 +373,7 @@ internal sealed partial class MapPacketReplayView
             _payload.Text = Hex(packet);
             ShowDecoded(packet);
         }
+        UpdateSearchStatus();
         TopologyChanged?.Invoke();
     }
 
@@ -385,6 +385,7 @@ internal sealed partial class MapPacketReplayView
             var catalog = await Task.Run(() => CaptureMessageCatalog.Load(directory));
             if (_closed) return;
             _messageCatalog = catalog;
+            if (_findQuery.Length > 0) _ = RefreshSearchAsync(jump: false);
             ClearRecentDecode();
             RefreshPacketRows();
             if (showStatus)
@@ -411,7 +412,7 @@ private const int RecentDecodeLimit = 256;
     private PacketMessage IdentifyPacket(MapReplayPacket packet)
     {
         // 本文がないか照合用の定義がないときはデコードしない。
-        if (packet.CompleteMessagePayload is not { } payload || packet.Source is null || packet.Destination is null)
+        if (packet.CompleteMessagePayload is null || packet.Source is null || packet.Destination is null)
         {
             return new("—", "デコード対象の完全な TCP / UDP データがありません。");
         }
@@ -424,7 +425,7 @@ private const int RecentDecodeLimit = 256;
             return recent;
         }
 
-        var match = _messageCatalog.Match(packet.Protocol, packet.Source.Port, packet.Destination.Port, payload, out bool ambiguous);
+        var match = MapReplaySearchQuery.Decode(packet, _messageCatalog, out bool ambiguous);
         PacketMessage result = new("未一致", "登録済みのメッセージに一致しません。");
         // 一意に確定した場合だけメッセージ名を出す。
         if (match is not null)

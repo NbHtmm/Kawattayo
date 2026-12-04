@@ -104,6 +104,17 @@ internal sealed class MapPaneDock
 
     internal bool IsShown(string id) => Snapshot().Contains(id);
 
+    /// @brief 表示済みのパネルが他の部品の裏にある場合は、そのタブも選択する。
+    internal void ShowAndActivate(string id)
+    {
+        SetShown(id, true);
+        var tool = _tools[id];
+        if (tool.Owner is IDock dock && dock.ActiveDockable != tool)
+        {
+            dock.ActiveDockable = tool;
+        }
+    }
+
     /// @brief 閉じた部品を独立した領域に戻し、それ以外の分割・タブ構成は維持する。
     internal void SetShown(string id, bool shown)
     {

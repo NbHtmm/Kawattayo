@@ -48,6 +48,7 @@ internal sealed partial class CommunicationMapWindow
         }
         _mapBody.IsVisible = !mock;
         editor.Body.IsVisible = mock;
+        UpdateReplaySearchCommand();
         _mapTab!.Classes.Set("map-accent", !mock);
         _mockTab!.Classes.Set("map-accent", mock);
         UpdateMockAction();
