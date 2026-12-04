@@ -60,19 +60,16 @@ internal sealed partial class MapPacketReplayView
     private bool _refresh;
     private bool _settingScopes;
     private bool _closed;
-    private readonly ReplayPaneDock _paneDock;
-    private readonly Func<MapReplayPaneLayout, bool> _savePanes;
-    private MapReplayPaneLayout _savedPanes;
+    internal MapPaneDock PaneDock { get; }
 
     internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets,
-        Func<IReadOnlyDictionary<string, string>> snapshotHostNames, MapReplayPaneLayout layoutPreference,
-        Func<MapReplayPaneLayout, bool> savePanes)
+        Func<IReadOnlyDictionary<string, string>> snapshotHostNames, Border topologyHost,
+        CommunicationMapPreferences preferences, Action savePanes)
     {
         _owner = owner;
         _getSets = getSets;
         _snapshotHostNames = snapshotHostNames;
-        _savePanes = savePanes;
-        _savedPanes = layoutPreference;
+
         AutomationProperties.SetAutomationId(_packets, "MapReplayPacketList");
         AutomationProperties.SetAutomationId(_previous, "MapReplayPrevious");
         AutomationProperties.SetAutomationId(_next, "MapReplayNext");
@@ -137,13 +134,12 @@ internal sealed partial class MapPacketReplayView
         } });
         ShowDecodeNotice("パケットを選択してください。");
 
-        _paneDock = new ReplayPaneDock(CommunicationMapWindow.Card(listHost), CommunicationMapWindow.Card(detail), _savedPanes);
-        var resetPanes = new Button { Content = "配置を初期化" };
-        AutomationProperties.SetAutomationId(resetPanes, "MapReplayResetPanes");
-        ToolTip.SetTip(resetPanes, "タイトルをドラッグすると、パケット一覧と詳細を分割・タブ表示できます。");
-        resetPanes.Click += (_, _) => ResetPanes();
-        top.Children.Add(resetPanes);
-
+        PaneDock = new MapPaneDock("MapReplayPaneDock", [
+            ("Graph", "通信トポロジー", topologyHost),
+            ("Packets", "パケット一覧", CommunicationMapWindow.Card(listHost)),
+            ("Details", "デコード・パケット詳細", CommunicationMapWindow.Card(detail))
+        ], DefaultWorkspace(new()), preferences.ReplayWorkspace ?? DefaultWorkspace(preferences.ReplayPanes));
+        top.Children.Add(PaneDock.BuildCommands("MapReplay", savePanes));
         var layout = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
         DockPanel.SetDock(_status, PanelDock.Bottom);
         _status.Margin = new Thickness(4, 5, 4, 0);
@@ -156,7 +152,7 @@ internal sealed partial class MapPacketReplayView
         DockPanel.SetDock(top, PanelDock.Top);
         top.Margin = new Thickness(4, 1, 4, 4);
         layout.Children.Insert(1, top);
-        layout.Children.Add(_paneDock.Control);
+        layout.Children.Add(PaneDock.Control);
         Body = layout;
         _ = ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
         AutomationProperties.SetAutomationId(layout, "MapReplayBody");
@@ -250,40 +246,21 @@ internal sealed partial class MapPacketReplayView
         LoadRecording(token => MapReplaySupportImport.Load(MapReplaySupportImport.Discover([path], token, inspect),
             null, commands, token));
 
-    /// @brief ウィンドウを閉じるかライブに戻る際、実際に変更された配置だけ保存する。
-    internal void SavePanes()
+    /// @brief 旧版のパケット一覧・詳細の並びは、図を加えた後も引き継ぐ。
+    private static MapPaneNode DefaultWorkspace(MapReplayPaneLayout old)
     {
-        if (_paneDock.Snapshot() is { } current)
-        {
-            SavePanes(current);
-        }
+        string first = old.DetailsFirst ? "Details" : "Packets";
+        string second = old.DetailsFirst ? "Packets" : "Details";
+        var inspector = old.Mode == "tabs"
+            ? MapPaneNode.Tab(first, second) with { Active = old.DetailsActive ? "Details" : "Packets" }
+            : MapPaneNode.Split(old.Mode, MapPaneNode.Tab(first) with { Weight = old.Ratio },
+                MapPaneNode.Tab(second) with { Weight = 1 - old.Ratio });
+        return MapPaneNode.Split("vertical", MapPaneNode.Tab("Graph") with { Weight = 0.45 },
+            inspector with { Weight = 0.55 });
     }
-
-    private void ResetPanes()
-    {
-        var defaults = new MapReplayPaneLayout();
-        _paneDock.Apply(defaults);
-        SavePanes(defaults);
-    }
-
-    private void SavePanes(MapReplayPaneLayout layout)
-    {
-        // ドラッグしていない状態で設定ファイルを作ったり更新したりしない。
-        if (layout == _savedPanes)
-        {
-            return;
-        }
-        if (_savePanes(layout))
-        {
-            _savedPanes = layout;
-            return;
-        }
-        _status.Text = "再生パネルの配置を保存できません。";
-    }
-
     internal void Close()
     {
-        SavePanes();
+
         _closed = true;
         _inspect?.Cancel();
         Pause();

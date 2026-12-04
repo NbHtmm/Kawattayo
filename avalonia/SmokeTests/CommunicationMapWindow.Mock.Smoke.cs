@@ -26,12 +26,15 @@ internal sealed partial class CommunicationMapWindow
         await _packetReplay.ReloadMessages(definitions);
         _packetReplay.Pause();
         SetReplayVisible(true);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         var liveSnapshot = _snapshot;
         string? search = _search.Text;
         try
         {
-            var box = _canvas.Children.OfType<Button>().Single(button =>
-                AutomationProperties.GetName(button) == "192.0.2.2");
+            var boxes = _canvas.Children.OfType<Button>().ToArray();
+            var box = boxes.SingleOrDefault(button => AutomationProperties.GetName(button) == "192.0.2.2")
+                ?? throw new InvalidOperationException("模擬に使う再生の宛先が表示されません: " +
+                    string.Join(", ", boxes.Select(AutomationProperties.GetName)));
             ClickMockControl(box);
             CheckCaptureSmoke(_createMock!.IsEnabled, "記録の宛先の箱から模擬を作成できません。");
             ClickMockControl(_createMock!);

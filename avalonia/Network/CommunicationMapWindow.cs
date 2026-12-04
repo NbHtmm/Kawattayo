@@ -29,7 +29,7 @@ internal sealed partial class CommunicationMapWindow : Window
     private bool _loading, _paused, _closed, _updating;
     private readonly CheckBox _udpToggle = new() { Content = "UDP", IsChecked = true };
     private readonly CheckBox _externalToggle = new() { Content = "別ホスト", IsChecked = true };
-    private Border? _historyPane;
+
 
     internal CommunicationMapWindow(Func<Button>? tools = null, Func<Window, Button>? commonSettings = null,
         MapObservationLaunch? observationLaunch = null)
@@ -51,7 +51,7 @@ internal sealed partial class CommunicationMapWindow : Window
         }
         _packetReplay = new MapPacketReplayView(this, GetReplaySets,
             () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase),
-            _preferences.ReplayPanes, SaveReplayPanes);
+            _replayGraphHost, _preferences, () => SaveWorkspace(replay: true));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         var commands = new List<Button> { MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
@@ -85,6 +85,7 @@ internal sealed partial class CommunicationMapWindow : Window
             _timer.Stop();
             StopObservation();
             _traceWork?.Cancel();
+            SaveWorkspace(_showingReplay);
             _packetReplay.Close();
             _mockEditor?.Close();
         };
@@ -136,75 +137,12 @@ internal sealed partial class CommunicationMapWindow : Window
         AutomationProperties.SetAutomationId(_processList, "MapProcesses");
         AutomationProperties.SetAutomationId(_status, "MapStatus");
 
-        var split = new Grid { ColumnDefinitions = new("182,8,*,8,236") };
-        var processes = ProcessPane();
-        var details = DetailPane();
-        AddColumn(split, processes, 0);
-        AddColumn(split, GraphPane(), 2);
-        AddColumn(split, details, 4);
-
-        _timeline.Background = Brushes.Transparent;
-        _timeline.FontFamily = new FontFamily("Consolas, Yu Gothic UI");
-        var events = SectionTitle("送受信イベント（本文なし）");
-        events.Margin = new Thickness(10, 6, 10, 0);
-        _historyPane = Card(new StackPanel { Spacing = 2, Children = { events, _timeline } });
-        _historyPane.Margin = new Thickness(0, 7, 0, 0);
-        _gateways.Classes.Add("map-muted");
-        _gateways.Margin = new Thickness(2, 4, 0, 0);
         _status.Classes.Add("map-muted");
         _status.Margin = new Thickness(2, 2, 0, 5);
-        var panel = new Grid { RowDefinitions = new("*,Auto,Auto") };
         _liveToolbar = Card(toolbar);
         toolbar.Children.Add(_status);
-        SetRow(panel, split, 0);
-        SetRow(panel, _historyPane, 1);
-        SetRow(panel, _gateways, 2);
-        var shell = new Grid { RowDefinitions = new("Auto,*,0,0"), Margin = new Thickness(8, 5, 8, 5) };
-        var commands = BuildCaptureCommands(_liveToolbar);
-        commands.Margin = new Thickness(0, 0, 0, 5);
-        SetRow(shell, commands, 0);
-        SetRow(shell, panel, 1);
-        var replaySplitter = new GridSplitter { ResizeDirection = GridResizeDirection.Rows,
-            ResizeBehavior = GridResizeBehavior.PreviousAndNext, IsVisible = false };
-        replaySplitter.Bind(BackgroundProperty, DesktopAppearance.Resource(Divider));
-        ToolTip.SetTip(replaySplitter, "ドラッグして通信図とパケット一覧の高さを調整");
-        SetRow(shell, replaySplitter, 2);
-        SetRow(shell, _packetReplay.Body, 3);
-
-        // 上下に分割した場合でも、詳細と一覧にそれぞれ表示領域を確保する。
-        double replayRatio = 1.35;
-        bool replayPanelsShown = false;
-        _setReplayPanelLayout = replay =>
-        {
-            _liveToolbar.IsVisible = _status.IsVisible = _gateways.IsVisible =
-                processes.IsVisible = details.IsVisible = !replay;
-            _historyPane.IsVisible = !replay && _preferences.Display.ShowTimeline;
-            int[] widths = replay ? [0, 0, 0, 0] : [182, 8, 8, 236];
-            int[] columns = [0, 1, 3, 4];
-            for (int i = 0; i < columns.Length; i++)
-                split.ColumnDefinitions[columns[i]].Width = new GridLength(widths[i]);
-            // 再生中に調整した上下比率は再生へ戻ると復元し、ライブには持ち込まない。
-            if (replayPanelsShown && !replay && shell.RowDefinitions[1].ActualHeight > 0 && shell.RowDefinitions[3].ActualHeight > 0)
-                replayRatio = Math.Clamp(shell.RowDefinitions[3].ActualHeight / shell.RowDefinitions[1].ActualHeight, 0.25, 4);
-            if (replay != replayPanelsShown)
-            {
-                shell.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
-                shell.RowDefinitions[2].Height = new GridLength(replay ? 6 : 0);
-                shell.RowDefinitions[3].Height = replay ? new GridLength(replayRatio, GridUnitType.Star) : new GridLength(0);
-                replayPanelsShown = replay;
-            }
-            replaySplitter.IsVisible = replay;
-            _updateScopeHeadings?.Invoke();
-        };
-        return shell;
+        return BuildDockWorkspace(toolbar);
     }
-
-    private static void AddColumn(Grid grid, Control item, int column)
-    {
-        Grid.SetColumn(item, column);
-        grid.Children.Add(item);
-    }
-
     private async Task Refresh()
     {
         if (_loading || (_paused && _observer is null && !_preferences.Display.AlwaysObserve) || _closed)

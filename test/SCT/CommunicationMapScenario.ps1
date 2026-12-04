@@ -407,8 +407,26 @@ function Test-SctMapReplayPanes($Map,[string]$Settings) {
         $list -and $details -and $details.Current.BoundingRectangle.Left -gt $list.Current.BoundingRectangle.Left
     })
     Assert-SctMapLabel $Map 'MapReplayCurrent' $before
-    $layout = (Get-Content -LiteralPath $Settings -Raw -Encoding UTF8 | ConvertFrom-Json).ReplayPanes
-    if ($layout.Mode -ne 'horizontal' -or $layout.DetailsFirst) {
+    Invoke-SctMapButton $Map 'MapReplayPaneDockCloseGraph'
+    [void](Wait-SctUi 'replay graph closed' { !(Find-SctMapControl $Map 'MapZoomActual') })
+    Assert-SctMapLabel $Map 'MapReplayCurrent' $before
+    Invoke-SctMapButton $Map 'MapCaptureSwitch'
+    [void](Get-SctMapControl $Map 'MapLivePaneDockCloseGraph')
+    Invoke-SctMapButton $Map 'MapLivePaneDockCloseInspector'
+    [void](Wait-SctUi 'live inspector closed' { !(Find-SctMapControl $Map 'MapLivePaneDockCloseInspector') })
+    Invoke-SctMapButton $Map 'MapLiveResetPanes'
+    [void](Get-SctMapControl $Map 'MapLivePaneDockCloseInspector')
+    Invoke-SctMapButton $Map 'MapCaptureSwitch'
+    [void](Wait-SctUi 'replay graph remains closed' { !(Find-SctMapControl $Map 'MapZoomActual') })
+    Invoke-SctMapButton $Map 'MapReplayShowPanes'
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    Invoke-SctMapButton $root 'MapReplayShowPaneGraph' '' $Map.Current.ProcessId
+    [void](Get-SctMapControl $Map 'MapZoomActual')
+    Assert-SctMapLabel $Map 'MapReplayCurrent' $before
+    Invoke-SctMapButton $Map 'MapReplayResetPanes'
+    $layout = (Get-Content -LiteralPath $Settings -Raw -Encoding UTF8 | ConvertFrom-Json).ReplayWorkspace
+    if ($layout.Mode -ne 'vertical' -or $layout.Children[0].Panes[0] -ne 'Graph' -or
+        $layout.Children[1].Mode -ne 'horizontal' -or $layout.Children[1].Children[0].Panes[0] -ne 'Packets') {
         throw 'Reset replay layout was not saved.'
     }
 }

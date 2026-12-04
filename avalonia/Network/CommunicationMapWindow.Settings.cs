@@ -45,7 +45,7 @@ internal sealed partial class CommunicationMapWindow
         var external = new CheckBox { Content = "別ホストとの接続を表示", IsChecked = display.ShowExternal };
         var udp = new CheckBox { Content = "UDPポートと通信線を表示", IsChecked = display.ShowUdp };
         var bundle = new CheckBox { Content = "同じIP間の接続をポートにかかわらず1本にまとめる", IsChecked = display.BundleByAddress };
-        var history = new CheckBox { Content = "送受信イベント欄を表示", IsChecked = display.ShowTimeline };
+        var history = new CheckBox { Content = "送受信イベント欄を表示", IsChecked = _livePaneDock.IsShown(TimelinePane) };
         var role = new CheckBox { Content = "図に S / C（推定の役割）を表示", IsChecked = display.ShowRoles };
         var auto = new CheckBox { Content = "通信マップを開いている間は常に観測", IsChecked = display.AlwaysObserve };
         var autoTrace = new CheckBox { Content = "表示中の別ホストを自動で経路調査", IsChecked = display.TraceVisibleHosts };
@@ -117,6 +117,8 @@ internal sealed partial class CommunicationMapWindow
             AppLog.Warning("map.preferences.save_failed", e);
             return false;
         }
+        _livePaneDock.SetShown(TimelinePane, _preferences.Display.ShowTimeline);
+        SaveWorkspace(replay: false);
         ApplyDisplayPreferences();
         // 観測方法が変わった場合のみ、現在のセッションを作り直す。
         if (original.AlwaysObserve != _preferences.Display.AlwaysObserve)
@@ -138,11 +140,6 @@ internal sealed partial class CommunicationMapWindow
         _timer.Interval = TimeSpan.FromSeconds(display.SnapshotRefreshSeconds);
         _externalToggle.IsChecked = display.ShowExternal;
         _udpToggle.IsChecked = display.ShowUdp;
-        // 初期化でペインが未構築の場合は、後の組み立てで同じ設定を反映する。
-        if (_historyPane is not null)
-        {
-            _historyPane.IsVisible = !_showingReplay && display.ShowTimeline;
-        }
         if (_showingReplay) RefreshReplayTopology(reset: true);
         else Render(true);
     }

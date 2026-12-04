@@ -31,7 +31,10 @@ internal sealed class CommunicationMapPreferences
     public Dictionary<string, string[]> Groups { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, MapSetLayout> SetLayouts { get; set; } = new(StringComparer.Ordinal);
     public int? MapBoundary { get; set; }
+    // 旧版の一覧・詳細の配置は読み込み時の引き継ぎにだけ使う。
     public MapReplayPaneLayout ReplayPanes { get; set; } = new();
+    public MapPaneNode? ReplayWorkspace { get; set; }
+    public MapPaneNode? LiveWorkspace { get; set; }
 }
 
 /// @brief 表示と、明示的に有効にする自動観測・自動経路調査の設定。

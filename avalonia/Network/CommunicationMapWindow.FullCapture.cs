@@ -25,7 +25,7 @@ internal sealed partial class CommunicationMapWindow
     private readonly Button _recordingMenu = new() { Content = "記録を開く ▾" };
     private readonly MapPacketReplayView _packetReplay;
     private Control? _liveToolbar;
-    private Action<bool>? _setReplayPanelLayout;
+
     private IMapCaptureSession? _activeCapture;
     private CaptureStage _captureStage;
     private bool _showingReplay;
@@ -160,6 +160,10 @@ internal sealed partial class CommunicationMapWindow
         {
             EndBoxGesture();
             EndMapDrag();
+            // 図を別のドックへ移すので、元の表示に属する右クリックメニューは閉じる。
+            var menu = _nodeGroupMenu;
+            _nodeGroupMenu = null;
+            menu?.Close();
             _selectedBoxes.Clear();
             SaveTopologyViewport();
         }
@@ -170,14 +174,12 @@ internal sealed partial class CommunicationMapWindow
         _showingReplay = replay;
         UpdateMockAction();
         if (!replay) _packetReplay.Pause();
-        // ライブへ戻るときも再生用の変更だけを保存する。
-        if (changing && !replay)
+        // 切り替える前のドックだけを保存し、もう一方の配置を変更しない。
+        if (changing)
         {
-            _packetReplay.SavePanes();
+            SaveWorkspace(!replay);
         }
-        _packetReplay.Body.IsVisible = replay;
-        _setReplayPanelLayout?.Invoke(replay);
-        if (replay)
+        ShowWorkspace(replay);        if (replay)
         {
             _traceWork?.Cancel();
             RefreshReplayTopology();

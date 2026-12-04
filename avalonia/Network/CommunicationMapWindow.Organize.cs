@@ -334,19 +334,6 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    /// @brief 保存に失敗した配置が他の設定の保存に紛れて確定しないように戻す。
-    private bool SaveReplayPanes(MapReplayPaneLayout layout)
-    {
-        var previous = _preferences.ReplayPanes;
-        _preferences.ReplayPanes = layout;
-        if (PersistOrganization())
-        {
-            return true;
-        }
-        _preferences.ReplayPanes = previous;
-        return false;
-    }
-
     private bool PersistOrganization()
     {
         if (_preferencesBlocked)

@@ -94,8 +94,11 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(list.ItemCount == 1 && list.SelectedIndex == 0 && !next.IsEnabled,
                 "表示セットで記録済みのEXEに絞れません。");
 
-            var replayLayout = (Grid)_packetReplay.Body.GetVisualParent()!;
-            replayLayout.RowDefinitions[3].Height = new Avalonia.Controls.GridLength(1.35, Avalonia.Controls.GridUnitType.Star);
+            var replaySurface = FindReplayControl<global::Dock.Avalonia.Controls.DockControl>("MapReplayPaneDock");
+            var replayLayout = (global::Dock.Model.Core.IDock)replaySurface.Layout!.VisibleDockables!.Single();
+            var graphicPane = replayLayout.VisibleDockables!.OfType<global::Dock.Model.Core.IDock>().First();
+            graphicPane.Proportion = 0.40;
+            replayLayout.VisibleDockables!.OfType<global::Dock.Model.Core.IDock>().Last().Proportion = 0.60;
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             SetZoom(1.18);
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -105,7 +108,7 @@ internal sealed partial class CommunicationMapWindow
             _captureSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             CheckCaptureSmoke(_zoom == 1.18 && _packetReplay.Body.IsVisible && list.ItemCount == 1 && list.SelectedIndex == 0,
                 "記録の選択を保持して再表示できません。");
-            CheckCaptureSmoke(Math.Abs(replayLayout.RowDefinitions[3].Height.Value - 1.35) < 0.02,
+            CheckCaptureSmoke(Math.Abs(_packetReplay.PaneDock.Snapshot().Children[0].Weight - 0.40) < 0.02,
                 "上下の表示サイズがライブから再生へ戻ったときに復元されません。");
             await VerifyComplexReplayForSmoke(directory, list, tabs);
             var decoded = FindReplayControl<StackPanel>("MapReplayDecoded");

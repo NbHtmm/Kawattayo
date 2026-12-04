@@ -11,33 +11,104 @@ namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    /// @brief 遅延構築されるドックの表示を待ち、選択変更と配置の引き継ぎを検証する。
+    /// @brief 再生の同じ図をドックで組み替え、閉じた状態とパケット位置を別々に保持する。
     private async Task VerifyReplayPaneDockForSmoke()
     {
         var surface = FindReplayControl<DockControl>("MapReplayPaneDock");
-        var split = (IProportionalDock)surface.Layout!.VisibleDockables!.Single();
-        var panes = split.VisibleDockables!.OfType<IToolDock>().ToArray();
-        var packet = panes[0].VisibleDockables!.Single();
-        var details = panes[1].VisibleDockables!.Single();
+        var graph = FindDockToolOwner(surface.Layout!, "Graph");
+        var packets = FindDockToolOwner(surface.Layout!, "Packets");
+        var graphTool = graph.VisibleDockables!.Single();
+        var packetTool = packets.VisibleDockables!.Single();
         int selected = _packetReplay.PacketIndex;
-        surface.Factory!.MoveDockable(panes[1], panes[0], details, packet);
-        await WaitForReplayDockVisual("MapReplayDecoded");
+        surface.Factory!.MoveDockable(graph, packets, graphTool, packetTool);
+        var moved = _packetReplay.PaneDock.Snapshot();
+        CheckCaptureSmoke(HasDockTabs(moved, "Graph", "Packets"), "図をパケット一覧とタブにできません。");
         CheckCaptureSmoke(_packetReplay.PacketIndex == selected, "タブ変更でパケットの選択が失われました。");
 
-        _packetReplay.SavePanes();
+        await WaitForReplayDockVisual("MapReplayPaneDockCloseGraph");
+        FindReplayControl<Button>("MapReplayPaneDockCloseGraph").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var settings = CommunicationMapSettings.Load(OrganizationPath);
-        CheckCaptureSmoke(settings.ReplayPanes is { Mode: "tabs", DetailsActive: true },
-            "分割をタブにした配置が保存されません。");
+        CheckCaptureSmoke(settings.ReplayWorkspace is { } layout && !layout.Contains("Graph") &&
+            layout.Contains("Packets") && layout.Contains("Details"), "閉じた図の状態が保存されません。");
 
-        var reopened = new ReplayPaneDock(new TextBlock(), new TextBlock(), settings.ReplayPanes);
-        CheckCaptureSmoke(reopened.Snapshot() == settings.ReplayPanes,
-            "ファイルから読み込んだタブ配置を復元できません。");
+        SetReplayVisible(false);
+        CheckCaptureSmoke(ReferenceEquals(_liveGraphHost.Child, _graphPane) && _livePaneDock.IsShown("Graph") &&
+            !_packetReplay.PaneDock.IsShown("Graph"), "再生で閉じた図がライブ表示に影響しました。");
+
+        await VerifyLivePaneDockForSmoke();
+        SetReplayVisible(true);
+        CheckCaptureSmoke(!_packetReplay.PaneDock.IsShown("Graph") &&
+            _packetReplay.PacketIndex == selected, "画面を切り替えると図または再生位置が戻ってしまいます。");
+        OpenPaneForSmoke(FindReplayControl<Button>("MapReplayShowPanes"), "MapReplayShowPaneGraph");
+        CheckCaptureSmoke(_packetReplay.PaneDock.IsShown("Graph"), "表示メニューから図を戻せません。");
 
         FindReplayControl<Button>("MapReplayResetPanes").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForReplayDockVisual("MapReplayPacketList");
         CheckCaptureSmoke(FindReplayControl<ListBox>("MapReplayPacketList").SelectedIndex == selected &&
-            CommunicationMapSettings.Load(OrganizationPath).ReplayPanes == new MapReplayPaneLayout(),
-            "初期化で既定値またはパケットの選択が失われました。");
+            _packetReplay.PaneDock.IsShown("Graph"), "初期化で図またはパケットの選択が失われました。");
+    }
+
+    private async Task VerifyLivePaneDockForSmoke()
+    {
+        var surface = FindMapDockControl<DockControl>("MapLivePaneDock");
+        await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Loaded);
+        FindMapDockControl<Button>("MapLivePaneDockCloseInspector").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        CheckCaptureSmoke(!_livePaneDock.IsShown("Inspector") &&
+            _livePaneDock.IsShown("Processes"), "ライブのインスペクターを独立して閉じられません。");
+        var settings = CommunicationMapSettings.Load(OrganizationPath);
+        CheckCaptureSmoke(settings.LiveWorkspace?.Contains("Inspector") == false,
+            "ライブで閉じたパネルが設定に残りません。");
+
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapLiveShowPanes"), "MapLiveShowPaneInspector");
+        CheckCaptureSmoke(_livePaneDock.IsShown("Inspector"), "表示メニューからインスペクターを戻せません。");
+
+        foreach (string id in new[] { "Processes", "Graph", "Inspector", TimelinePane })
+        {
+            var tool = FindDockToolOwner(surface.Layout!, id).VisibleDockables!.Single();
+            surface.Factory!.CloseDockable(tool);
+        }
+        CheckCaptureSmoke(_livePaneDock.Snapshot().IsEmpty, "全部のパネルを閉じられません。");
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapLiveShowPanes"), "MapLiveShowPaneGraph");
+        CheckCaptureSmoke(_livePaneDock.IsShown("Graph"), "空のライブ画面から図を復元できません。");
+        FindMapDockControl<Button>("MapLiveResetPanes").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Yield();
+        CheckCaptureSmoke(_livePaneDock.IsShown("Graph") && _livePaneDock.IsShown("Inspector") &&
+            _livePaneDock.IsShown("Processes") && _livePaneDock.IsShown(TimelinePane), "ライブの既定配置へ戻せません。");
+    }
+
+    private T FindMapDockControl<T>(string id) where T : Control => this.GetVisualDescendants().OfType<T>()
+        .First(child => AutomationProperties.GetAutomationId(child) == id);
+
+    private static void OpenPaneForSmoke(Button menuButton, string id)
+    {
+        var menu = (Flyout)menuButton.Flyout!;
+        menu.ShowAt(menuButton);
+        var open = ((StackPanel)menu.Content!).Children.OfType<Button>()
+            .Single(child => AutomationProperties.GetAutomationId(child) == id);
+        CheckCaptureSmoke(open.IsEnabled, "閉じたパネルの表示ボタンが無効です。");
+        open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private static bool HasDockTabs(MapPaneNode root, string first, string second) =>
+        (root.Panes.Contains(first) && root.Panes.Contains(second)) ||
+        root.Children.Any(branch => HasDockTabs(branch, first, second));
+
+    private static IToolDock FindDockToolOwner(IDock root, string id)
+    {
+        return EnumerateDockTree(root).OfType<IToolDock>()
+            .Single(dock => dock.VisibleDockables?.Any(tool => tool.Id == id) == true);
+    }
+
+    private static IEnumerable<IDock> EnumerateDockTree(IDock root)
+    {
+        yield return root;
+        foreach (var child in root.VisibleDockables?.OfType<IDock>() ?? [])
+        {
+            foreach (var branch in EnumerateDockTree(child))
+            {
+                yield return branch;
+            }
+        }
     }
 
     /// @brief Dock が次の描画フレームで部品を作るため、目的の部品が見えるまで待つ。
