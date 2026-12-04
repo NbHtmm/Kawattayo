@@ -11,7 +11,6 @@ internal sealed record MapReplayPacketFile(string Path, MapReplayEtlOwners.Packe
 internal static class MapReplaySupportImport
 {
     private const int MaxFiles = 128;
-    private const string LegacyWfpFileName = "packets-wfp.etl"; //!< 旧試用版がこの名前で保存した原本を識別する。
     private const long MaxConversionBytes = 512L * 1024 * 1024;
 
     internal static MapReplayCaptureFolder[] Discover(IReadOnlyList<string> locations,
@@ -118,7 +117,7 @@ internal static class MapReplaySupportImport
                 }
                 // アプリの既定名で保存しても、採取結果に既知のパケットイベントがなければ区別する。
                 else if (data.Packets == MapReplayEtlOwners.PacketKind.None &&
-                    Path.GetFileName(path).Equals(LegacyWfpFileName, StringComparison.OrdinalIgnoreCase))
+                    Path.GetFileName(path).Equals(MapWfpCapture.FileName, StringComparison.OrdinalIgnoreCase))
                 {
                     warnings.Add($"{Path.GetFileName(path)}: 再生できるパケットイベントが見つかりません。");
                 }

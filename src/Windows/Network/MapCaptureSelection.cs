@@ -2,7 +2,7 @@ using System.ComponentModel;
 
 namespace ShareFileWatch;
 
-internal enum MapCaptureMethod { Netsh, Pktmon, Npcap, None }
+internal enum MapCaptureMethod { Netsh, Pktmon, Wfp, Npcap, None }
 internal enum MapOwnerCapture { None, Netsh, Logman }
 
 /// @brief パケットとEXE照合用イベントの指定。netsh 同士はひとつの ETL にまとめる。
@@ -31,6 +31,7 @@ internal static class MapCaptureSelection
     {
         MapCaptureMethod.Netsh => "netsh trace",
         MapCaptureMethod.Pktmon => "Pktmon",
+        MapCaptureMethod.Wfp => "Windows WFP（localhost）",
         MapCaptureMethod.Npcap => "Npcap（localhost）",
         MapCaptureMethod.None => "取得しない",
         _ => throw new ArgumentOutOfRangeException(nameof(method))
@@ -99,6 +100,7 @@ internal static class MapCaptureSelection
         MapCaptureMethod.Netsh => await MapCommandCapture.StartNetsh(runner, directory, options, owners: false).ConfigureAwait(false),
         MapCaptureMethod.Pktmon => await TrialPacketCapture.Start(runner, directory,
             CancellationToken.None, options, recordOwners: false).ConfigureAwait(false),
+        MapCaptureMethod.Wfp => await MapWfpCapture.Start(runner, directory, options, owners: false).ConfigureAwait(false),
         MapCaptureMethod.Npcap => await MapNpcapCapture.Start(directory, options).ConfigureAwait(false),
         _ => throw new ArgumentOutOfRangeException(nameof(method))
     };

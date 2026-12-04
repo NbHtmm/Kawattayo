@@ -337,6 +337,7 @@ internal sealed partial class CommunicationMapWindow
         }
         return method switch
         {
+            MapCaptureMethod.Wfp => "WFP の ETL 原本を保存しました。この形式のパケット再生には未対応です。",
             MapCaptureMethod.Npcap => "ループバックの PCAP 原本を保存しました。",
             MapCaptureMethod.None => "イベントの ETL を保存しました。パケット本文はありません。",
             _ => "ETL 原本を保存しました。"
