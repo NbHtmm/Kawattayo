@@ -46,7 +46,7 @@ internal sealed partial class DesktopWindow
         try
         {
             AppLog.Info("traffic_lab.open");
-            _trafficLab.Open(error => Dispatcher.UIThread.Post(() => ShowTrafficLabError(error)));
+            _trafficLab.Open(__state.TrafficNodeExecutable, error => Dispatcher.UIThread.Post(() => ShowTrafficLabError(error)));
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {

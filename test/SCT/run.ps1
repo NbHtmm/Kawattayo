@@ -154,7 +154,12 @@ try {
             if ($native) {
                 Assert-SctLightweightSimulatorMenu $package (Join-Path $out 'SCT-MAP-014')
             } else {
-                Invoke-SctEmbeddedTrafficLab $gui (Join-Path $out 'SCT-MAP-014')
+                $nodePackage = $env:KAWATTAYO_SCT_TRAFFIC_NODE_PACKAGE
+                if (!$nodePackage) {
+                    $nodePackage = Join-Path $out 'TrafficNode_Windows_x64.zip'
+                    & (Join-Path $repo 'tool/package-traffic-node.ps1') -OutputPath $nodePackage | Out-Host
+                }
+                Invoke-SctEmbeddedTrafficLab $gui (Join-Path $out 'SCT-MAP-014') (Resolve-Path -LiteralPath $nodePackage).Path
             }
         }
         Invoke-Case 'SCT-GUI-001' {

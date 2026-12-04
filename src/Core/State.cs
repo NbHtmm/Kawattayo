@@ -289,6 +289,7 @@ internal sealed class AppState
     public bool CollectorRecursive { get; set; } = true;
     public string CollectorExclusions { get; set; } = "";
     public string WinMergeExecutable { get; set; } = ""; //!< 外部比較ツールとして明示的に選んだローカル実行ファイル。
+    public string TrafficNodeExecutable { get; set; } = ""; //!< 別途導入した通信模擬ノードの実行ファイル。
     public bool LowServerLoad { get; set; } = true;
     public bool WatchDirectoryTime { get; set; }
     public bool NotifyDeleted { get; set; }

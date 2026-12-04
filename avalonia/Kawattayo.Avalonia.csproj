@@ -14,21 +14,17 @@
   <PropertyGroup Condition="'$(KawattayoSmoke)' == 'true'">
     <DefineConstants>$(DefineConstants);KAWATTAYO_SMOKE</DefineConstants>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(KawattayoTrafficLabWorker)' != ''">
+  <PropertyGroup Condition="'$(KawattayoTrafficLab)' == 'true'">
     <DefineConstants>$(DefineConstants);KAWATTAYO_TRAFFICLAB</DefineConstants>
     <!-- 非トリミングの通信模擬版では、既存エディターのルール・翻訳用 JSON がリフレクションを使う。 -->
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
-  <ItemGroup Condition="'$(KawattayoTrafficLabWorker)' != ''">
+  <ItemGroup Condition="'$(KawattayoTrafficLab)' == 'true'">
     <ProjectReference Include="../src/TrafficLab/src/Embedded/TrafficLab.Embedded.csproj" />
-    <Content Include="$(KawattayoTrafficLabWorker)" Link="TrafficNode.exe" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
-    <EmbeddedResource Include="../src/TrafficLab/licenses/SharpSnmpLib-MIT.txt" LogicalName="Kawattayo.Licenses.80 SharpSnmpLib — MIT" />
     <EmbeddedResource Include="../src/TrafficLab/licenses/dotnet-windowsdesktop-LICENSE.txt" LogicalName="Kawattayo.Licenses.81 .NET Windows Desktop — MIT" />
-    <EmbeddedResource Include="../src/TrafficLab/licenses/dotnet-nativeaot-NOTICES.txt" LogicalName="Kawattayo.Licenses.82 模擬ノード — 第三者通知" />
   </ItemGroup>
-  <Target Name="ValidateEmbeddedTrafficLab" BeforeTargets="PrepareForBuild" Condition="'$(KawattayoTrafficLabWorker)' != ''">
+  <Target Name="ValidateEmbeddedTrafficLab" BeforeTargets="PrepareForBuild" Condition="'$(KawattayoTrafficLab)' == 'true'">
     <Error Condition="'$(PublishAot)' == 'true' or '$(PublishTrimmed)' == 'true'" Text="Embedded TrafficLab uses WinForms and must be published without AOT or trimming." />
-    <Error Condition="!Exists('$(KawattayoTrafficLabWorker)')" Text="The embedded TrafficLab node worker was not built." />
   </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia.Win32" Version="12.1.4" />
@@ -60,10 +56,9 @@
     <Message Importance="high" Text="Executable: $(KawattayoBin)/かわったよ.exe" />
   </Target>
   <Target Name="CopyEmbeddedExeToBin" AfterTargets="Publish" Condition="'$(KawattayoCopyEmbeddedToBin)' == 'true'">
-    <Error Condition="'$(KawattayoTrafficLabWorker)' == '' or '$(PublishSingleFile)' != 'true' or '$(KawattayoSmoke)' == 'true'"
+    <Error Condition="'$(KawattayoTrafficLab)' != 'true' or '$(PublishSingleFile)' != 'true' or '$(KawattayoSmoke)' == 'true'"
            Text="The embedded portable folder requires a non-test single-file build." />
     <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFiles="$(MSBuildProjectDirectory)/../bin/かわったよ.exe" />
-    <Copy SourceFiles="$(KawattayoTrafficLabWorker)" DestinationFiles="$(MSBuildProjectDirectory)/../bin/TrafficNode.exe" />
     <Message Importance="high" Text="Executable: $(MSBuildProjectDirectory)/../bin/かわったよ.exe" />
   </Target>
   <Import Project="EmbeddedLicenses.targets" />

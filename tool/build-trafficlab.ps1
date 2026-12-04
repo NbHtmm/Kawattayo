@@ -12,10 +12,7 @@ $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPath
 
 dotnet publish (Join-Path $source 'src/Desktop/TrafficLab.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -o $desktop | Out-Host
 if ($LASTEXITCODE) { throw 'TrafficLab launcher publish failed.' }
-dotnet publish (Join-Path $source 'src/NodeDesktop/TrafficNode.Desktop.csproj') -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:PublishTrimmed=false `
-    -p:IncludeNativeLibrariesForSelfExtract=true -p:KawattayoLocalRestore=true -p:DebugType=None -o $worker | Out-Host
-if ($LASTEXITCODE) { throw 'TrafficNode publish failed.' }
+& (Join-Path $PSScriptRoot 'publish-traffic-node.ps1') -OutputDirectory $worker
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
 $licenses = Join-Path $OutputDirectory 'licenses'
 [void][IO.Directory]::CreateDirectory($licenses)

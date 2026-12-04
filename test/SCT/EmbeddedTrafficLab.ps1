@@ -52,13 +52,17 @@ public static class SctTrafficLabButtonNative
 }
 
 # 本体と配布用ノードを別フォルダーに置き、公開のツールメニューから通しで操作する。
-function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
+function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work, [string]$NodePackage) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     [void][IO.Directory]::CreateDirectory($Work)
     $fixture = Join-Path $Work 'かわったよ.exe'
     Copy-Item -LiteralPath $Executable -Destination $fixture
-    $workerPath = Join-Path $Work 'TrafficNode.exe'
-    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Executable) 'TrafficNode.exe') -Destination $workerPath
+    if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Executable) 'TrafficNode.exe')) {
+        throw 'TrafficNode must not ship inside the Kawattayo package.'
+    }
+    $installation = Join-Path $Work '別インストール'
+    [IO.Compression.ZipFile]::ExtractToDirectory($NodePackage, $installation)
+    $workerPath = Join-Path $installation 'TrafficNode.exe'
     [IO.File]::WriteAllText((Join-Path $Work 'settings.json'),
         '{"Version":1,"KeepInTray":false,"Items":[],"DarkMode":true}')
     $process = Start-SctUnreadApp $fixture
@@ -70,6 +74,26 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
             Invoke-SctUiButton $monitor 'ツール ▾'
             Invoke-TrialMenuItem $process.Id '通信模擬'
         }
+        & $open
+        $missing = Wait-SctUi 'unregistered node is not launched' { Get-SctOwnedWindow $process.Id '通信模擬' }
+        if (!(Get-SctUiLabel $missing '先に「共通設定 → 外部プログラム連携 → TrafficNode」で実行ファイルを登録してください。')) {
+            throw 'The application did not explain how to link the separately installed node.'
+        }
+        Invoke-SctUiButton $missing '閉じる'
+        $common = Open-SctCommonSettings $monitor $process
+        $integration = Get-SctUiLabel $common '外部プログラム連携'
+        $integration.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        [void](Wait-SctUi 'external node integration options' { Get-SctUiLabel $common 'GitHubからダウンロード' })
+        if (!(Get-SctUiLabel $common 'GitHub Releases')) { throw 'The release page link is missing.' }
+        Set-SctCollectorText $common 'TrafficNode実行ファイルのパス' $workerPath
+        Invoke-SctUiButton $common 'TrafficNode設定を保存'
+        [void](Wait-SctUi 'node integration saved' {
+            try {
+                $saved = [IO.File]::ReadAllText((Join-Path $Work 'settings.json')) | ConvertFrom-Json
+                if ($saved.TrafficNodeExecutable -eq $workerPath) { $saved }
+            } catch { }
+        })
+        $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         & $open
         $simulator = Wait-SctUi 'same-process simulator' { Get-SctOwnedWindow $process.Id $title }
         if ($simulator.Current.ProcessId -ne $process.Id) {
@@ -85,7 +109,22 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         [void](Wait-SctUi 'internal node workers running' { Get-SctUiLabel $simulator '●  セッション稼働中' })
         $nodes = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='TrafficNode.exe'")
         if ($nodes.Count -ne 3 -or @($nodes | Where-Object { $_.ExecutablePath -ne $workerPath }).Count) {
-            throw 'The sample should start all three nodes from the original companion EXE.'
+            throw 'The sample should start all three nodes from the registered EXE.'
+        }
+        $profileRoot = Join-Path $Work 'traffic-node-sessions'
+        $profiles = @(Get-ChildItem -LiteralPath $profileRoot -Recurse -File)
+        if ($profiles.Count -ne 3 -or @($profiles | Where-Object Name -ne 'node.json').Count) {
+            throw 'Each running node must have its own settings folder and no copied EXE.'
+        }
+        foreach ($profileFile in $profiles) {
+            if (@($nodes | Where-Object { $_.CommandLine.Contains('--config-dir') -and $_.CommandLine.Contains($profileFile.DirectoryName) }).Count -ne 1) {
+                throw 'The shared executable did not receive exactly one distinct folder per running node.'
+            }
+        }
+        $nodeProfiles = @($profiles | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json })
+        $senderProfile = $nodeProfiles | Where-Object Name -eq '送信側 A'
+        if ($senderProfile.Destinations.Count -ne 2 -or @($senderProfile.Destinations | Where-Object Port -le 0).Count) {
+            throw 'Live node.json did not contain resolved destinations.'
         }
         Save-SctMapWindow $simulator $process.Id (Join-Path $Work 'embedded-trafficlab.png')
         $portableZip = Join-Path $Work 'portable-node.zip'
@@ -108,6 +147,7 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
                 throw "The isolated test node did not exit: $($worker.ProcessId)."
             }
         }
+        if (@(Get-ChildItem -LiteralPath $profileRoot).Count -ne 0) { throw 'Stopping the session left its generated settings behind.' }
         & $open
         $reopened = Wait-SctUi 'same-process simulator reopens' { Get-SctOwnedWindow $process.Id $title }
         Invoke-SctTrafficLabDialogButton $reopened '開く…' $process.Id
@@ -178,7 +218,7 @@ function Invoke-SctEmbeddedTrafficLab([string]$Executable, [string]$Work) {
         Assert-SctNodeControl (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-test')
         Assert-SctNodeControlScenario (Join-Path $standalone 'TrafficNode.exe') (Join-Path $Work 'pipe-scenario')
         [IO.File]::WriteAllText((Join-Path $Work 'observations.txt'),
-            'PASS: shared companion, three independent processes, ZIP export and reload, pause/resume, and file-only TCP/UDP sequence replay.')
+            'PASS: independently installed EXE; distinct runtime JSON folders; ZIP export, reload, pause/resume and TCP/UDP sequence continuity.')
     } finally {
         if ($nodeHostPid) {
             $lastHost = Get-Process -Id $nodeHostPid -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'TrafficNode'

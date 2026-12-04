@@ -147,7 +147,15 @@ namespace TrafficLab
         {
             var launch = new ProcessStartInfo(workerPath) { UseShellExecute = false, CreateNoWindow = true };
             launch.ArgumentList.Add("--gui");
-            launch.ArgumentList.Add(Path.GetFullPath(profile));
+            if (string.Equals(Path.GetFileName(profile), NodeConfiguration.FileName, StringComparison.OrdinalIgnoreCase))
+            {
+                launch.ArgumentList.Add("--config-dir");
+                launch.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(profile)));
+            }
+            else
+            {
+                launch.ArgumentList.Add(Path.GetFullPath(profile));
+            }
             using var child = Process.Start(launch);
             if (child == null)
             {

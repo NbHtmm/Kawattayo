@@ -12,7 +12,7 @@
       Exclude="../Desktop/Program.cs;../Desktop/*Tests.cs;../Desktop/WarehouseDemo.cs;../Desktop/TranslationScreenshots.cs" />
     <ProjectReference Include="../Core/TrafficLab.Core.csproj" />
     <InternalsVisibleTo Include="TrafficNode" />
-    <EmbeddedResource Include="../../../../docs/traffic-node.md" LogicalName="TrafficLab.NodeBundle.guide" />
+    <EmbeddedResource Include="../../../../docs/traffic-node-standalone.md" LogicalName="TrafficLab.NodeBundle.guide" />
     <EmbeddedResource Include="../../../../LICENSE" LogicalName="TrafficLab.NodeBundle.kawattayo" />
     <EmbeddedResource Include="../../licenses/SharpSnmpLib-MIT.txt;../../licenses/dotnet-runtime-LICENSE.txt;../../licenses/dotnet-runtime-NOTICES.txt;../../licenses/dotnet-windowsdesktop-LICENSE.txt"
       LogicalName="TrafficLab.NodeBundle.%(Filename)%(Extension)" />

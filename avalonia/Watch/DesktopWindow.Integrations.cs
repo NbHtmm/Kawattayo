@@ -44,6 +44,10 @@ internal sealed partial class DesktopWindow
                 targets, hooks, info),
             BuildLauncherOptions(owner)
         }};
+        if (TrafficLabIntegration.Available)
+        {
+            body.Children.Add(BuildTrafficNodeOptions(owner));
+        }
         body.AttachedToVisualTree += (_, _) => RefreshIntegrationTargets(targets, hooks, info);
         return new ScrollViewer { Content = body };
     }

@@ -37,7 +37,7 @@ namespace TrafficLab
             Console.WriteLine(kind + " " + protocol + " " + Format.Num(port) + " " + Convert.ToBase64String(data));
         }
 
-        public static int Run(int port, string kind, bool rawTcp, NodeConfiguration config = null, bool controlled = false, string configPath = null)
+        public static int Run(int port, string kind, bool rawTcp, NodeConfiguration config = null, bool controlled = false, string configPath = null, bool preparing = false)
         {
             Console.InputEncoding = Format.Utf8;
             Console.OutputEncoding = Format.Utf8;
@@ -59,16 +59,36 @@ namespace TrafficLab
                 {
                     udp.ExclusiveAddressUse = true;
                     udp.Client.Bind(new IPEndPoint(bindAddress, config?.PortFor("UDP") ?? port));
+                    Console.WriteLine("READY " + (tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port) + " " + ((IPEndPoint)udp.Client.LocalEndPoint).Port);
+                    // 自動割当の番号はソケットを保持したまま通知し、確定した設定をその場で再読込する。
+                    if (preparing)
+                    {
+                        string command = Console.ReadLine();
+                        if (command == null)
+                        {
+                            return 0;
+                        }
+                        if (command != "LOAD_PROFILE")
+                        {
+                            throw new InvalidDataException("実行用の設定が確定していません。");
+                        }
+                        var resolved = NodeConfiguration.Load(configPath);
+                        if (resolved.Kind != kind || resolved.RawTcp != rawTcp || resolved.ListenAddress != config.ListenAddress ||
+                            resolved.PortFor("TCP") != config.PortFor("TCP") || resolved.PortFor("UDP") != config.PortFor("UDP"))
+                        {
+                            throw new InvalidDataException("待ち受け設定が準備中に変更されました。");
+                        }
+                        config = resolved;
+                    }
                     if (tcp != null) Start(() => ReceiveTcp(tcp, rt, rawTcp, scripted));
                     Start(() => ReceiveUdp(udp, rt, kind));
-                    Console.WriteLine("READY " + (tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port) + " " + ((IPEndPoint)udp.Client.LocalEndPoint).Port);
                     var destinations = new List<NodeDestination>();
                     var control = new NodeRuntimeControl(rt, kind, bindAddress, tcp == null ? 0 : ((IPEndPoint)tcp.LocalEndpoint).Port,
                         ((IPEndPoint)udp.Client.LocalEndPoint).Port, config, configPath, destinations);
                     var routes = new HashSet<string>();
                     // 設定で初期状態を作り、GUI管理時だけ同じ操作を標準入力で受け付ける。
                     var commands = config?.SetupCommands().Append(
-                        NodeConfiguration.SetCommand(kind, config.IntervalMs, config.Data, false, -1));
+                        NodeConfiguration.SetCommand(kind, config.IntervalMs, config.Data, preparing, -1));
                     using var initial = commands?.GetEnumerator();
                     bool apiActive = false;
                     string ReadCommand()

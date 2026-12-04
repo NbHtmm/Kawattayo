@@ -18,17 +18,19 @@ internal static class WorkerMain
             (args[1] == "Traffic" || Format.Service(args[1]) || Format.Scripted(args[1])) && args[2] is "raw" or "framed")
             return Worker.Run(port, args[1], args[2] == "raw");
 
-        bool controlled = args.Length == 3 && args[2] == "--control-stdin";
-        if (args.Length != 0 && ((args.Length != 2 && !controlled) || args[0] != "--config"))
+        bool preparing = args is ["--config-dir", _, "--control-stdin", "--prepare"];
+        bool controlled = preparing || (args.Length == 3 && args[2] == "--control-stdin");
+        if (args.Length != 0 && !preparing && ((args.Length != 2 && !controlled) || args[0] is not ("--config" or "--config-dir")))
         {
             Console.Error.WriteLine("使い方: TrafficNode.exe [--config <node.json>] [--control-stdin]");
             return 2;
         }
         try
         {
-            var path = args.Length == 0 ? Path.Combine(AppContext.BaseDirectory, "node.json") : args[1];
-            var config = NodeConfiguration.Load(path);
-            return Worker.Run(config.ListenPort, config.Kind, config.RawTcp, config, controlled, Path.GetFullPath(path));
+            var path = args.Length == 0 ? NodeConfiguration.InDirectory(AppContext.BaseDirectory)
+                : args[0] == "--config-dir" ? NodeConfiguration.InDirectory(args[1]) : Path.GetFullPath(args[1]);
+            var config = NodeConfiguration.Load(path, preparing);
+            return Worker.Run(config.ListenPort, config.Kind, config.RawTcp, config, controlled, path, preparing);
         }
         catch (Exception ex)
         {

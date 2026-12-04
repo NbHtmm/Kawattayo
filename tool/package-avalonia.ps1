@@ -1,4 +1,4 @@
-# Windows x64 配布 ZIP。標準は通信模擬を内蔵。軽量な Native AOT は明示指定。
+﻿# Windows x64 配布 ZIP。標準は通信模擬を内蔵。軽量な Native AOT は明示指定。
 param(
     [string]$PublishDirectory,
     [string]$CliPublishDirectory,
@@ -64,7 +64,7 @@ try {
         $target = Join-Path $docs $name
         $text = ([IO.File]::ReadAllText($source)).Replace('../tool/support-capture/README.md', 'support-capture/README.md')
         if ($NativeAot -and $name -eq 'QUICKSTART.md') {
-            $text = $text.Replace('通信模擬を使う場合は `TrafficNode.exe` も同じフォルダに置いてください。[模擬ノードを別 PC で実行する手順](traffic-node.md)も参照してください。', '')
+            $text = $text.Replace('通信模擬を使う場合は、別配布の `TrafficNode.exe` を「共通設定 → 外部プログラム連携」で登録します。[模擬ノードを別 PC で実行する手順](traffic-node.md)も参照してください。', '')
         }
         [IO.File]::WriteAllText($target, $text)
         return $target
@@ -102,10 +102,9 @@ try {
         }
         $entries['licenses/dotnet-AOT-NOTICES.txt'] = Find-PackageFile 'runtime.win-x64.Microsoft.DotNet.ILCompiler' 'THIRD-PARTY-NOTICES.TXT'
     } else {
-        foreach ($name in 'dotnet-runtime-NOTICES.txt','dotnet-windowsdesktop-LICENSE.txt','dotnet-nativeaot-NOTICES.txt','SharpSnmpLib-MIT.txt') {
+        foreach ($name in 'dotnet-runtime-NOTICES.txt','dotnet-windowsdesktop-LICENSE.txt') {
             $entries["licenses/$name"] = Join-Path $root "src/TrafficLab/licenses/$name"
         }
-        $entries['TrafficNode.exe'] = Join-Path $PublishDirectory 'TrafficNode.exe'
         $entries['traffic-node.md'] = Join-Path $root 'docs/traffic-node.md'
         $entries['通信模擬-プロトコル仕様.md'] = Join-Path $root 'src/TrafficLab/PROTOCOL-JSON.md'
     }
@@ -136,7 +135,7 @@ try {
             $bin = Join-Path $root "bin"
             [void][IO.Directory]::CreateDirectory($bin)
             foreach ($name in $entries.Keys) {
-                if ($name -like "tools/TrafficLab/*" -or $name -like "*.dll" -or $name -like "*.exe") {
+                if ($name -like "*.dll" -or $name -like "*.exe") {
                     $destination = Join-Path $bin $name
                     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
                     Copy-Item -LiteralPath $entries[$name] -Destination $destination -Force

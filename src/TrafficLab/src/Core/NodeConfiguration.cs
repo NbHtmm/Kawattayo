@@ -23,6 +23,10 @@ internal sealed class NodeDestination
 /// @brief このファイルだけで起動に必要な設定とメッセージ定義・シーケンスを完結させる。
 internal sealed class NodeConfiguration
 {
+    internal const string FileName = "node.json";
+
+    internal static string InDirectory(string directory) => Path.Combine(Path.GetFullPath(directory), FileName);
+
     public int Version { get; set; }
     public string Name { get; set; }
     public string Kind { get; set; }
@@ -86,7 +90,7 @@ internal sealed class NodeConfiguration
 
     internal int PortFor(string protocol) => (protocol == "TCP" ? TcpListenPort : UdpListenPort) ?? ListenPort;
 
-    internal void Validate()
+    internal void Validate(bool preparing = false)
     {
         if (Version != 1 || !Format.ValidKind(Kind) || Kind == "External" || ListenPort is < 0 or > 65535 ||
             TcpListenPort is < 0 or > 65535 || UdpListenPort is < 0 or > 65535 ||
@@ -96,7 +100,7 @@ internal sealed class NodeConfiguration
         Address(ListenAddress);
         Format.CheckNode(ToNode());
         var automatic = Destinations.Where(d => d?.ManualOnly != true).ToArray();
-        if (Kind == "Relay" && (automatic.Length == 0 || automatic.GroupBy(x => x?.Protocol).Any(g => g.Count() > 1)))
+        if (Kind == "Relay" && ((!preparing && automatic.Length == 0) || automatic.GroupBy(x => x?.Protocol).Any(g => g.Count() > 1)))
             throw new InvalidDataException("中継先を TCP・UDP ごとに 1 か所まで指定してください。");
         var distinct = new HashSet<(string, string, int)>();
         foreach (var dest in Destinations)
@@ -150,15 +154,15 @@ internal sealed class NodeConfiguration
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     });
 
-    internal string ToJson()
+    internal string ToJson(bool preparing = false)
     {
-        Validate();
+        Validate(preparing);
         return JsonSerializer.Serialize(this, Json.NodeConfiguration);
     }
 
-    internal void Save(string path)
+    internal void Save(string path, bool preparing = false)
     {
-        string json = ToJson();
+        string json = ToJson(preparing);
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -170,14 +174,14 @@ internal sealed class NodeConfiguration
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 
-    internal static NodeConfiguration Load(string path)
+    internal static NodeConfiguration Load(string path, bool preparing = false)
     {
         using var file = File.OpenRead(path);
         if (file.Length > 524288) throw new InvalidDataException("ノード設定は 512 KB 以下にしてください。");
         using var reader = new StreamReader(file, Format.Utf8);
         var config = JsonSerializer.Deserialize(reader.ReadToEnd(), Json.NodeConfiguration)
             ?? throw new InvalidDataException("ノード設定が空です。");
-        config.Validate();
+        config.Validate(preparing);
         return config;
     }
 }

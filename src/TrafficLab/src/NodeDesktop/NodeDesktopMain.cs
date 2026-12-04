@@ -18,18 +18,18 @@ internal static class NodeDesktopMain
     {
         // 既存ランチャーの管理下では、従来の標準入出力プロトコルを変えない。
         if (args.Length == 3 && (int.TryParse(args[0], out _) || args[2] == "--control-stdin") ||
-            args is ["--headless", ..] or ["--help"] or ["-h"])
+            args is ["--config-dir", _, "--control-stdin", "--prepare"] or ["--headless", ..] or ["--help"] or ["-h"])
         {
             AttachParentConsole();
             if (args is ["--help"] or ["-h"])
             {
-                Console.WriteLine("TrafficNode.exe [--gui [node.json] | --nogui [--config node.json]]");
+                Console.WriteLine("TrafficNode.exe [--gui [node.json] | --nogui] [--config-dir <folder>]");
                 return 0;
             }
             return WorkerMain.Main(args[0] == "--headless" ? args.Skip(1).ToArray() : args);
         }
 
-        bool withoutGui = args is ["--nogui", ..] or ["--config", ..];
+        bool withoutGui = args is ["--nogui", ..] or ["--config", ..] or ["--config-dir", ..];
         try
         {
             ApplicationConfiguration.Initialize();
@@ -64,7 +64,10 @@ internal static class NodeDesktopMain
             ["--gui", var filename] => filename,
             ["--config", var filename] => filename,
             ["--nogui", "--config", var filename] => filename,
-            _ => throw new ArgumentException("使い方: TrafficNode.exe [--gui [node.json] | --nogui [--config node.json]]")
+            ["--config-dir", var directory] => NodeConfiguration.InDirectory(directory),
+            ["--nogui", "--config-dir", var directory] => NodeConfiguration.InDirectory(directory),
+            ["--gui", "--config-dir", var directory] => NodeConfiguration.InDirectory(directory),
+            _ => throw new ArgumentException("使い方: TrafficNode.exe [--gui [node.json] | --nogui] [--config-dir <folder>]")
         };
         profile = Path.GetFullPath(selected ?? Path.Combine(AppContext.BaseDirectory, "node.json"));
         if (selected != null || withoutGui || File.Exists(profile))

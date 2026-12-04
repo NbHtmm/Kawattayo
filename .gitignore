@@ -26,6 +26,7 @@ logs/
 trial-packet-work/
 
 traffic-definitions/
+traffic-node-sessions/
 *.tlcapture.json
 
 .kawattayo-cache/

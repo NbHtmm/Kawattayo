@@ -35,11 +35,18 @@ namespace TrafficLab
         private readonly ConcurrentDictionary<int, TaskCompletionSource<NodeControlResponse>> controlRequests = new();
         private readonly bool scripted;
 
-        public Peer(int id, string path, int port, string kind, bool rawTcp, Action<TrafficEvent> emit)
-            : this(id, path, kind, emit, [Format.Num(port), kind, rawTcp ? "raw" : "framed"]) { }
+        internal Peer(int id, string path, string configurationDirectory, string kind, Action<TrafficEvent> emit)
+            : this(id, path, kind, emit, ["--config-dir", configurationDirectory, "--control-stdin", "--prepare"]) { }
 
         internal Peer(string path, string configPath, string kind, Action<TrafficEvent> emit)
-            : this(1, path, kind, emit, ["--config", configPath, "--control-stdin"]) { }
+            : this(1, path, kind, emit, ConfigurationArguments(configPath)) { }
+
+        private static string[] ConfigurationArguments(string configPath)
+        {
+            return string.Equals(System.IO.Path.GetFileName(configPath), NodeConfiguration.FileName, StringComparison.OrdinalIgnoreCase)
+                ? ["--config-dir", System.IO.Path.GetDirectoryName(configPath) ?? ".", "--control-stdin"]
+                : ["--config", configPath, "--control-stdin"];
+        }
 
         private Peer(int id, string path, string kind, Action<TrafficEvent> emit, string[] arguments)
         {
@@ -193,7 +200,8 @@ namespace TrafficLab
     {
         public readonly ConcurrentQueue<TrafficEvent> Events = new ConcurrentQueue<TrafficEvent>();
         public readonly Dictionary<int, Peer> Peers = new Dictionary<int, Peer>();
-         private readonly string workerPath;
+        private readonly string workerPath;
+        private readonly NodeSessionProfiles _profiles;
         private bool disposed;
         private int queued;
         public int Dropped;
@@ -201,7 +209,7 @@ namespace TrafficLab
         public Session(string templatePath)
         {
             workerPath = Path.GetFullPath(templatePath);
-
+            _profiles = new NodeSessionProfiles(AppContext.BaseDirectory);
         }
 
         private void Emit(TrafficEvent e)
@@ -222,14 +230,19 @@ namespace TrafficLab
             topology.Validate(true);
             var managed = topology.Nodes.Where(n => n.Kind != "External").ToArray();
             if (managed.Length == 0) throw new InvalidOperationException("先に模擬ノードを追加してください。");
-            var externalIds = new HashSet<int>(topology.Nodes.Where(n => n.Kind == "External").Select(n => n.Id));
-            var rawReceivers = new HashSet<int>(managed.Where(n => NodeConfiguration.UsesRawTcp(topology, n)).Select(n => n.Id));
-            if (!File.Exists(workerPath)) throw new FileNotFoundException("同じフォルダーに TrafficNode.exe が必要です。");
-            foreach (var n in managed)
+            if (!File.Exists(workerPath))
+            {
+                throw new FileNotFoundException("登録済みの TrafficNode.exe が見つかりません。", workerPath);
+            }
+            var folders = new Dictionary<int, string>();
+            foreach (var node in managed)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var peer = new Peer(n.Id, workerPath, n.Port, n.Kind, rawReceivers.Contains(n.Id), Emit);
-                Peers.Add(n.Id, peer);
+                var draft = NodeConfiguration.FromNode(node, NodeConfiguration.UsesRawTcp(topology, node));
+                string folder = _profiles.Create(node.Id, draft);
+                folders.Add(node.Id, folder);
+                var peer = new Peer(node.Id, workerPath, folder, node.Kind, Emit);
+                Peers.Add(node.Id, peer);
                 peer.Start();
             }
             var ready = Task.WhenAll(Peers.Values.Select(p => p.Ready.Task));
@@ -242,24 +255,31 @@ namespace TrafficLab
             }
             await ready.ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            // ポートの自動割り当てが確定してから、単体版と同じ設定手順を送る。
-            foreach (var n in managed)
+            // 全ソケットのポートが決まってから、書き出しと同じ形式で接続先を確定する。
+            foreach (var node in managed)
             {
-                var config = NodeConfiguration.FromNode(n, rawReceivers.Contains(n.Id));
-                foreach (var link in topology.Links.Where(l => l.From == n.Id))
-                {
-                    var dest = topology.Nodes.Find(candidate => candidate.Id == link.To);
-                    config.Destinations.Add(NodeConfiguration.ToDestination(link.Protocol, dest, ResolvePort(dest, link.Protocol),
-                        externalIds.Contains(dest.Id) || rawReceivers.Contains(dest.Id)));
-                }
-                foreach (var command in config.SetupCommands()) Peers[n.Id].Command(command);
-                if (Format.Service(n.Kind) || Format.Scripted(n.Kind)) Peers[n.Id].Set(n, false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var resolved = NodeConfiguration.Export(topology, node, ResolvePort);
+                resolved.Save(NodeConfiguration.InDirectory(folders[node.Id]));
             }
-            foreach (var n in managed.Where(n => n.Kind == "Traffic")) Peers[n.Id].Set(n, false);
+            foreach (var peer in Peers.Values)
+            {
+                peer.Command("LOAD_PROFILE");
+            }
 
-            // READY only means that sockets were bound. Also wait for validation/application of each node's settings.
+            // 設定読込と送信開始を分け、相手の設定が未読込のまま通信を始めない。
+            await WaitForAppliedAsync(resumed: false, cancellationToken).ConfigureAwait(false);
+            foreach (var node in managed)
+            {
+                Peers[node.Id].Set(node, false);
+            }
+            await WaitForAppliedAsync(resumed: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task WaitForAppliedAsync(bool resumed, CancellationToken cancellationToken)
+        {
             var startup = Stopwatch.StartNew();
-            while (Peers.Values.Any(p => p.Applied == 0))
+            while (Peers.Values.Any(p => !p.Alive || (resumed ? p.Applied <= 0 : p.Applied != -1)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var failed = Peers.Values.FirstOrDefault(p => !p.Alive);
@@ -278,7 +298,7 @@ namespace TrafficLab
             disposed = true;
             foreach (var p in Peers.Values) p.RequestStop();
             foreach (var p in Peers.Values) p.Dispose();
-
+            _profiles.Dispose();
         }
     }
 }
