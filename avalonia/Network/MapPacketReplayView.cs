@@ -80,7 +80,7 @@ internal sealed partial class MapPacketReplayView
         ToolTip.SetTip(_reloadMessages, "通信模擬で登録したメッセージ定義を読み直す");
         _reloadMessages.Click += async (_, _) => await ReloadMessages(TrafficLabIntegration.RegistrationDirectory);
 
-        _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeek, JumpToSearchPosition);
+        _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeekInRange, ApplyRange, JumpToSearchPosition);
         _find = new MapReplaySearchPanel(SubmitSearch, ApplyPacketList, JumpToHit);
         _seekUpdates.Tick += (_, _) => ApplyQueuedSeek();
         _timer.Tick += (_, _) => PlaybackTick();
@@ -132,7 +132,7 @@ internal sealed partial class MapPacketReplayView
             ("Details", "デコード・パケット詳細", CommunicationMapWindow.Card(detail)),
             (SearchPane, "パケット検索", _find.Control)
         ], DefaultWorkspace(new()), preferences.ReplayWorkspace ?? DefaultWorkspace(preferences.ReplayPanes));
-        top.Children.Add(PaneDock.BuildCommands("MapReplay", savePanes));
+        PaneDock.SaveOnClose(savePanes);
         var layout = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
         DockPanel.SetDock(_status, PanelDock.Bottom);
         _status.Margin = new Thickness(4, 5, 4, 0);
@@ -140,7 +140,7 @@ internal sealed partial class MapPacketReplayView
         layout.Children.Add(_status);
         var transport = _transport.Control;
         DockPanel.SetDock(transport, PanelDock.Top);
-        transport.Margin = new Thickness(4, 0, 4, 4);
+        transport.Margin = new Thickness(4, 0);
         layout.Children.Add(transport);
         layout.Children.Add(PaneDock.Control);
         Body = layout;
@@ -330,14 +330,19 @@ internal sealed partial class MapPacketReplayView
         StopPlayback();
         MapReplayRow? selected = _index >= 0 ? _filtered[_index] : null;
         _index = -1;
-        _filtered = recording.Rows.Where(row => IncludesMachine(row.Machine) && scope.Include(row)).ToArray();
-        _topology = new MapReplayTopology(_filtered);
-        _ = RefreshSearchAsync(jump: false);
+        _scoped = recording.Rows.Where(row => IncludesMachine(row.Machine) && scope.Include(row)).ToArray();
+        SetRange(0, Math.Max(0, _scoped.Length - 1));
         int current = selected is null ? -1 : Array.FindIndex(_filtered, row => ReferenceEquals(row, selected));
-        int first = _filtered.Length == 0 ? -1 : 0;
-        Seek(Math.Max(current, first));
+        Seek(_filtered.Length == 0 ? -1 : Math.Max(0, current));
+        _ = RefreshSearchAsync(jump: false);
+        UpdateRangeStatus(recording);
+    }
+
+    private void UpdateRangeStatus(MapReplayRecording recording)
+    {
         bool ownership = recording.Rows.Any(row => row.SourceOwner is not null || row.DestinationOwner is not null);
         _status.Text = $"表示 {_filtered.Length:N0} / {recording.Rows.Length:N0} パケット" +
+            (_filtered.Length < _scoped.Length ? $" · 範囲 {_rangeStart + 1:N0}～{_rangeEnd + 1:N0} / {_scoped.Length:N0}" : "") +
             (ownership ? " · プロセスは記録したETWから推定" : " · プロセス情報なし（IPで表示）") +
             (recording.Limited ? " · 読み込み上限に達しました" : "") +
             (recording.OwnershipWarning ? " · 一部のプロセス記録を読めませんでした" : "") +
@@ -349,7 +354,7 @@ internal sealed partial class MapPacketReplayView
     {
         CancelQueuedSeek();
         _index = Math.Clamp(index, -1, _filtered.Length - 1);
-        _transport.ShowPosition(_index, _filtered.Length);
+        _transport.ShowPosition(_index, _scoped.Length, _rangeStart, _rangeEnd);
         _decodeScroll.Offset = Vector.Zero;
         _refresh = true;
         try
@@ -385,7 +390,7 @@ internal sealed partial class MapPacketReplayView
             var catalog = await Task.Run(() => CaptureMessageCatalog.Load(directory));
             if (_closed) return;
             _messageCatalog = catalog;
-            if (_findQuery.Length > 0) _ = RefreshSearchAsync(jump: false);
+            if (_findQuery != MapReplaySearchCriteria.Empty) _ = RefreshSearchAsync(jump: false);
             ClearRecentDecode();
             RefreshPacketRows();
             if (showStatus)

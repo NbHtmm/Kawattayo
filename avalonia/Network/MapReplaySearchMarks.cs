@@ -10,34 +10,36 @@ namespace ShareFileWatch;
 /// @brief シークと同じパケット順で、一致した箇所を小さな縦線で示す。
 internal sealed class MapReplaySearchMarks : Control
 {
-    private const double Inset = 10;
+    private const double Inset = MapReplayRangeBar.Inset;
     private static readonly IBrush DarkMark = Brush.Parse("#FFC95E");
     private static readonly IBrush LightMark = Brush.Parse("#9A5600");
     private readonly Action<int> _jump;
     private int[] _positions = [];
     private int _last;
+    private int _offset;
 
     internal MapReplaySearchMarks(Action<int> jump)
     {
         _jump = jump;
-        Height = 9;
+        Height = 6;
         IsHitTestVisible = false;
         AutomationProperties.SetAutomationId(this, "MapReplaySearchMarks");
         ToolTip.SetTip(this, "黄色の印をクリックして一致パケットへ移動");
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
-    internal void Show(int count, int[] positions)
+    internal void Show(int count, int[] positions, int offset)
     {
         _last = Math.Max(0, count - 1);
         _positions = positions;
+        _offset = offset;
         IsHitTestVisible = positions.Length > 0;
         InvalidateVisual();
     }
 
     private double TrackWidth => Math.Max(0, Bounds.Width - 2 * Inset);
 
-    private double Pixel(int index) => Inset + (_last == 0 ? 0 : TrackWidth * index / _last);
+    private double Pixel(int index) => Inset + (_last == 0 ? 0 : TrackWidth * (index + _offset) / _last);
 
     public override void Render(DrawingContext context)
     {
@@ -56,7 +58,7 @@ internal sealed class MapReplaySearchMarks : Control
             // 密な一致は画面上で同じ線として描き、パケット数分の描画命令を出さない。
             if (x - previous >= 2)
             {
-                context.FillRectangle(brush, new Rect(x - 1, 1, 3, 6));
+                context.FillRectangle(brush, new Rect(x - 1, 0, 3, 6));
                 previous = x;
             }
         }
@@ -72,7 +74,7 @@ internal sealed class MapReplaySearchMarks : Control
 
         double x = e.GetPosition(this).X;
         double estimated = TrackWidth <= 0 ? 0 : Math.Clamp((x - Inset) / TrackWidth, 0, 1) * _last;
-        int at = Array.BinarySearch(_positions, (int)Math.Ceiling(estimated));
+        int at = Array.BinarySearch(_positions, (int)Math.Ceiling(estimated - _offset));
         if (at < 0)
         {
             at = ~at;

@@ -68,7 +68,7 @@ internal sealed partial class CommunicationMapWindow
         _canvas.PointerMoved += (_, e) =>
         {
             if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
-            var current = e.GetPosition(_canvas);
+            var current = DragPointerPosition(e);
             if (drag.Node is null && !drag.BoundaryDragStarted)
             {
                 drag.BoundaryDragStarted = Math.Abs((current.X - drag.Start.X) * _zoom) >= BoundaryDragThreshold;
@@ -92,7 +92,7 @@ internal sealed partial class CommunicationMapWindow
         _canvas.PointerReleased += (_, e) =>
         {
             if (_mapDrag is not { } drag || drag.Pointer != e.Pointer) return;
-            var current = e.GetPosition(_canvas);
+            var current = DragPointerPosition(e);
             var delta = current - drag.Start;
             EndMapDrag();
             if (_showingReplay)
@@ -138,6 +138,13 @@ internal sealed partial class CommunicationMapWindow
         };
     }
 
+    /// @brief プレビューによる再配置でキャンバスが動いても、ウィンドウ内のポインター移動量だけを使う。
+    private Point DragPointerPosition(PointerEventArgs e)
+    {
+        Point point = e.GetPosition(this);
+        return new(point.X / _zoom, point.Y / _zoom);
+    }
+
     private MapPoint DragPosition(MapDrag drag, Point current)
     {
         Vector delta = current - drag.Start;
@@ -176,7 +183,7 @@ internal sealed partial class CommunicationMapWindow
         var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),
             IsHitTestVisible = false, IsVisible = node is not null, Opacity = .8 };
-        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, e.GetPosition(_canvas), preview, resizeBox, boundaryEdge);
+        _mapDrag = new(e.Pointer, SelectedGroup, node, origin, DragPointerPosition(e), preview, resizeBox, boundaryEdge);
         AddAt(new Point(origin.X, origin.Y), preview);
         UpdateSelfHover();
         e.Pointer.Capture(_canvas);

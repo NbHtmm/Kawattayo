@@ -5,7 +5,7 @@ internal sealed partial class MapPacketReplayView
     private const string SearchPane = "Search";
     private readonly MapReplaySearchPanel _find;
     private CancellationTokenSource? _findWork;
-    private string _findQuery = "";
+    private MapReplaySearchCriteria _findQuery = MapReplaySearchCriteria.Empty;
     private int[] _hits = [];
     private bool _findReady;
     private MapReplayRow[] _listed = [];
@@ -22,9 +22,9 @@ internal sealed partial class MapPacketReplayView
         _find.FocusQuery();
     }
 
-    private void SubmitSearch(string query)
+    private void SubmitSearch(MapReplaySearchCriteria query)
     {
-        if (_findReady && query.Length > 0 && query == _findQuery)
+        if (_findReady && query != MapReplaySearchCriteria.Empty && query == _findQuery)
         {
             JumpToHit(1);
             return;
@@ -37,7 +37,7 @@ internal sealed partial class MapPacketReplayView
     private void ResetSearch()
     {
         _findWork?.Cancel();
-        _findQuery = "";
+        _findQuery = MapReplaySearchCriteria.Empty;
         _findReady = false;
         _hits = [];
         _find.Reset();
@@ -50,8 +50,8 @@ internal sealed partial class MapPacketReplayView
         _findReady = false;
         _hits = [];
         UpdateSearchProjection();
-        string query = _findQuery;
-        if (query.Length == 0 || _closed)
+        var query = _findQuery;
+        if (query == MapReplaySearchCriteria.Empty || _closed)
         {
             UpdateSearchStatus();
             return;
@@ -104,7 +104,7 @@ internal sealed partial class MapPacketReplayView
     private void UpdateSearchProjection()
     {
         ApplyPacketList();
-        _transport.ShowMatches(_filtered.Length, _hits);
+        _transport.ShowMatches(_scoped.Length, _hits, _rangeStart);
     }
 
     /// @brief 検索の表示条件と再生対象の条件を共通の一覧更新へ渡す。検索で時系列を間引かない。
@@ -157,9 +157,9 @@ internal sealed partial class MapPacketReplayView
     {
         if (!_findReady)
         {
-            if (_findQuery.Length == 0)
+            if (_findQuery == MapReplaySearchCriteria.Empty)
             {
-                _find.SetStatus("検索語を入力してください。");
+                _find.SetStatus("検索条件を入力してください。");
             }
             return;
         }

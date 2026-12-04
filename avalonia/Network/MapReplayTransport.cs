@@ -2,6 +2,10 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Avalonia.Layout;
 using Avalonia.Media;
 
@@ -26,17 +30,22 @@ internal sealed class MapReplayTransport
     private readonly Slider _seek = new()
     {
         MinWidth = 80, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Stretch,
+        // Fluent のテンプレート上部にある空白だけを詰め、円形つまみは切らない。
+        Height = 40, MinHeight = 0, Margin = new Thickness(0, -12, 0, 0),
         Minimum = 0, Maximum = 0, SmallChange = 1, LargeChange = 10,
         IsSnapToTickEnabled = true, TickFrequency = 1, IsEnabled = false
     };
     private readonly MapReplaySearchMarks _marks;
+    private readonly MapReplayRangeBar _range;
+    private int _rangeStart, _rangeEnd;
     private bool _synchronizing;
     private bool _playing;
     private int _visibleCount;
 
     internal Control Control { get; }
 
-    internal MapReplayTransport(Action togglePlayback, Action<int> step, Action<int> seek, Action<int>? jumpToMatch = null)
+    internal MapReplayTransport(Action togglePlayback, Action<int> step, Action<int> seek,
+        Action<int, int> setRange, Action<int> jumpToMatch)
     {
         _play.Classes.Add("map-accent");
         _play.Click += (_, _) => togglePlayback();
@@ -44,19 +53,30 @@ internal sealed class MapReplayTransport
         _next.Click += (_, _) => step(1);
         AutomationProperties.SetAutomationId(_seek, "MapReplaySeek");
         AutomationProperties.SetName(_seek, "再生位置");
-        ToolTip.SetTip(_seek, "再生位置（←／→で1パケット移動）");
+        ToolTip.SetTip(_seek, "丸いつまみ：再生位置（←／→で1パケット移動）　両端の括弧：表示範囲");
         AutomationProperties.SetAutomationId(_position, "MapReplayCurrent");
         _seek.ValueChanged += (_, args) =>
         {
             // ボタン・一覧・タイマーからの同期を、新しい操作として扱わない。
             if (!_synchronizing)
             {
-                seek((int)Math.Round(args.NewValue));
+                int requested = (int)Math.Round(args.NewValue);
+                int position = Math.Clamp(requested, _rangeStart, _rangeEnd);
+                // 現在位置を範囲外まで操作しても、つまみを範囲外に残さない。
+                if (position != requested)
+                {
+                    _synchronizing = true;
+                    _seek.Value = position;
+                    _synchronizing = false;
+                }
+                seek(position);
             }
         };
-        _marks = new MapReplaySearchMarks(jumpToMatch ?? seek);
-        var timeline = new DockPanel { Children = { _marks, _seek }, Margin = new Thickness(8, 0) };
-        DockPanel.SetDock(_marks, PanelDock.Bottom);
+        _marks = new MapReplaySearchMarks(jumpToMatch);
+        _range = new MapReplayRangeBar(setRange);
+        var rail = new Grid { ContextMenu = _range.ResetMenu, Children = { _range, _seek } };
+        rail.AddHandler(InputElement.PointerPressedEvent, OnRailPressed, RoutingStrategies.Tunnel);
+        var timeline = new StackPanel { Children = { rail, _marks }, Margin = new Thickness(8, 0) };
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
@@ -72,15 +92,28 @@ internal sealed class MapReplayTransport
         AutomationProperties.SetAutomationId(Control, "MapReplayTransport");
     }
 
+    /// @brief Slider のつまみが前面。範囲の端が重なっても現在位置を先に操作する。
+    private void OnRailPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var thumb = _seek.GetVisualDescendants().OfType<Thumb>().FirstOrDefault();
+        // 有効な現在位置のつまみを押した場合は、ネイティブの Slider に渡す。
+        if (_seek.IsEnabled && thumb is not null &&
+            new Rect(thumb.Bounds.Size).Contains(e.GetPosition(thumb)))
+        {
+            return;
+        }
+        _range.TryBeginDrag(e);
+    }
+
     /// @brief 対象パケット数と現在位置に合わせて、位置表示と操作の可否を同期する。
-    internal void ShowPosition(int index, int count)
+    internal void ShowPosition(int index, int count, int start, int end)
     {
         _synchronizing = true;
         try
         {
             _seek.Maximum = Math.Max(0, count - 1);
-            _seek.Value = Math.Max(0, index);
-            _seek.IsEnabled = count > 1;
+            _seek.Value = start + Math.Max(0, index);
+            _seek.IsEnabled = end > start;
         }
         finally
         {
@@ -95,13 +128,21 @@ internal sealed class MapReplayTransport
                 FlowDirection.LeftToRight, new Typeface(_position.FontFamily), _position.FontSize, Brushes.Transparent);
             _position.MinWidth = Math.Max(60, Math.Ceiling(widthSample.Width));
         }
-        _position.Text = index < 0 ? "未選択" : $"{index + 1:N0} / {count:N0}";
+        _position.Text = index < 0 ? "未選択" : $"{start + index + 1:N0} / {count:N0}";
         _previous.IsEnabled = index > 0;
-        _next.IsEnabled = index + 1 < count;
-        _play.IsEnabled = count > 1;
+        _next.IsEnabled = index >= 0 && start + index < end;
+        _play.IsEnabled = end > start;
     }
 
-    internal void ShowMatches(int count, int[] positions) => _marks.Show(count, positions);
+    internal void ShowRange(int count, int start, int end)
+    {
+        _rangeStart = start;
+        _rangeEnd = end;
+        _range.Show(count, start, end);
+        ToolTip.SetTip(_position, count == 0 ? "再生対象なし" : $"表示範囲：{start + 1:N0} ～ {end + 1:N0}");
+    }
+
+    internal void ShowMatches(int count, int[] positions, int offset) => _marks.Show(count, positions, offset);
 
     /// @brief 同じボタンにフォーカスを残したまま、図形・ツールチップ・読み上げ名を切り替える。
     internal void ShowPlaying(bool playing)

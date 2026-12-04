@@ -17,7 +17,7 @@ internal sealed partial class CommunicationMapWindow
     private MapPaneNode? _savedReplayWorkspace;
 
     /// @brief 上部の開始・停止操作を固定し、ライブと再生の作業領域だけを切り替える。
-    private Control BuildDockWorkspace(WrapPanel liveCommands)
+    private Control BuildDockWorkspace()
     {
         _graphPane = GraphPane();
         _timeline.Background = Brushes.Transparent;
@@ -46,7 +46,7 @@ internal sealed partial class CommunicationMapWindow
         _savedReplayWorkspace = _packetReplay.PaneDock.Snapshot();
 
 
-        liveCommands.Children.Add(_livePaneDock.BuildCommands("MapLive", () => SaveWorkspace(replay: false)));
+        _livePaneDock.SaveOnClose(() => SaveWorkspace(replay: false));
         _gateways.Classes.Add("map-muted");
         _gateways.Margin = new Thickness(2, 4, 0, 0);
         var live = new DockPanel { LastChildFill = true };
@@ -62,6 +62,23 @@ internal sealed partial class CommunicationMapWindow
         shell.Children.Add(commands);
         shell.Children.Add(new Grid { Children = { live, _packetReplay.Body } });
         return shell;
+    }
+
+    /// @brief ライブ・記録再生で共通の入口を使い、その時点の表示モードだけを操作する。
+    private Button CreateDisplayMenu()
+    {
+        var button = new Button { Content = "表示" };
+        AutomationProperties.SetAutomationId(button, "MapDisplayMenu");
+        var flyout = new Flyout();
+        button.Flyout = flyout;
+        flyout.Opening += (_, _) =>
+        {
+            bool replay = _showingReplay;
+            var dock = replay ? _packetReplay.PaneDock : _livePaneDock;
+            flyout.Content = dock.BuildDisplayMenu(replay ? "MapReplay" : "MapLive",
+                flyout.Hide, () => SaveWorkspace(replay));
+        };
+        return button;
     }
 
     /// @brief 図の操作と描画は同じ部品を使い、移動先のドックだけを取り替える。

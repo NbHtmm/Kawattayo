@@ -14,7 +14,7 @@ internal sealed partial class CommunicationMapWindow
     private bool MapGestureIsActive => _mapDrag is not null || _boxGesture is not null;
 
     /// @brief 操作中の座標・配置先を固定し、通信の更新や倍率と混同しない。
-    private sealed record BoxGesture(IPointer Pointer, Point Start, MapDrawing Drawing, bool Replay, string? Group,
+    private sealed record BoxGesture(IPointer Pointer, Point Start, Point PointerStart, MapDrawing Drawing, bool Replay, string? Group,
         MapMovingBox[] Moving, MapBox[] Fixed, Border[] Previews, MapReplayTopology? Timeline)
     {
         internal bool IsRange => Moving.Length == 0;
@@ -81,7 +81,7 @@ internal sealed partial class CommunicationMapWindow
         {
             _packetReplay.Pause();
         }
-        _boxGesture = new(e.Pointer, e.GetPosition(_canvas), drawing, _showingReplay,
+        _boxGesture = new(e.Pointer, e.GetPosition(_canvas), DragPointerPosition(e), drawing, _showingReplay,
             _showingReplay ? _packetReplay.ReplaySetName : SelectedGroup, moving, obstacles, previews,
             _showingReplay ? _packetReplay.Topology : null);
         _canvas.Focus();
@@ -103,7 +103,7 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-        Point current = e.GetPosition(_canvas);
+        Point current = gesture.Start + (DragPointerPosition(e) - gesture.PointerStart);
         if (!BoxGestureMoved(gesture, current))
         {
             foreach (var preview in gesture.Previews)
@@ -146,7 +146,7 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-        Point current = e.GetPosition(_canvas);
+        Point current = gesture.Start + (DragPointerPosition(e) - gesture.PointerStart);
         bool moved = BoxGestureMoved(gesture, current);
         EndBoxGesture();
         e.Handled = true;

@@ -2,6 +2,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -23,7 +24,7 @@ internal sealed partial class CommunicationMapWindow
         }
         CheckCaptureSmoke(query.IsFocused && _packetReplay.PaneDock.IsShown("Search"),
             "Ctrl+Fで検索パネルが開くか、検索欄にフォーカスが移りません。");
-        query.Text = "温度上昇";
+        FindReplayControl<TextBox>("MapReplayFindData").Text = "温度上昇";
         FindReplayControl<Button>("MapReplayFindSubmit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForFindStatusForSmoke(" / 2 件");
         CheckCaptureSmoke(list.ItemCount == 7 && _packetReplay.PacketIndex is 0 or 6 &&
@@ -50,7 +51,8 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(ReferenceEquals(query, FindReplayControl<TextBox>("MapReplayFindQuery")) &&
             _packetReplay.PacketIndex == current && list.ItemCount == 2,
             "上部の検索は同じパネルを開き、条件と再生位置を維持する必要があります。");
-        await VerifySearchScopesForSmoke(list, query);
+        await VerifySearchScopesForSmoke(list);
+        await VerifyReplayRangeForSmoke(list);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         SaveReplayScreenshot((Control)Content!, directory, "communication-map-packet-search.png");
         await VerifySearchDockTabForSmoke(query);
@@ -78,7 +80,7 @@ internal sealed partial class CommunicationMapWindow
             ReferenceEquals(query, FindReplayControl<TextBox>("MapReplayFindQuery")), "タブの裏にある検索を上部操作で選択できません。");
     }
 
-    private async Task VerifySearchScopesForSmoke(ListBox list, TextBox query)
+    private async Task VerifySearchScopesForSmoke(ListBox list)
     {
         var scope = FindReplayControl<ComboBox>("MapReplayScope");
         scope.SelectedItem = scope.Items.Single(item => item?.ToString()?.Contains("Relay.exe", StringComparison.Ordinal) == true);
@@ -86,26 +88,74 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(list.ItemCount == 1 && ((MapReplayRow)list.Items[0]!).SourceOwner?.Name == "Relay.exe",
             "検索条件がEXEの再生対象と組み合わせられていません。");
         scope.SelectedIndex = 0;
-        query.Text = "受信確認";
+        var data = FindReplayControl<TextBox>("MapReplayFindData");
+        var message = FindReplayControl<TextBox>("MapReplayFindMessage");
+        data.Text = "";
+        message.Text = "受信確認";
         FindReplayControl<Button>("MapReplayFindSubmit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForFindStatusForSmoke(" / 2 件");
         CheckCaptureSmoke(list.ItemCount == 2, "登録済みのメッセージ名で検索できません。");
-        query.Text = "一致しない検索語";
+        message.Text = "一致しない検索語";
         FindReplayControl<Button>("MapReplayFindSubmit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForFindStatusForSmoke("一致するパケットはありません。");
         CheckCaptureSmoke(list.ItemCount == 0 && _packetReplay.PacketIndex >= 0 &&
             !FindReplayControl<MapReplaySearchMarks>("MapReplaySearchMarks").IsHitTestVisible,
             "0件のときに一覧・目印の古い結果が残るか、時系列が失われました。");
-        query.Text = "温度上昇";
+        message.Text = "";
+        data.Text = "温度上昇";
         FindReplayControl<Button>("MapReplayFindSubmit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForFindStatusForSmoke(" / 2 件");
+    }
+
+    /// @brief 範囲のつまみと再生位置を同じレールに重ね、一覧・検索・シークに同じ範囲を使う。
+    private async Task VerifyReplayRangeForSmoke(ListBox list)
+    {
+        var range = FindReplayControl<MapReplayRangeBar>("MapReplayRange");
+        var seek = FindReplayControl<Slider>("MapReplaySeek");
+        await ChangeSeekSliderForSmoke(seek, 0);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var thumb = seek.GetVisualDescendants().OfType<Thumb>().First();
+        var thumbOrigin = thumb.TranslatePoint(default, seek)!.Value;
+        CheckCaptureSmoke(thumbOrigin.Y >= -1 && thumbOrigin.Y + thumb.Bounds.Height <= seek.Bounds.Height + 1,
+            $"現在位置のつまみがシークバーからはみ出しています。位置: {thumbOrigin}、サイズ: {thumb.Bounds.Size}、レール: {seek.Bounds.Size}");
+        var center = thumb.TranslatePoint(new Point(thumb.Bounds.Width / 2, thumb.Bounds.Height / 2), this)!.Value;
+        var inRange = this.TranslatePoint(center, range)!.Value;
+        CheckCaptureSmoke(Math.Abs(inRange.Y - range.Bounds.Height / 2) < 5,
+            "表示範囲のつまみがシークと同じレールに重なっていません。");
+        var priority = new Pointer(65, PointerType.Mouse, true);
+        thumb.RaiseEvent(new PointerPressedEventArgs(thumb, priority, this, center, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+        // 合成したルーティングイベントでは OS のドラッグ認識器は発火しない。
+        // 範囲側が捕捉しないことと、通常のシークの結果を分けて検証する。
+        CheckCaptureSmoke(priority.Captured != range && !range.IsFocused,
+            "範囲の端と重なる位置を範囲側が捕捉してしまいます。");
+        await ChangeSeekSliderForSmoke(seek, 1);
+
+        var pointer = new Pointer(64, PointerType.Mouse, true);
+        const double inset = MapReplayRangeBar.Inset;
+        var start = range.TranslatePoint(new Point(inset + 2, 6), this)!.Value;
+        var end = range.TranslatePoint(new Point(inset + 2 + (range.Bounds.Width - 2 * inset) / 6, 6), this)!.Value;
+        seek.RaiseEvent(new PointerPressedEventArgs(seek, pointer, this, start, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+        range.RaiseEvent(new PointerReleasedEventArgs(range, pointer, this, end, 1,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+            KeyModifiers.None, MouseButton.Left));
+        await WaitForFindStatusForSmoke("1 件");
+        CheckCaptureSmoke(list.ItemCount == 1 && _packetReplay.MockRows.Length == 6 && seek.Maximum == 6,
+            "範囲変更後に一覧・トポロジーの時系列・検索が揃っていません。");
+        seek.Value = 0;
+        CheckCaptureSmoke(seek.Value == 1, "範囲外へシークできてしまいます。");
+        range.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Home });
+        await WaitForFindStatusForSmoke("2 件");
+        CheckCaptureSmoke(list.ItemCount == 2 && _packetReplay.MockRows.Length == 7,
+            "全範囲に戻しても、除外されていた検索結果を復元できません。");
     }
 
     private void JumpFromFirstSearchMarkForSmoke()
     {
         var marks = FindReplayControl<MapReplaySearchMarks>("MapReplaySearchMarks");
         var pointer = new Pointer(63, PointerType.Mouse, true);
-        var rootPoint = marks.TranslatePoint(new Point(10, 4), this)!.Value;
+        var rootPoint = marks.TranslatePoint(new Point(MapReplayRangeBar.Inset, 3), this)!.Value;
         marks.RaiseEvent(new PointerPressedEventArgs(marks, pointer, this, rootPoint, 0,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
         CheckCaptureSmoke(_packetReplay.PacketIndex == 0, "シークバーの印から一致した位置に移動できません。");

@@ -42,10 +42,10 @@ internal sealed partial class CommunicationMapWindow
         SetReplayVisible(true);
         CheckCaptureSmoke(!_packetReplay.PaneDock.IsShown("Graph") &&
             _packetReplay.PacketIndex == selected, "画面を切り替えると図または再生位置が戻ってしまいます。");
-        OpenPaneForSmoke(FindReplayControl<Button>("MapReplayShowPanes"), "MapReplayShowPaneGraph");
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapReplayShowPaneGraph");
         CheckCaptureSmoke(_packetReplay.PaneDock.IsShown("Graph"), "表示メニューから図を戻せません。");
 
-        FindReplayControl<Button>("MapReplayResetPanes").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapReplayResetPanes");
         await WaitForReplayDockVisual("MapReplayPacketList");
         CheckCaptureSmoke(FindReplayControl<ListBox>("MapReplayPacketList").SelectedIndex == selected &&
             _packetReplay.PaneDock.IsShown("Graph"), "初期化で図またはパケットの選択が失われました。");
@@ -62,7 +62,7 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(settings.LiveWorkspace?.Contains("Inspector") == false,
             "ライブで閉じたパネルが設定に残りません。");
 
-        OpenPaneForSmoke(FindMapDockControl<Button>("MapLiveShowPanes"), "MapLiveShowPaneInspector");
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapLiveShowPaneInspector");
         CheckCaptureSmoke(_livePaneDock.IsShown("Inspector"), "表示メニューからインスペクターを戻せません。");
 
         foreach (string id in new[] { "Processes", "Graph", "Inspector", TimelinePane })
@@ -71,9 +71,9 @@ internal sealed partial class CommunicationMapWindow
             surface.Factory!.CloseDockable(tool);
         }
         CheckCaptureSmoke(_livePaneDock.Snapshot().IsEmpty, "全部のパネルを閉じられません。");
-        OpenPaneForSmoke(FindMapDockControl<Button>("MapLiveShowPanes"), "MapLiveShowPaneGraph");
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapLiveShowPaneGraph");
         CheckCaptureSmoke(_livePaneDock.IsShown("Graph"), "空のライブ画面から図を復元できません。");
-        FindMapDockControl<Button>("MapLiveResetPanes").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapLiveResetPanes");
         await Task.Yield();
         CheckCaptureSmoke(_livePaneDock.IsShown("Graph") && _livePaneDock.IsShown("Inspector") &&
             _livePaneDock.IsShown("Processes") && _livePaneDock.IsShown(TimelinePane), "ライブの既定配置へ戻せません。");

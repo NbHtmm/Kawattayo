@@ -54,7 +54,7 @@ internal sealed partial class CommunicationMapWindow : Window
             _replayGraphHost, _preferences, () => SaveWorkspace(replay: true));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         ConfigureReplaySearchCommand();
-        var commands = new List<Button> { _replayFindButton, MapSettingsButton() };
+        var commands = new List<Button> { _replayFindButton, CreateDisplayMenu(), MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
         Content = WindowCommandBar.Wrap(this, BuildMockShell(BuildBody()), "collector-caption.png", commands.ToArray());
@@ -142,7 +142,7 @@ internal sealed partial class CommunicationMapWindow : Window
         _status.Margin = new Thickness(2, 2, 0, 5);
         _liveToolbar = Card(toolbar);
         toolbar.Children.Add(_status);
-        return BuildDockWorkspace(toolbar);
+        return BuildDockWorkspace();
     }
     private async Task Refresh()
     {

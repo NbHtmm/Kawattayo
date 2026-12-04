@@ -280,6 +280,10 @@ function Test-SctMapSeek($Map) {
 function Test-SctMapSearch($Map) {
     Invoke-SctMapButton $Map 'MapReplayFind'
     Set-SctMapText $Map 'MapReplayFindQuery' '192.0.2.1'
+    Set-SctMapText $Map 'MapReplayFindPort' '65536'
+    Invoke-SctMapButton $Map 'MapReplayFindSubmit'
+    Assert-SctMapLabel $Map 'MapReplayFindStatus' 'ポートは 0～65535 の整数を入力してください。'
+    Set-SctMapText $Map 'MapReplayFindPort' '1234'
     Invoke-SctMapButton $Map 'MapReplayFindSubmit'
     Assert-SctMapLabel $Map 'MapReplayFindStatus' '一致 1 / 2 件'
     $box = Get-SctMapControl $Map 'MapReplayFindOnly'
@@ -425,6 +429,12 @@ function Test-SctMapMockFromRecording($Map,[int]$OwnerId,[string]$Work) {
     })
 }
 
+function Invoke-SctMapDisplayCommand($Map, [string]$ActionId) {
+    Invoke-SctMapButton $Map 'MapDisplayMenu'
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    Invoke-SctMapButton $root $ActionId '' $Map.Current.ProcessId
+}
+
 # 事前に保存した配置を復元し、選択を保ったまま既定に戻せることを配布 EXE で確認する。
 function Test-SctMapReplayPanes($Map,[string]$Settings) {
     $list = Get-SctMapControl $Map 'MapReplayPacketList'
@@ -434,7 +444,7 @@ function Test-SctMapReplayPanes($Map,[string]$Settings) {
     }
     Test-SctMapStep $Map
     $before = (Get-SctMapControl $Map 'MapReplayCurrent').Current.Name
-    Invoke-SctMapButton $Map 'MapReplayResetPanes'
+    Invoke-SctMapDisplayCommand $Map 'MapReplayResetPanes'
     [void](Wait-SctUi 'default horizontal replay layout' {
         $list = Find-SctMapControl $Map 'MapReplayPacketList'
         $details = Find-SctMapControl $Map 'MapReplayDirection'
@@ -448,16 +458,14 @@ function Test-SctMapReplayPanes($Map,[string]$Settings) {
     [void](Get-SctMapControl $Map 'MapLivePaneDockCloseGraph')
     Invoke-SctMapButton $Map 'MapLivePaneDockCloseInspector'
     [void](Wait-SctUi 'live inspector closed' { !(Find-SctMapControl $Map 'MapLivePaneDockCloseInspector') })
-    Invoke-SctMapButton $Map 'MapLiveResetPanes'
+    Invoke-SctMapDisplayCommand $Map 'MapLiveResetPanes'
     [void](Get-SctMapControl $Map 'MapLivePaneDockCloseInspector')
     Invoke-SctMapButton $Map 'MapCaptureSwitch'
     [void](Wait-SctUi 'replay graph remains closed' { !(Find-SctMapControl $Map 'MapZoomActual') })
-    Invoke-SctMapButton $Map 'MapReplayShowPanes'
-    $root = [Windows.Automation.AutomationElement]::RootElement
-    Invoke-SctMapButton $root 'MapReplayShowPaneGraph' '' $Map.Current.ProcessId
+    Invoke-SctMapDisplayCommand $Map 'MapReplayShowPaneGraph'
     [void](Get-SctMapControl $Map 'MapZoomActual')
     Assert-SctMapLabel $Map 'MapReplayCurrent' $before
-    Invoke-SctMapButton $Map 'MapReplayResetPanes'
+    Invoke-SctMapDisplayCommand $Map 'MapReplayResetPanes'
     $layout = (Get-Content -LiteralPath $Settings -Raw -Encoding UTF8 | ConvertFrom-Json).ReplayWorkspace
     if ($layout.Mode -ne 'vertical' -or $layout.Children[0].Panes[0] -ne 'Graph' -or
         $layout.Children[1].Mode -ne 'horizontal' -or $layout.Children[1].Children[0].Panes[0] -ne 'Packets') {

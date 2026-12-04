@@ -66,40 +66,35 @@ internal sealed class MapPaneDock
     }
 
     /// @brief 表示メニューはドックの現在の状態から作る。閉じても観測や再生は止めない。
-    internal Control BuildCommands(string prefix, Action save)
+    internal void SaveOnClose(Action save) => _factory.DockableClosed += (_, _) => save();
+
+    internal Control BuildDisplayMenu(string prefix, Action closeMenu, Action save)
     {
-        var show = new Button { Content = "パネルを表示 ▾" };
-        AutomationProperties.SetAutomationId(show, prefix + "ShowPanes");
-        var flyout = new Flyout();
-        show.Flyout = flyout;
-        flyout.Opening += (_, _) =>
+        var menu = new StackPanel { Spacing = 4 };
+        var shown = Snapshot();
+        foreach (var tool in _tools.Values)
         {
-            var menu = new StackPanel { Spacing = 4 };
-            foreach (var tool in _tools.Values)
+            var open = new Button { Content = tool.Title, IsEnabled = !shown.Contains(tool.Id!) };
+            AutomationProperties.SetAutomationId(open, prefix + "ShowPane" + tool.Id);
+            open.Click += (_, _) =>
             {
-                var open = new Button { Content = tool.Title, IsEnabled = !IsShown(tool.Id!) };
-                AutomationProperties.SetAutomationId(open, prefix + "ShowPane" + tool.Id);
-                open.Click += (_, _) =>
-                {
-                    SetShown(tool.Id!, true);
-                    flyout.Hide();
-                    save();
-                };
-                menu.Children.Add(open);
-            }
-            flyout.Content = menu;
-        };
+                closeMenu();
+                ShowAndActivate(tool.Id!);
+                save();
+            };
+            menu.Children.Add(open);
+        }
         var reset = new Button { Content = "配置を初期化" };
         AutomationProperties.SetAutomationId(reset, prefix + "ResetPanes");
         ToolTip.SetTip(reset, "パネルの配置と表示を既定に戻します。");
         reset.Click += (_, _) =>
         {
+            closeMenu();
             Apply(null);
             save();
         };
-        _factory.DockableClosed += (_, _) => save();
-        return new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 5,
-            Children = { show, reset } };
+        menu.Children.Add(reset);
+        return menu;
     }
 
     internal bool IsShown(string id) => Snapshot().Contains(id);

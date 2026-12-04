@@ -43,8 +43,8 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(AutomationProperties.GetName(play) == "再生" && ReferenceEquals(icon.Data, initial),
             "一時停止しても再生アイコンに戻りません。");
 
-        OpenPaneForSmoke(FindReplayControl<Button>("MapReplayShowPanes"), "MapReplayShowPanePackets");
-        FindReplayControl<Button>("MapReplayResetPanes").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapReplayShowPanePackets");
+        OpenPaneForSmoke(FindMapDockControl<Button>("MapDisplayMenu"), "MapReplayResetPanes");
         await WaitForReplayDockVisual("MapReplayPacketList");
     }
 
@@ -76,11 +76,11 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(seek.Bounds.Width >= bar.Bounds.Width * 0.62 && current.Bounds.Right <= bar.Bounds.Width + 1,
             "シークバーと現在位置が同じ段に収まりません。");
 
-        var longBar = new MapReplayTransport(() => { }, _ => { }, _ => { });
-        longBar.ShowPosition(0, 654321);
+        var longBar = new MapReplayTransport(() => { }, _ => { }, _ => { }, (_, _) => { }, _ => { });
+        longBar.ShowPosition(0, 654321, 0, 654320);
         longBar.Control.Measure(Size.Infinity);
         double firstWidth = longBar.Control.DesiredSize.Width;
-        longBar.ShowPosition(123455, 654321);
+        longBar.ShowPosition(123455, 654321, 0, 654320);
         longBar.Control.Measure(Size.Infinity);
         var size = longBar.Control.DesiredSize;
         longBar.Control.Arrange(new Rect(size));

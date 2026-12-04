@@ -128,6 +128,9 @@ internal sealed partial class CommunicationMapWindow
         var filter = FindReplayControl<ComboBox>("MapReplayScope");
         filter.SelectedItem = filter.Items.Single(item => item?.ToString() == "セット: " + ReplaySetSmokeName);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        // 別画面を閉じた直後のスクロール位置ではなく、対象の箱が見える座標からドラッグする。
+        _mapViewport!.Offset = default;
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         var node = _replayNodes!.Single(node => node.Process?.Path == ReplaySetSmokeExe);
         var box = _lastDrawing!.Boxes[node.Key];
         CheckCaptureSmoke(box.X == 150 && box.Y == 120, "再生セットがライブの保存座標を引き継ぎません。");
@@ -136,8 +139,9 @@ internal sealed partial class CommunicationMapWindow
             AutomationProperties.GetName(item)?.StartsWith("Sensor.exe", StringComparison.Ordinal) == true);
         DragForSmoke(control, new Point(box.X + 20, box.Y + 20), new Point(box.X + 65, box.Y + 48));
         var saved = CommunicationMapSettings.Load(OrganizationPath).SetLayouts[ReplaySetSmokeName];
-        CheckCaptureSmoke(saved.Positions[MapSetLayout.Key(ReplaySetSmokeExe, 0)] == new MapPoint(195, 148),
-            "再生で移動した箱の位置が共通のセットに保存されません。");
+        var savedPoint = saved.Positions[MapSetLayout.Key(ReplaySetSmokeExe, 0)];
+        CheckCaptureSmoke(savedPoint == new MapPoint(195, 148),
+            $"再生で移動した箱の位置が共通のセットに保存されません。実際: {savedPoint}");
         var seek = FindReplayControl<Slider>("MapReplaySeek");
         if (_packetReplay.PacketIndex != 2)
         {
