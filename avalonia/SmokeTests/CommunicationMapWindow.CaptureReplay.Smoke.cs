@@ -158,6 +158,7 @@ internal sealed partial class CommunicationMapWindow
             var reversed = _replayHighlight.Children.OfType<Avalonia.Controls.Shapes.Polygon>().Single();
             CheckCaptureSmoke(_edgeHits.ContainsKey(hitArea) && !arrow.Points.SequenceEqual(reversed.Points),
                 "同じ配線を維持したまま矢印だけが反転していません。");
+            await VerifyReplayBoxPointerForSmoke(directory);
         }
         finally
         {

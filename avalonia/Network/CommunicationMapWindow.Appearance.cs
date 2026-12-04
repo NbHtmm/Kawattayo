@@ -82,7 +82,7 @@ internal sealed partial class CommunicationMapWindow
             {
                 UpdateObservationStatus();
             }
-            if (_showingReplay) RefreshReplayTopology(reset: true);
+            if (_showingReplay) RefreshReplayTopology(force: true);
             else Render(true);
         };
     }

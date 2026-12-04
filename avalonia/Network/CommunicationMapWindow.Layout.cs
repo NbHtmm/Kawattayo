@@ -106,7 +106,7 @@ internal sealed partial class CommunicationMapWindow
                 if (Math.Abs(delta.X) >= 4 || Math.Abs(delta.Y) >= 4)
                 {
                     SaveReplayPosition(drag, current);
-                    RefreshReplayTopology(reset: true);
+                    RefreshReplayTopology(force: true);
                 }
                 // クリックだけでは動かさず、既存の範囲選択の表示を更新する。
                 else
@@ -188,6 +188,11 @@ internal sealed partial class CommunicationMapWindow
     {
         if (_preferencesBlocked || MapGestureIsActive || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed)
             return;
+        // 再生では操作中の再描画を止めている。コマが進むと図が古くなるため、複数箱の操作と同じく再生を止める。
+        if (_showingReplay)
+        {
+            _packetReplay.Pause();
+        }
         _selectedBoxes.Clear();
         var preview = new Border { Width = width, Height = height, BorderBrush = MapBrush(SelectionColor),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(node is null ? 0 : 8),

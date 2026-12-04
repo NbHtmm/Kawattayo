@@ -45,7 +45,6 @@ internal static partial class MapNpcapCapture
         try
         {
             using var api = new PcapApi();
-            using var output = new BinaryWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 65536));
             byte[] error = new byte[256];
             IntPtr handle = api.Open(LoopbackDevice, SnapshotLength, 0, 100, error);
             if (handle == IntPtr.Zero)
@@ -63,6 +62,8 @@ internal static partial class MapNpcapCapture
                 {
                     throw new IOException($"Npcap のループバックで未対応のリンク形式が返りました（{link}）。");
                 }
+                // 取得を始められると分かってから出力先を作り、開始に失敗した試行で空のPCAPを残さない。
+                using var output = new BinaryWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 65536));
                 WriteHeader(output, link);
                 output.Flush();
                 ready.TrySetResult();

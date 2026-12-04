@@ -179,7 +179,7 @@ internal sealed partial class CommunicationMapWindow
         {
             if (_showingReplay)
             {
-                RefreshReplayTopology(reset: true);
+                RefreshReplayTopology(force: true);
             }
             else
             {
@@ -215,6 +215,12 @@ internal sealed partial class CommunicationMapWindow
         {
             var graph = _packetReplay.Topology.ObserveThrough(_packetReplay.PacketIndex,
                 overview: _replayAllParticipants.IsChecked == true);
+            // 操作中にシークなどで端点が変わっていた場合は、古い配置で描かずに配置から作り直す。
+            if (!ReferenceEquals(_replayNodes, graph.Nodes))
+            {
+                RefreshReplayTopology();
+                return;
+            }
             DrawMapDrawing(graph, replay);
         }
         else if (!_showingReplay && _graph is { } graph && _lastDrawing is { } live)
@@ -254,6 +260,11 @@ internal sealed partial class CommunicationMapWindow
         var temporary = _showingReplay ? _replayTemporaryPositions : _temporaryPositions;
         var updates = new Dictionary<string, MapPoint>(StringComparer.OrdinalIgnoreCase);
         var oneTime = new Dictionary<string, MapPoint>(StringComparer.Ordinal);
+        // 再生では、選んでいない自動配置の箱が一括移動に合わせて詰め直されないようにする。
+        if (_showingReplay)
+        {
+            KeepReplayAutoPositions();
+        }
         foreach (var item in gesture.Moving)
         {
             int offset = _showingReplay && _replayNodes?.FirstOrDefault(n => n.Key == item.Key)?.Machine is { } machine

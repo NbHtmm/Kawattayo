@@ -83,18 +83,17 @@ internal sealed partial class CommunicationMapWindow
         }
         foreach (var node in timeline.Participants)
         {
-            if (node.ReplayAddress is { } address)
+            // 表示名と同じ規則でセットの外部ホストに対応させる。IPv4射影は元のIPv4に揃え、
+            // 機器ごとに分けたlocalhost等は、別の機器と共有する外部ホストの位置に載せない。
+            if (node.ReplayAddress is not null && HostNameKey(node) is { } member &&
+                members.Contains(member) && !_replayPlacementKeys.ContainsValue(member))
             {
-                string member = "remote:" + address;
-                if (members.Contains(member) && !_replayPlacementKeys.ContainsValue(member))
-                {
-                    _replayPlacementKeys[node.Key] = member;
-                }
+                _replayPlacementKeys[node.Key] = member;
             }
         }
     }
 
-    private MapDrawing ArrangeReplay(MapGraph graph, bool reset)
+    private MapDrawing ArrangeReplay(MapGraph graph)
     {
         string? set = _packetReplay.ReplaySetName;
         var layout = set is null ? null : _preferences.SetLayouts.GetValueOrDefault(set);
@@ -143,7 +142,8 @@ internal sealed partial class CommunicationMapWindow
                 + CommunicationRoutes.ManualGap);
             boundary = Math.Min(MapSetLayout.MaxCoordinate, Math.Max(boundary ?? 0, needed));
         }
-        var drawing = RouteTopology(graph, _replayLayout, reset, boundary, positions, sizes);
+        // 箱の移動や改名で描き直すときも、動かしていない箱の自動配置（列と行）は作り直さない。
+        var drawing = RouteTopology(graph, _replayLayout, reset: false, boundary, positions, sizes);
         return _replayHasDeviceFrames ? drawing with { Width = drawing.Width + 20, Height = drawing.Height + 20 } : drawing;
     }
 
@@ -275,6 +275,7 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
+        KeepReplayAutoPositions();
         var delta = current - drag.Start;
         int offset = node.Machine is { } machine ? _replayDeviceOffsets.GetValueOrDefault(machine) : 0;
         var at = MapSetLayout.Clamp(new(drag.Origin.X + (int)Math.Round(delta.X),
@@ -298,6 +299,27 @@ internal sealed partial class CommunicationMapWindow
             else
             {
                 _preferences.SetLayouts[set] = previous;
+            }
+        }
+    }
+
+    /// @brief 箱を動かす前に、自動配置のままの箱を今の位置で一時的に固定する。
+    /// 位置を一つでも指定すると手動配置の計算に切り替わり、固定していない箱は指定した箱に合わせた境界の内側へ詰め直される。
+    private void KeepReplayAutoPositions()
+    {
+        // 装置枠のある記録は全端点に既定の位置があり、詰め直しが起きない。
+        if (_replayHasDeviceFrames || _replayDrawing is not { } drawing || _replayNodes is not { } nodes)
+        {
+            return;
+        }
+        string? set = _packetReplay.ReplaySetName;
+        var layout = set is null ? null : _preferences.SetLayouts.GetValueOrDefault(set);
+        foreach (var node in nodes)
+        {
+            // 保存済み・移動済みの位置は上書きしない。まだ図にない端点は現れた時点の自動配置に任せる。
+            if (!TryReplayPosition(node, layout, out _) && drawing.Boxes.TryGetValue(node.Key, out var box))
+            {
+                _replayTemporaryPositions[node.Key] = new(box.X, box.Y);
             }
         }
     }

@@ -18,7 +18,8 @@ internal sealed partial class CommunicationMapWindow
 
     private bool ShowExternalZone => !_showingReplay && _externalToggle.IsChecked == true;
 
-    private void RefreshReplayTopology(bool reset = false)
+    /// @brief 再生位置までの図を描く。force は位置・名前・表示設定の変更を、端点が同じでも配線へ反映する。
+    private void RefreshReplayTopology(bool force = false)
     {
         if (!_showingReplay || _closed || MapGestureIsActive || _nodeGroupMenu?.IsOpen == true) return;
         var timeline = _packetReplay.Topology;
@@ -27,11 +28,11 @@ internal sealed partial class CommunicationMapWindow
         var graph = timeline.ObserveThrough(_packetReplay.PacketIndex, overview: overview);
         string? selected = _packetReplay.CurrentFlow;
         var direction = graph.Edges.FirstOrDefault(edge => edge.Key == selected)?.Data ?? MapDataDirection.None;
-        if (reset || _replayDrawing is null || !ReferenceEquals(_replayNodes, graph.Nodes))
+        if (force || _replayDrawing is null || !ReferenceEquals(_replayNodes, graph.Nodes))
         {
             // ライブ側の配置・選択とは分け、同じ箱・ピン・配線の処理で描画する。
             _replayNodes = graph.Nodes;
-            _replayDrawing = ArrangeReplay(graph, reset);
+            _replayDrawing = ArrangeReplay(graph);
         }
         _mapCount.Text = graph.Nodes.Length == 0 ? "この時点までに表示できる端点はありません" :
             $"記録した端点 {graph.Nodes.Length}　/　{(overview ? "範囲内の通信線" : "ここまでに観測した通信線")} {graph.Edges.Length}" +

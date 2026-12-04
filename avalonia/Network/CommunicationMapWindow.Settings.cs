@@ -140,7 +140,7 @@ internal sealed partial class CommunicationMapWindow
         _timer.Interval = TimeSpan.FromSeconds(display.SnapshotRefreshSeconds);
         _externalToggle.IsChecked = display.ShowExternal;
         _udpToggle.IsChecked = display.ShowUdp;
-        if (_showingReplay) RefreshReplayTopology(reset: true);
+        if (_showingReplay) RefreshReplayTopology(force: true);
         else Render(true);
     }
 }

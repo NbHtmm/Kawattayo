@@ -304,7 +304,7 @@ internal sealed partial class CommunicationMapWindow
                 return;
             }
             FillProcesses();
-            if (_showingReplay) RefreshReplayTopology(reset: true);
+            if (_showingReplay) RefreshReplayTopology(force: true);
             else Render(true);
             dialog.Close();
         });
