@@ -38,7 +38,10 @@ internal sealed partial class CommunicationMapWindow
             ClickMockControl(box);
             CheckCaptureSmoke(_createMock!.IsEnabled, "記録の宛先の箱から模擬を作成できません。");
             ClickMockControl(_createMock!);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            await WaitForReplayDockVisual("MapMockIncoming");
+            CheckCaptureSmoke(_packetReplay.PaneDock.IsShown(MockPane) &&
+                _packetReplay.PaneDock.IsShown("Graph") && _graphPane.IsEffectivelyVisible,
+                "模擬パネルを開くと再生の通信図が隠れます。");
             var examples = FindMockControl<ListBox>("MapMockIncoming");
             CheckCaptureSmoke(examples.Items.Count == 2 && FindMockControl<SelectableTextBlock>("MapMockPreview").Text!
                 .Contains("設備状態レポート", StringComparison.Ordinal), "同じ名前の2受信例がまとまりません。");
@@ -50,6 +53,12 @@ internal sealed partial class CommunicationMapWindow
             int tcp = UnusedMockPort("TCP", IPAddress.Loopback);
             FindMockControl<TextBox>("MapMockName").Text = "設備コントローラ";
             FindMockControl<TextBox>("MapMockPort0").Text = first.ToString();
+            _packetReplay.PaneDock.SetShown(MockPane, false);
+            CheckCaptureSmoke(_graphPane.IsEffectivelyVisible, "模擬パネルを閉じると通信図が隠れます。");
+            OpenMockPane();
+            await WaitForReplayDockVisual("MapMockPort0");
+            CheckCaptureSmoke(FindMockControl<TextBox>("MapMockPort0").Text == first.ToString(),
+                "閉じて開き直すと編集中の模擬ポートが失われます。");
             FindMockControl<TextBox>("MapMockAddress1").Text = secondAddress.ToString();
             FindMockControl<TextBox>("MapMockPort1").Text = second.ToString();
             ClickMock("MapMockAddTcp");
@@ -104,7 +113,8 @@ internal sealed partial class CommunicationMapWindow
             await stream.ReadExactlyAsync(received, timeout.Token);
             CheckCaptureSmoke(received.SequenceEqual(reply), "TCP 分割送信を受信した接続に返信しません。");
 
-            ClickMockControl(_mapTab!);
+            _packetReplay.PaneDock.SetShown(MockPane, false);
+            CheckCaptureSmoke(_mockEditor.Pid == pid, "模擬パネルを閉じると稼働中の模擬が止まります。");
             SetReplayVisible(false);
             _groups.SelectedIndex = 0;
             await Refresh();
@@ -118,15 +128,27 @@ internal sealed partial class CommunicationMapWindow
             _gateways.Text = "";
             FitMap();
             await MockScreenshot(directory, "04-mock-live.png");
-            ClickMockControl(_mockTab!);
+            OpenMockPane();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+            CheckCaptureSmoke(_livePaneDock.IsShown(MockPane) && _graphPane.IsEffectivelyVisible &&
+                FindMockControl<TextBox>("MapMockPort0").Text == first.ToString(),
+                "ライブと再生で同じ通信模擬を引き継げません。");
             ClickMock("MapMockStop");
             CheckCaptureSmoke(_mockEditor.Pid is null, "模擬の停止が反映されません。");
             using var probe = new UdpClient(firstTarget);
         }
         finally
         {
-            ShowMock(false);
             SetReplayVisible(false);
+            _livePaneDock.SetShown(MockPane, false);
+            _packetReplay.PaneDock.SetShown(MockPane, false);
+            // Dock の分割が閉じた後は、ライブの通信図が再びウィンドウに載ってから座標を使う。
+            for (int attempt = 0; attempt < 60 && TopLevel.GetTopLevel(_canvas) != this; attempt++)
+            {
+                await Task.Delay(25);
+            }
+            CheckCaptureSmoke(TopLevel.GetTopLevel(_canvas) == this && _canvas.IsEffectivelyVisible,
+                "模擬パネルを閉じた後にライブの図が復元されません。");
             _snapshot = liveSnapshot;
             _search.Text = search;
             FillProcesses();

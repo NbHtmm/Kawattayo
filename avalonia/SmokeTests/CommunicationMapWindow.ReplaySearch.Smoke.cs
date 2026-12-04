@@ -46,11 +46,18 @@ internal sealed partial class CommunicationMapWindow
         var current = _packetReplay.PacketIndex;
         await WaitForReplayDockVisual("MapReplayPaneDockCloseSearch");
         await InvokeNativeCloseForSmoke(FindReplayControl<Button>("MapReplayPaneDockCloseSearch"));
+        CheckCaptureSmoke(list.ItemCount == 7 && _packetReplay.PacketIndex == current &&
+            !FindReplayControl<MapReplaySearchMarks>("MapReplaySearchMarks").IsHitTestVisible,
+            "検索を閉じても絞り込みと印が消えないか、再生位置が変わりました。");
         _replayFindButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await WaitForReplayDockVisual("MapReplayFindQuery");
+        var data = FindReplayControl<TextBox>("MapReplayFindData");
         CheckCaptureSmoke(ReferenceEquals(query, FindReplayControl<TextBox>("MapReplayFindQuery")) &&
-            _packetReplay.PacketIndex == current && list.ItemCount == 2,
-            "上部の検索は同じパネルを開き、条件と再生位置を維持する必要があります。");
+            string.IsNullOrEmpty(data.Text) && _packetReplay.PacketIndex == current,
+            "開き直したときに検索条件が空欄にならないか、再生位置が変わりました。");
+        data.Text = "温度上昇";
+        FindReplayControl<Button>("MapReplayFindSubmit").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitForFindStatusForSmoke(" / 2 件");
         await VerifySearchScopesForSmoke(list);
         await VerifyReplayRangeForSmoke(list, directory);
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);

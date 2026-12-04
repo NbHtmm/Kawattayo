@@ -205,7 +205,7 @@ internal sealed class MapReplayRangeBar : Control
 
     private static void DrawHandle(DrawingContext context, IBrush brush, Pen grip, double x, double center, bool focused)
     {
-        context.FillRectangle(brush, new Rect(x - 3.5, center - 12, 7, 24), 3);
+        context.FillRectangle(brush, new Rect(x - 4, center - 13, 8, 26), 3);
         context.DrawLine(grip, new Point(x, center - 4), new Point(x, center + 4));
         // キー操作の対象は、つまみの下の短い印で示す。
         if (focused)

@@ -60,7 +60,7 @@ internal sealed partial class MapPacketReplayView
     internal MapPaneDock PaneDock { get; }
 
     internal MapPacketReplayView(Window owner, Func<IReadOnlyList<MapReplaySet>> getSets,
-        Func<IReadOnlyDictionary<string, string>> snapshotHostNames, Border topologyHost,
+        Func<IReadOnlyDictionary<string, string>> snapshotHostNames, Border topologyHost, Border mockHost,
         CommunicationMapPreferences preferences, Action savePanes)
     {
         _owner = owner;
@@ -130,8 +130,10 @@ internal sealed partial class MapPacketReplayView
             ("Graph", "通信トポロジー", topologyHost),
             ("Packets", "パケット一覧", CommunicationMapWindow.Card(listHost)),
             ("Details", "デコード・パケット詳細", CommunicationMapWindow.Card(detail)),
-            (SearchPane, "パケット検索", _find.Control)
+            (SearchPane, "パケット検索", _find.Control),
+            (CommunicationMapWindow.MockPane, CommunicationMapWindow.MockPaneTitle, mockHost)
         ], DefaultWorkspace(new()), preferences.ReplayWorkspace ?? DefaultWorkspace(preferences.ReplayPanes));
+        PaneDock.PaneClosed += OnReplayPaneClosed;
         PaneDock.SaveOnClose(savePanes);
         var layout = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
         DockPanel.SetDock(_status, PanelDock.Bottom);

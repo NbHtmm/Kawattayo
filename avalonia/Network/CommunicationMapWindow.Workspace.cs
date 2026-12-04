@@ -40,7 +40,8 @@ internal sealed partial class CommunicationMapWindow
             ("Processes", "プロセス・セット", ProcessPane()),
             ("Graph", "通信トポロジー", _liveGraphHost),
             ("Inspector", "インスペクター", DetailPane()),
-            (TimelinePane, "送受信イベント（本文なし）", Card(_timeline))
+            (TimelinePane, "送受信イベント（本文なし）", Card(_timeline)),
+            (MockPane, MockPaneTitle, _liveMockHost)
         ], defaults, saved);
         _savedLiveWorkspace = _livePaneDock.Snapshot();
         _savedReplayWorkspace = _packetReplay.PaneDock.Snapshot();
@@ -92,6 +93,7 @@ internal sealed partial class CommunicationMapWindow
             source.Child = null;
             target.Child = _graphPane;
         }
+        AttachMockEditor(replay);
         _liveWorkspace.IsVisible = !replay;
         _liveToolbar!.IsVisible = !replay;
         _packetReplay.Body.IsVisible = replay;

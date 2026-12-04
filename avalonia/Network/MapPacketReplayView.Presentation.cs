@@ -13,7 +13,7 @@ namespace ShareFileWatch;
 
 internal sealed partial class MapPacketReplayView
 {
-    private const string PacketColumns = "52,86,40,*,*,1.15*,43";
+    private const string PacketColumns = "52,96,40,*,*,1.15*,43";
     private readonly Border _packetColumnHeader = new() { Classes = { "map-table-header" } };
     private readonly StackPanel _decodeHeading = new();
     private readonly SelectableTextBlock _decodedTitle = new()

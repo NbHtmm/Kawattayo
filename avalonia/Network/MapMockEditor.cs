@@ -41,6 +41,7 @@ internal sealed class MapMockEditor
     private readonly StackPanel _configuration = new();
     private readonly Grid _layout = new() { ColumnDefinitions = new("1.05*,6,1*"), IsVisible = false };
     private readonly StackPanel _replace = new() { IsVisible = false };
+    private bool _stacked;
     private Action? _applyReplacement;
     private readonly Button _start;
     private readonly Button _stop;
@@ -124,7 +125,44 @@ internal sealed class MapMockEditor
         _layout.Children.Add(left);
         _layout.Children.Add(divider);
         _layout.Children.Add(right);
-        return new DockPanel { Margin = new Thickness(9), Children = { top, _layout } };
+        var body = new DockPanel { Margin = new Thickness(9), Children = { top, _layout } };
+        body.SizeChanged += (_, args) => AdaptDockWidth(args.NewSize.Width, right, divider);
+        return body;
+    }
+
+    /// @brief 細いドックでは受信例と編集欄を上下に並べ、入力の幅を確保する。
+    private void AdaptDockWidth(double width, Control editor, GridSplitter divider)
+    {
+        bool stacked = width < 640;
+        // 境界を越えないサイズ変更では、仕切りの位置やスクロールを保つ。
+        if (_stacked == stacked)
+        {
+            return;
+        }
+        _stacked = stacked;
+        // コントロール自体は作り直さず、設定中の入力や選択を維持する。
+        if (stacked)
+        {
+            _layout.ColumnDefinitions = new("*");
+            _layout.RowDefinitions = new("0.85*,6,1.15*");
+            PlaceMockSplit(divider, editor, stacked: true);
+        }
+        else
+        {
+            _layout.RowDefinitions = new("*");
+            _layout.ColumnDefinitions = new("1.05*,6,1*");
+            PlaceMockSplit(divider, editor, stacked: false);
+        }
+    }
+
+    private static void PlaceMockSplit(GridSplitter divider, Control editor, bool stacked)
+    {
+        divider.ResizeDirection = stacked ? GridResizeDirection.Rows : GridResizeDirection.Columns;
+        Grid.SetColumn(divider, stacked ? 0 : 1);
+        Grid.SetColumn(editor, stacked ? 0 : 2);
+        Grid.SetRow(divider, stacked ? 1 : 0);
+        Grid.SetRow(editor, stacked ? 2 : 0);
+        ToolTip.SetTip(divider, "ドラッグして観測例と編集欄の大きさを調整");
     }
 
     private Control StateFields()

@@ -25,7 +25,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void UpdateReplaySearchCommand() => _replayFindButton.IsEnabled = CanSearchReplay;
 
-    private bool CanSearchReplay => _mapBody?.IsVisible == true && _packetReplay.HasRecording &&
+    private bool CanSearchReplay => _packetReplay.HasRecording &&
         _captureStage == CaptureStage.Idle && !_openingRecording;
 
     private bool OpenReplaySearch()

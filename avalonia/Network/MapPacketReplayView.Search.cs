@@ -22,6 +22,16 @@ internal sealed partial class MapPacketReplayView
         _find.FocusQuery();
     }
 
+    private void OnReplayPaneClosed(string pane)
+    {
+        // タブの切り替え・移動は閉じる操作ではないため、検索状態を維持する。
+        if (pane == SearchPane)
+        {
+            ResetSearch();
+            UpdateSearchProjection();
+        }
+    }
+
     private void SubmitSearch(MapReplaySearchCriteria query)
     {
         if (_findReady && query != MapReplaySearchCriteria.Empty && query == _findQuery)

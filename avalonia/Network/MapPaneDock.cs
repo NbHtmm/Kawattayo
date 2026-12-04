@@ -20,6 +20,7 @@ internal sealed class MapPaneDock
     private readonly MapPaneNode _defaults;
 
     internal Control Control => _control;
+    internal event Action<string>? PaneClosed;
 
     internal MapPaneDock(string automationId, (string Id, string Title, Control Content)[] panes,
         MapPaneNode defaults, MapPaneNode? saved)
@@ -28,6 +29,13 @@ internal sealed class MapPaneDock
         _defaults = defaults;
         AutomationProperties.SetAutomationId(_control, automationId);
         _control.Factory = _factory;
+        _factory.DockableClosed += (_, args) =>
+        {
+            if (args.Dockable?.Id is { } id)
+            {
+                PaneClosed?.Invoke(id);
+            }
+        };
         // Dock 標準の見出しにある閉じるボタンを使い、現在のタブを操作対象として識別する。
         _control.Styles.Add(new Style(s => s.Is<ToolChromeControl>().Template().OfType<Button>().Name("PART_CloseButton"))
         {
@@ -91,6 +99,14 @@ internal sealed class MapPaneDock
         {
             closeMenu();
             Apply(null);
+            // 初期配置に含まれないパネルは、個別に閉じた時と同じ後処理を行う。
+            foreach (string id in _tools.Keys)
+            {
+                if (shown.Contains(id) && !_defaults.Contains(id))
+                {
+                    PaneClosed?.Invoke(id);
+                }
+            }
             save();
         };
         menu.Children.Add(reset);

@@ -310,10 +310,11 @@ function Test-SctMapSearch($Map) {
     Invoke-SctMapButton $Map 'MapReplayPaneDockCloseSearch'
     [void](Wait-SctUi 'search panel closed' { !(Find-SctMapControl $Map 'MapReplayFindQuery') })
     Invoke-SctMapButton $Map 'MapReplayFind'
-    if ((Get-SctMapText $Map 'MapReplayFindQuery') -ne '192.0.2.1') {
-        throw 'Reopening the search panel lost the applied query.'
+    if ((Get-SctMapText $Map 'MapReplayFindQuery') -or (Get-SctMapText $Map 'MapReplayFindPort')) {
+        throw 'Reopening the search panel kept the old IP or port condition.'
     }
-    Assert-SctMapLabel $Map 'MapReplayFindStatus' '一致 2 / 2 件'
+    Assert-SctMapLabel $Map 'MapReplayFindStatus' '検索条件を入力してください。'
+    Assert-SctMapLabel $Map 'MapReplayCurrent' '3 / 3'
 }
 
 function Test-SctMapCancel($Map,[int]$OwnerId) {
@@ -366,7 +367,6 @@ function Test-SctMapMachines($Map,[int]$OwnerId) {
 }
 
 function Test-SctMapSelectedCaptureDialog($Map,[int]$OwnerId,[int]$MockPid,[int]$Port,[string]$Work) {
-    Invoke-SctMapButton $Map 'MapLiveTab'
     Invoke-SctMapButton $Map 'MapCaptureSwitch'
     Assert-SctMapLabel $Map 'MapCaptureMode' 'ライブ観測'
     Invoke-SctMapButton $Map 'MapZoomFit'
@@ -425,10 +425,14 @@ function Test-SctMapMockFromRecording($Map,[int]$OwnerId,[string]$Work) {
     Set-SctMapText $Map 'MapMockPort0' "$port"
     Set-SctMapText $Map 'MapMockReply' '01'
     Invoke-SctMapButton $Map 'MapMockAddRule'
-    Invoke-SctMapButton $Map 'MapLiveTab'
+    [void](Get-SctMapControl $Map 'MapReplayPlay')
+    [void](Get-SctMapControl $Map 'MapZoomActual')
+    Invoke-SctMapButton $Map 'MapReplayPaneDockCloseMock'
     Assert-SctMapVisibility $Map 'MapReplayPlay' 'MapMockStart'
     Invoke-SctMapButton $Map 'MapMockTab'
+    [void](Get-SctMapControl $Map 'MapZoomActual')
     if ((Get-SctMapText $Map 'MapMockPort0') -ne "$port") { throw 'Draft port was lost when navigating.' }
+    Save-SctMapWindow $Map $OwnerId (Join-Path $Work 'replay-with-mock.png')
     Invoke-SctMapButton $Map 'MapMockStart'
     $running = Wait-SctUi 'mock worker is ready' {
         $status = Find-SctMapControl $Map 'MapMockStatus'

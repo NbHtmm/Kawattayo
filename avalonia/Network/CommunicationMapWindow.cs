@@ -49,15 +49,16 @@ internal sealed partial class CommunicationMapWindow : Window
         {
             _preferences.Display = _preferences.Display with { AlwaysObserve = observationLaunch.Automatic };
         }
+        _mockEditor = new MapMockEditor(MockRuntimeChanged);
         _packetReplay = new MapPacketReplayView(this, GetReplaySets,
             () => new Dictionary<string, string>(_preferences.HostNames, StringComparer.OrdinalIgnoreCase),
-            _replayGraphHost, _preferences, () => SaveWorkspace(replay: true));
+            _replayGraphHost, _replayMockHost, _preferences, () => SaveWorkspace(replay: true));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         ConfigureReplaySearchCommand();
-        var commands = new List<Button> { _replayFindButton, CreateDisplayMenu(), MapSettingsButton() };
+        var commands = new List<Button> { _replayFindButton, BuildMockCommand(), CreateDisplayMenu(), MapSettingsButton() };
         if (commonSettings is not null) commands.Add(commonSettings(this));
         if (tools is not null) commands.Add(tools());
-        Content = WindowCommandBar.Wrap(this, BuildMockShell(BuildBody()), "collector-caption.png", commands.ToArray());
+        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commands.ToArray());
         SetReplayVisible(false);
         ApplyDisplayPreferences();
         UpdateObservationStatus();
@@ -88,7 +89,7 @@ internal sealed partial class CommunicationMapWindow : Window
             _traceWork?.Cancel();
             SaveWorkspace(_showingReplay);
             _packetReplay.Close();
-            _mockEditor?.Close();
+            _mockEditor.Close();
         };
     }
 

@@ -1,57 +1,49 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Layout;
-using Avalonia.Media;
+using TrafficLab;
+
 
 namespace ShareFileWatch;
 
 internal sealed partial class CommunicationMapWindow
 {
-    private MapMockEditor? _mockEditor;
-    private Control? _mapBody;
-    private Button? _mapTab;
-    private Button? _mockTab;
+    internal const string MockPane = "Mock";
+    internal const string MockPaneTitle = "通信模擬";
+    private readonly MapMockEditor _mockEditor;
+    private readonly Border _liveMockHost = new();
+    private readonly Border _replayMockHost = new();
     private Button? _createMock;
     private string? _mockSelection;
 
-    /// @brief 同じ窓でライブ・再生と模擬の編集を切り替える。模擬プロセスは維持する。
-    private Control BuildMockShell(Control map)
+    /// @brief 図を隠さず、作業中の画面に同じ模擬エディターを開く。
+    private Button BuildMockCommand()
     {
-        _mockEditor = new MapMockEditor(MockRuntimeChanged);
-        _mapBody = map;
-        _mapTab = ActionButton("通信マップ", () => ShowMock(false));
-        _mockTab = ActionButton("模擬構成", () => ShowMock(true));
-        _mapTab.Classes.Add("map-mock-action");
-        _mockTab.Classes.Add("map-mock-action");
-        AutomationProperties.SetAutomationId(_mapTab, "MapLiveTab");
-        AutomationProperties.SetAutomationId(_mockTab, "MapMockTab");
-        var buttons = new WrapPanel { Margin = new Thickness(8, 5, 8, 1), ItemSpacing = 6, LineSpacing = 4,
-            Children = { _mapTab, _mockTab } };
-        var dock = new DockPanel();
-        DockPanel.SetDock(buttons, PanelDock.Top);
-        dock.Children.Add(buttons);
-        dock.Children.Add(new Grid { Children = { map, _mockEditor.Body } });
-        ShowMock(false);
-        return dock;
+        var button = ActionButton(MockPaneTitle, OpenMockPane);
+        AutomationProperties.SetAutomationId(button, "MapMockTab");
+        ToolTip.SetTip(button, "通信マップに通信模擬パネルを表示");
+        return button;
     }
 
-    private void ShowMock(bool mock)
+    private void OpenMockPane()
     {
-        if (_mockEditor is not { } editor || _mapBody is null)
+        bool replay = _showingReplay;
+        var dock = replay ? _packetReplay.PaneDock : _livePaneDock;
+        dock.ShowAndActivate(MockPane);
+        SaveWorkspace(replay);
+    }
+
+    /// @brief モード別に配置だけを持ち、下書き・起動中のプロセスを引き継ぐ。
+    private void AttachMockEditor(bool replay)
+    {
+        Border source = replay ? _liveMockHost : _replayMockHost;
+        Border target = replay ? _replayMockHost : _liveMockHost;
+        // 状態の表示更新だけならエディター内のフォーカス・スクロールを維持する。
+        if (!ReferenceEquals(target.Child, _mockEditor.Body))
         {
-            return;
+            source.Child = null;
+            target.Child = _mockEditor.Body;
         }
-        if (mock)
-        {
-            _packetReplay.Pause();
-        }
-        _mapBody.IsVisible = !mock;
-        editor.Body.IsVisible = mock;
-        UpdateReplaySearchCommand();
-        _mapTab!.Classes.Set("map-accent", !mock);
-        _mockTab!.Classes.Set("map-accent", mock);
-        UpdateMockAction();
     }
 
     private MapNode? MockSourceNode =>
@@ -59,15 +51,15 @@ internal sealed partial class CommunicationMapWindow
 
     private void UpdateMockAction()
     {
-        if (_createMock is not { } action || _mockEditor is not { } editor)
+        if (_createMock is not { } action)
         {
             return;
         }
         bool available = MockSourceNode is { Pins.Length: > 0 } node &&
             node.Pins.Any(pin => pin.Protocol is "TCP" or "UDP") &&
-            (node.Process is not { } process || editor.MockName(process) is null);
+            (node.Process is not { } process || _mockEditor.MockName(process) is null);
         action.IsVisible = available;
-        action.IsEnabled = available && !editor.Busy;
+        action.IsEnabled = available && !_mockEditor.Busy;
     }
 
     private void SelectMockSource(MapNode node)
@@ -78,25 +70,29 @@ internal sealed partial class CommunicationMapWindow
 
     private void CreateMockFromSelection()
     {
-        if (_mockEditor is not { Busy: false } editor || MockSourceNode is not { } node)
+        if (_mockEditor.Busy || MockSourceNode is not { } node)
         {
             return;
         }
+        // 確認中にライブ／再生を切り替えても、作成元の通信記録を取り違えない。
+        bool replay = _showingReplay;
+        var rows = replay ? _packetReplay.MockRows : [];
+        var catalog = _packetReplay.MockCatalog;
+        Action openDraft = () => OpenMockDraft(node, replay, rows, catalog);
         // 作業中の構成は別のノードを選んだだけでは消えない。置換は別操作にする。
-        if (editor.HasDraft)
+        if (_mockEditor.HasDraft)
         {
-            ShowMock(true);
-            editor.ConfirmReplacement(() => OpenMockDraft(editor, node));
+            OpenMockPane();
+            _mockEditor.ConfirmReplacement(openDraft);
             return;
         }
-        OpenMockDraft(editor, node);
+        openDraft();
     }
 
-    private void OpenMockDraft(MapMockEditor editor, MapNode node)
+    private void OpenMockDraft(MapNode node, bool replay, MapReplayRow[] rows, CaptureMessageCatalog? catalog)
     {
-        var rows = _showingReplay ? _packetReplay.MockRows : [];
         // 再生の現在位置より後で現れる受信口も含める。採取時の機器識別を維持する。
-        if (_showingReplay)
+        if (replay)
         {
             string key = node.Key["replay:".Length..];
             var observed = rows.Where(row => row.DestinationKey == key && row.Packet.Destination is not null)
@@ -112,8 +108,8 @@ internal sealed partial class CommunicationMapWindow
         {
             node = node with { Name = NodeDisplayName(node) };
         }
-        editor.Open(node, rows, _packetReplay.MockCatalog);
-        ShowMock(true);
+        _mockEditor.Open(node, rows, catalog);
+        OpenMockPane();
     }
 
     private void MockRuntimeChanged()
@@ -128,7 +124,7 @@ internal sealed partial class CommunicationMapWindow
 
     private void ApplyMockAppearance(Button box, MapNode node, TextBlock label, ref string title)
     {
-        if (_showingReplay || node.Process is not { } process || _mockEditor?.MockName(process) is null)
+        if (_showingReplay || node.Process is not { } process || _mockEditor.MockName(process) is null)
         {
             return;
         }
