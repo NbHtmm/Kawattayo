@@ -2,6 +2,7 @@
 using Avalonia.Controls;
 using Avalonia.Automation;
 using Avalonia.Interactivity;
+using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Net;
@@ -35,9 +36,13 @@ internal sealed partial class CommunicationMapWindow
             var box = boxes.SingleOrDefault(button => AutomationProperties.GetName(button) == "192.0.2.2")
                 ?? throw new InvalidOperationException("模擬に使う再生の宛先が表示されません: " +
                     string.Join(", ", boxes.Select(AutomationProperties.GetName)));
-            ClickMockControl(box);
-            CheckCaptureSmoke(_createMock!.IsEnabled, "記録の宛先の箱から模擬を作成できません。");
-            ClickMockControl(_createMock!);
+            box.RaiseEvent(new ContextRequestedEventArgs { RoutedEvent = Control.ContextRequestedEvent });
+            var menu = _nodeGroupMenu ?? throw new InvalidOperationException("記録の箱の右クリックメニューが開きません。");
+            var create = menu.Items.OfType<MenuItem>().Single(item =>
+                AutomationProperties.GetAutomationId(item) == "MapContextCreateMock");
+            CheckCaptureSmoke(create.IsEnabled, "記録の宛先の箱から模擬を作成できません。");
+            menu.Close();
+            create.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             await WaitForReplayDockVisual("MapMockIncoming");
             CheckCaptureSmoke(_packetReplay.PaneDock.IsShown(MockPane) &&
                 _packetReplay.PaneDock.IsShown("Graph") && _graphPane.IsEffectivelyVisible,

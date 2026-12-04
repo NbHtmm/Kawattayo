@@ -276,7 +276,6 @@ internal sealed partial class CommunicationMapWindow : Window
                 string.Join(',', _bundles.Members(e).Select(m => m.Key))));
         var previousGraph = _graph;
         _graph = graph;
-        UpdateMockAction();
         if (_selectedLines.Count != 0)
         {
             var keys = graph.Edges.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);

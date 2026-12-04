@@ -160,7 +160,6 @@ internal sealed partial class CommunicationMapWindow
         if (gesture.IsRange)
         {
             // ピンや線の選択は、箱の範囲選択と同時に残さない。
-            _mockSelection = null;
             _selectedBoxes.Clear();
             if (!_showingReplay)
             {
@@ -172,7 +171,6 @@ internal sealed partial class CommunicationMapWindow
             {
                 _selectedBoxes.UnionWith(MapBoxMovement.InRange(gesture.Drawing.Boxes, ToMapPoint(gesture.Start), ToMapPoint(current)));
             }
-            UpdateMockAction();
             RedrawBoxSelection();
             return;
         }

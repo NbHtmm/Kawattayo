@@ -33,7 +33,6 @@ internal sealed partial class CommunicationMapWindow
             _replayNodes = graph.Nodes;
             _replayDrawing = ArrangeReplay(graph, reset);
         }
-        UpdateMockAction();
         _mapCount.Text = graph.Nodes.Length == 0 ? "この時点までに表示できる端点はありません" :
             $"記録した端点 {graph.Nodes.Length}　/　{(overview ? "範囲内の通信線" : "ここまでに観測した通信線")} {graph.Edges.Length}" +
             (graph.Omitted > 0 ? $"（ほか {graph.Omitted} 本）" : "");

@@ -13,9 +13,6 @@ internal sealed partial class CommunicationMapWindow
     private readonly MapMockEditor _mockEditor;
     private readonly Border _liveMockHost = new();
     private readonly Border _replayMockHost = new();
-    private Button? _createMock;
-    private string? _mockSelection;
-
     /// @brief 図を隠さず、作業中の画面に同じ模擬エディターを開く。
     private Button BuildMockCommand()
     {
@@ -46,34 +43,20 @@ internal sealed partial class CommunicationMapWindow
         }
     }
 
-    private MapNode? MockSourceNode =>
-        (_showingReplay ? _replayNodes : _graph?.Nodes)?.FirstOrDefault(node => node.Key == _mockSelection);
+    /// @brief TCP／UDP の箱だけが模擬元になる。模擬自身からの再作成はさせない。
+    private bool CanMockNode(MapNode node) =>
+        node.Pins.Any(pin => pin.Protocol is "TCP" or "UDP") &&
+        (node.Process is not { } process || _mockEditor.MockName(process) is null);
 
-    private void UpdateMockAction()
+    private void CreateMockFromNode(MapNode node)
     {
-        if (_createMock is not { } action)
+        // メニュー表示後に別の操作で起動済みになった場合は上書きしない。
+        if (_mockEditor.Busy || !CanMockNode(node))
         {
             return;
         }
-        bool available = MockSourceNode is { Pins.Length: > 0 } node &&
-            node.Pins.Any(pin => pin.Protocol is "TCP" or "UDP") &&
-            (node.Process is not { } process || _mockEditor.MockName(process) is null);
-        action.IsVisible = available;
-        action.IsEnabled = available && !_mockEditor.Busy;
-    }
-
-    private void SelectMockSource(MapNode node)
-    {
-        _mockSelection = node.Key;
-        UpdateMockAction();
-    }
-
-    private void CreateMockFromSelection()
-    {
-        if (_mockEditor.Busy || MockSourceNode is not { } node)
-        {
-            return;
-        }
+        // ドックの再配置でアンカーを作り直す前に、元の右クリックメニューを閉じる。
+        _nodeGroupMenu?.Close();
         // 確認中にライブ／再生を切り替えても、作成元の通信記録を取り違えない。
         bool replay = _showingReplay;
         var rows = replay ? _packetReplay.MockRows : [];
@@ -114,7 +97,6 @@ internal sealed partial class CommunicationMapWindow
 
     private void MockRuntimeChanged()
     {
-        UpdateMockAction();
         if (_showingReplay)
         {
             return;

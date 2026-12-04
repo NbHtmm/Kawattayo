@@ -1,4 +1,5 @@
 #if KAWATTAYO_SMOKE
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
@@ -19,6 +20,19 @@ internal sealed partial class CommunicationMapWindow
     {
         var surface = FindReplayControl<DockControl>("MapReplayPaneDock");
         var graph = FindDockToolOwner(surface.Layout!, "Graph");
+        var zoom = FindReplayControl<Border>("MapGraphCornerControls");
+        var corner = zoom.TranslatePoint(default, _graphPane);
+        CheckCaptureSmoke(corner is { } point && point.X > _graphPane.Bounds.Width / 2 &&
+            point.Y > _graphPane.Bounds.Height / 2 && zoom.Bounds.Height <= 35,
+            "拡大縮小は図の右下に小さく重ねる必要があります。");
+        CheckCaptureSmoke(graph.GripMode == GripMode.Hidden &&
+            FindDockToolOwner(surface.Layout!, "Packets").GripMode == GripMode.Visible,
+            "単独の通信図だけネイティブ見出しを省く必要があります。");
+        var display = FindMapDockControl<Button>("MapDisplayMenu");
+        OpenPaneForSmoke(display, "MapReplayToggleGraphGrip");
+        CheckCaptureSmoke(graph.GripMode == GripMode.Visible, "配置変更用に図の見出しを表示できません。");
+        OpenPaneForSmoke(display, "MapReplayToggleGraphGrip");
+        CheckCaptureSmoke(graph.GripMode == GripMode.Hidden, "図の見出しを隠せません。");
         var packets = FindDockToolOwner(surface.Layout!, "Packets");
         var graphTool = graph.VisibleDockables!.Single();
         var packetTool = packets.VisibleDockables!.Single();

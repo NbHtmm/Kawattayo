@@ -108,9 +108,9 @@ internal sealed partial class CommunicationMapWindow
                     SaveReplayPosition(drag, current);
                     RefreshReplayTopology(reset: true);
                 }
-                else if (_replayNodes?.FirstOrDefault(n => n.Key == drag.Node) is { } replayNode)
+                // クリックだけでは動かさず、既存の範囲選択の表示を更新する。
+                else
                 {
-                    SelectMockSource(replayNode);
                     RedrawBoxSelection();
                 }
                 e.Handled = true;

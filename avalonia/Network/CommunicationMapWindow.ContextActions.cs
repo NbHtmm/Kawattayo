@@ -14,6 +14,12 @@ internal sealed partial class CommunicationMapWindow
     private void OpenBoxActions(Control anchor, MapNode node, string? member)
     {
         var items = new List<MenuItem>();
+        // 右クリックした箱を直接使い、先に左クリックで選択する必要はない。
+        if (CanMockNode(node))
+        {
+            items.Add(MapMenuItem("この箱から模擬を作る…", "MapContextCreateMock",
+                () => CreateMockFromNode(node), !_mockEditor.Busy));
+        }
         if (_showingReplay)
         {
             items.Add(MapMenuItem("シーケンス図を表示", "MapContextSequence",

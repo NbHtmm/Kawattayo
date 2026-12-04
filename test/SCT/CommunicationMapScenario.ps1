@@ -415,8 +415,11 @@ function Test-SctMapSelectedCaptureDialog($Map,[int]$OwnerId,[int]$MockPid,[int]
 
 function Test-SctMapMockFromRecording($Map,[int]$OwnerId,[string]$Work) {
     Assert-SctMapVisibility $Map 'MapReplayPlay' 'MapMockFromNode'
-    Invoke-SctMapButton $Map 'MapTopologyNode' '192.0.2.2'
-    Invoke-SctMapButton $Map 'MapMockFromNode'
+    Invoke-SctMapButton $Map 'MapZoomFit'
+    $node = Get-SctMapControl $Map 'MapTopologyNode' '192.0.2.2'
+    Invoke-SctVerifiedClick $node '192.0.2.2' 0x0008 0x0010
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    Invoke-SctMapButton $root 'MapContextCreateMock' '' $OwnerId
     [void](Get-SctMapControl $Map 'MapMockIncoming')
     Invoke-SctMapButton $Map 'MapMockUseRequest'
     if ((Get-SctMapText $Map 'MapMockPattern') -replace '\s','' -cne 'A142') { throw 'Observed request was not copied.' }
@@ -471,11 +474,15 @@ function Test-SctMapReplayPanes($Map,[string]$Settings) {
         $list -and $details -and $details.Current.BoundingRectangle.Left -gt $list.Current.BoundingRectangle.Left
     })
     Assert-SctMapLabel $Map 'MapReplayCurrent' $before
-    Invoke-SctMapButton $Map 'MapReplayPaneDockCloseGraph'
+    Assert-SctMapVisibility $Map 'MapZoomActual' 'MapReplayPaneDockCloseGraph'
+    Invoke-SctMapDisplayCommand $Map 'MapReplayToggleGraphGrip'
+    [void](Get-SctMapControl $Map 'MapReplayPaneDockCloseGraph')
+    Invoke-SctMapDisplayCommand $Map 'MapReplayToggleGraphGrip'
+    Invoke-SctMapDisplayCommand $Map 'MapReplayHidePaneGraph'
     [void](Wait-SctUi 'replay graph closed' { !(Find-SctMapControl $Map 'MapZoomActual') })
     Assert-SctMapLabel $Map 'MapReplayCurrent' $before
     Invoke-SctMapButton $Map 'MapCaptureSwitch'
-    [void](Get-SctMapControl $Map 'MapLivePaneDockCloseGraph')
+    Assert-SctMapVisibility $Map 'MapZoomActual' 'MapLivePaneDockCloseGraph'
     Invoke-SctMapButton $Map 'MapLivePaneDockCloseInspector'
     [void](Wait-SctUi 'live inspector closed' { !(Find-SctMapControl $Map 'MapLivePaneDockCloseInspector') })
     Invoke-SctMapDisplayCommand $Map 'MapLiveResetPanes'

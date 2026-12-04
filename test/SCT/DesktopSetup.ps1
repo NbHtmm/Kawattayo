@@ -23,9 +23,7 @@
 
 }
 
-function Stop-SctDesktopInstance([Diagnostics.Process]$Process) {
-    $processId = $Process.Id
-    if ($Process.HasExited) { return }
+function Initialize-SctDesktopNative {
     if (!('SctDesktopNative' -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
@@ -89,6 +87,12 @@ public static class SctDesktopNative
 }
 "@
     }
+}
+
+function Stop-SctDesktopInstance([Diagnostics.Process]$Process) {
+    $processId = $Process.Id
+    if ($Process.HasExited) { return }
+    Initialize-SctDesktopNative
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
     $root = [Windows.Automation.AutomationElement]::RootElement
     $pidCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $processId)
@@ -176,6 +180,7 @@ function Open-SctLegacyTrayMenu($Root) {
 }
 
 function Invoke-SctVerifiedClick($Element, [string]$Name, [uint32]$Down, [uint32]$Up) {
+    Initialize-SctDesktopNative
     $rect = $Element.Current.BoundingRectangle
     if (!$Element.Current.IsEnabled -or $rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) {
         throw "The expected control is not enabled and visible: $Name."

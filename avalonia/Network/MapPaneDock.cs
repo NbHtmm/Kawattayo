@@ -2,6 +2,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Dock.Avalonia.Controls;
 using Dock.Model.Avalonia;
 using Dock.Model.Avalonia.Controls;
@@ -14,10 +15,13 @@ namespace ShareFileWatch;
 /// @brief ウィンドウ内の操作・データを保持したまま、表示部品だけを組み替える。
 internal sealed class MapPaneDock
 {
+    private const string GraphPaneId = "Graph";
     private readonly DockControl _control = new() { InitializeFactory = true, InitializeLayout = false };
     private readonly Factory _factory = new();
     private readonly Dictionary<string, Tool> _tools;
     private readonly MapPaneNode _defaults;
+    private bool _showGraphGrip;
+    private bool _gripRefreshQueued;
 
     internal Control Control => _control;
     internal event Action<string>? PaneClosed;
@@ -36,6 +40,11 @@ internal sealed class MapPaneDock
                 PaneClosed?.Invoke(id);
             }
         };
+        // Dock の移動でグループの順番・個数が変わった後は、図専用かどうかを判定し直す。
+        _factory.DockableAdded += (_, _) => QueueGraphGripRefresh();
+        _factory.DockableRemoved += (_, _) => QueueGraphGripRefresh();
+        _factory.DockableMoved += (_, _) => QueueGraphGripRefresh();
+        _factory.DockableSwapped += (_, _) => QueueGraphGripRefresh();
         // Dock 標準の見出しにある閉じるボタンを使い、現在のタブを操作対象として識別する。
         _control.Styles.Add(new Style(s => s.Is<ToolChromeControl>().Template().OfType<Button>().Name("PART_CloseButton"))
         {
@@ -92,6 +101,7 @@ internal sealed class MapPaneDock
             };
             menu.Children.Add(open);
         }
+        AddGraphDisplayActions(menu, prefix, shown, closeMenu, save);
         var reset = new Button { Content = "配置を初期化" };
         AutomationProperties.SetAutomationId(reset, prefix + "ResetPanes");
         ToolTip.SetTip(reset, "パネルの配置と表示を既定に戻します。");
@@ -111,6 +121,74 @@ internal sealed class MapPaneDock
         };
         menu.Children.Add(reset);
         return menu;
+    }
+
+    /// @brief 単独の図では標準ヘッダーを省き、表示メニューに配置と閉じる操作を残す。
+    private void AddGraphDisplayActions(StackPanel menu, string prefix, MapPaneNode shown, Action closeMenu, Action save)
+    {
+        // 図を閉じている場合は、ほかのパネルと同じ「表示する」操作だけを出す。
+        if (!shown.Contains(GraphPaneId))
+        {
+            return;
+        }
+
+        var grip = new Button { Content = _showGraphGrip ? "図の見出しを隠す" : "図の見出しを表示（配置変更）" };
+        AutomationProperties.SetAutomationId(grip, prefix + "ToggleGraphGrip");
+        grip.Click += (_, _) =>
+        {
+            closeMenu();
+            _showGraphGrip = !_showGraphGrip;
+            RefreshGraphGrip();
+        };
+        var close = new Button { Content = "通信トポロジーを閉じる" };
+        AutomationProperties.SetAutomationId(close, prefix + "HidePaneGraph");
+        close.Click += (_, _) =>
+        {
+            closeMenu();
+            SetShown(GraphPaneId, false);
+            save();
+        };
+        menu.Children.Add(grip);
+        menu.Children.Add(close);
+    }
+
+    private void QueueGraphGripRefresh()
+    {
+        // ドックによる一連の移動を待ち、中間状態でヘッダーを切り替えない。
+        if (_gripRefreshQueued)
+        {
+            return;
+        }
+        _gripRefreshQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _gripRefreshQueued = false;
+            RefreshGraphGrip();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void RefreshGraphGrip()
+    {
+        // モードごとの現在のドックだけを操作する。
+        if (_control.Layout is IDock root)
+        {
+            RefreshGraphGrip(root);
+        }
+    }
+
+    private void RefreshGraphGrip(IDock dock)
+    {
+        var visible = dock.VisibleDockables ?? [];
+        // 別のパネルとタブを共有する場合は、共通の見出し・切替操作を残す。
+        if (dock is IToolDock tools)
+        {
+            bool singleGraph = visible.Count == 1 && visible[0].Id == GraphPaneId;
+            tools.GripMode = singleGraph && !_showGraphGrip ? GripMode.Hidden : GripMode.Visible;
+        }
+        foreach (var child in visible.OfType<IDock>())
+        {
+            RefreshGraphGrip(child);
+        }
     }
 
     internal bool IsShown(string id) => Snapshot().Contains(id);
@@ -168,6 +246,7 @@ internal sealed class MapPaneDock
         root.ActiveDockable = content;
         _factory.InitLayout(root);
         _control.Layout = root;
+        RefreshGraphGrip(root);
     }
 
     private IDock CreateDock(MapPaneNode node)

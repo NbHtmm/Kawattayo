@@ -238,18 +238,22 @@ internal sealed partial class CommunicationMapWindow
             legend.IsVisible = !_showingReplay;
             replayLegend.IsVisible = _showingReplay;
         };
-        var panel = new Grid { RowDefinitions = new("Auto,*,Auto,Auto") };
-        var heading = BuildGraphHeader();
+        var panel = new Grid { RowDefinitions = new("*,Auto,Auto") };
         _mapCount.Classes.Add("map-muted");
-        SetRow(panel, heading, 0);
-        SetRow(panel, view, 1);
-        SetRow(panel, _traceStrip, 2);
-        SetRow(panel, new Grid { Children = { legend, replayLegend } }, 3);
+        _mapCount.Margin = new Thickness(10, 0, 10, 2);
+        var information = new StackPanel { Children = { _mapCount, new Grid { Children = { legend, replayLegend } } } };
+        var controls = BuildGraphCornerControls();
+        Grid.SetColumn(controls, 1);
+        // 凡例と同じ下端に置き、箱・ピン・スクロールバーの当たり判定には重ねない。
+        var footer = new Grid { ColumnDefinitions = new("*,Auto"), Children = { information, controls } };
+        SetRow(panel, view, 0);
+        SetRow(panel, _traceStrip, 1);
+        SetRow(panel, footer, 2);
         return Card(panel);
     }
 
-    /// @brief ライブ・再生で同じ図の操作位置を使い、選択した箱に対する操作だけを表示する。
-    private Control BuildGraphHeader()
+    /// @brief 図の右下に小さな操作欄を置き、図の上端に操作用の行を設けない。
+    private Control BuildGraphCornerControls()
     {
         var zoomOut = ActionButton("−", () => SetZoom(_zoom / 1.15));
         var zoomIn = ActionButton("＋", () => SetZoom(_zoom * 1.15));
@@ -264,14 +268,30 @@ internal sealed partial class CommunicationMapWindow
         AutomationProperties.SetAutomationId(fit, "MapZoomFit");
         var arrange = ActionButton("再整列", ResetMapArrangement);
         _replaySensitiveArrangement = arrange;
-        _createMock = ActionButton("この箱から模擬を作る", CreateMockFromSelection);
-        _createMock.IsVisible = false;
-        AutomationProperties.SetAutomationId(_createMock, "MapMockFromNode");
-        return new WrapPanel
+        foreach (var button in new[] { zoomOut, zoomIn, actual, fit, arrange })
         {
-            Margin = new Thickness(10, 5), ItemSpacing = 8, LineSpacing = 4,
-            Children = { SectionTitle("接続トポロジー"), zoomOut, _zoomLabel, zoomIn, actual, fit, arrange, _createMock, _mapCount }
+            button.MinWidth = 22;
+            button.MinHeight = 23;
+            button.FontSize = 11;
+            button.Padding = new Thickness(4, 1);
+        }
+        _zoomLabel.FontSize = 11;
+        _zoomLabel.VerticalAlignment = VerticalAlignment.Center;
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 3,
+            Children = { zoomOut, _zoomLabel, zoomIn, actual, fit, arrange }
         };
+        var overlay = new Border
+        {
+            Child = controls, Padding = new Thickness(4), CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1), Margin = new Thickness(0, 1, 5, 3),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom
+        };
+        overlay.Bind(Border.BackgroundProperty, DesktopAppearance.Resource(Surface));
+        overlay.Bind(Border.BorderBrushProperty, DesktopAppearance.Resource(Divider));
+        AutomationProperties.SetAutomationId(overlay, "MapGraphCornerControls");
+        return overlay;
     }
 
     private Control? _replaySensitiveArrangement;

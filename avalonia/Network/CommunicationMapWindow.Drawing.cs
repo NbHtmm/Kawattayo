@@ -325,7 +325,6 @@ internal sealed partial class CommunicationMapWindow
             {
                 Select(node.Key);
             }
-            SelectMockSource(node);
         };
         if (movable) button.Cursor = new Cursor(StandardCursorType.SizeAll);
         var member = _showingReplay ? null : IsExternal(node) ? node.Key : node.Process?.Path;

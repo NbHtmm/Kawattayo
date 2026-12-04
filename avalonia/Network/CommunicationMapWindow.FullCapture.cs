@@ -168,12 +168,7 @@ internal sealed partial class CommunicationMapWindow
             _selectedBoxes.Clear();
             SaveTopologyViewport();
         }
-        if (changing)
-        {
-            _mockSelection = null;
-        }
         _showingReplay = replay;
-        UpdateMockAction();
         if (!replay) _packetReplay.Pause();
         // 切り替える前のドックだけを保存し、もう一方の配置を変更しない。
         if (changing)
