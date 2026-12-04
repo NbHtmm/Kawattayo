@@ -46,11 +46,8 @@ function Invoke-SctCommonAppearance([string]$Package,[string]$Work) {
             try { ([IO.File]::ReadAllText($config) | ConvertFrom-Json).DarkMode }
             catch { $false } # An atomic settings update can temporarily hold the file.
         })
-        # Close requests are asynchronous. Confirm each child is gone before closing its owner.
         foreach ($child in @($local,$common,$restore,$trial,$collector,$settings,$targets,$history,$helpWindow)) {
-            $title = $child.Current.Name
-            $child.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-            [void](Wait-SctUi "closed window: $title" { !(Get-SctOwnedWindow $p.Id $title) })
+            Close-SctPreferenceChild $p $child
         }
         Invoke-SctUiButton $main '閉じる'
         if (!$p.WaitForExit(7000) -or $p.ExitCode -ne 0) { throw 'Cannot restart the fixture safely.' }

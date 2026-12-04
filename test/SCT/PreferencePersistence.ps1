@@ -53,10 +53,11 @@ function Invoke-SctPreferencePersistence([string]$Package,[string]$Work) {
             (Get-SctPreferenceValue $settings '監視間隔（秒）').Current.Value -eq 37 -and
                 (Get-SctPreferenceValue $common '文字サイズ（pt）').Current.Value -eq 17
         })
-        $common.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $settings.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        $targets.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-        if (!$p.CloseMainWindow() -or !$p.WaitForExit(7000) -or $p.ExitCode -ne 0) {
+        foreach ($child in @($common,$settings,$targets)) {
+            Close-SctPreferenceChild $p $child
+        }
+        Invoke-SctUiButton $main '閉じる'
+        if (!$p.WaitForExit(7000) -or $p.ExitCode -ne 0) {
             throw 'Graceful fixture exit is required to verify persistence.'
         }
         $saved = [IO.File]::ReadAllText($config) | ConvertFrom-Json
@@ -107,6 +108,13 @@ function Get-SctPreferenceValue($Settings,[string]$Label) {
     $spinner = [Windows.Automation.TreeWalker]::RawViewWalker.GetNextSibling($anchor)
     if (!$spinner -or $spinner.Current.ControlType -ne [Windows.Automation.ControlType]::Spinner) { throw "No spinner adjacent to $Label." }
     $spinner.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+}
+
+function Close-SctPreferenceChild([Diagnostics.Process]$Process, $Window) {
+    # 閉じる要求は非同期なので、親ウィンドウを触る前に子が消えたことを確認する。
+    $title = $Window.Current.Name
+    $Window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    [void](Wait-SctUi "closed window: $title" { !(Get-SctOwnedWindow $Process.Id $title) })
 }
 
 function Stop-SctPreferenceFixture($Process) {
