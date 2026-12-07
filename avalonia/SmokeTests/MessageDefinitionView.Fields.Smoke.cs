@@ -68,7 +68,8 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             var embedded = view._rows[0];
             Require(embedded.Field is { Kind: "Struct", Structure: "common1", Name: "header" } && embedded.Inner.IsVisible && !embedded.InnerHost.IsVisible &&
-                Equals(embedded.Inner.Content, "▸ 中の値"), "共通型の行に、中の値を開くボタンを出す");
+                Equals(embedded.Inner.Content, "▶") && Grid.GetColumn(embedded.Inner) == 0,
+                "共通型の行の左端を閉じた三角で示す");
             embedded.Inner.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await Settle();
             Require(embedded.InnerHost.IsVisible && view.FindBox("header の中の値 message_id") is not null && view.FindBox("header の中の値 message_size") is null,
@@ -77,7 +78,7 @@ internal sealed partial class MessageDefinitionView
             view.FindBox("header の中の値 message_id")!.Text = "0x21";
             await Settle();
             var message = view._current!;
-            Require(message.Fields[0].Values is { Count: 1 } values && values["message_id"] == "0x21" && Equals(embedded.Inner.Content, "▾ 中の値（1）") &&
+            Require(message.Fields[0].Values is { Count: 1 } values && values["message_id"] == "0x21" && Equals(embedded.Inner.Content, "▼") &&
                 !view._problem.IsVisible, "メッセージごとの値を定義に入れる");
             Require(view.HexText().StartsWith("0000  01 00 21 00 02 00 00 00 00", StringComparison.Ordinal) &&
                 view._trialBoxes["header.message_size"] is { IsReadOnly: true, Text: "2" },
@@ -85,6 +86,11 @@ internal sealed partial class MessageDefinitionView
 
             // 複製したメッセージで値を変えても、元のメッセージの値は変わらない。識別条件には ID の値を引き継ぐ。
             view.Duplicate();
+            await Settle();
+            var duplicated = view._rows[0];
+            Require(!duplicated.InnerHost.IsVisible && duplicated.Field.Values is { Count: 1 } && Equals(duplicated.Inner.Content, "▶"),
+                "値が設定済みの共通型を開いても最初は閉じている");
+            duplicated.Inner.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await Settle();
             view.FindBox("header の中の値 message_id")!.Text = "0x22";
             await Settle();
@@ -197,7 +203,7 @@ internal sealed partial class MessageDefinitionView
                 "Enter で中身を開き、共通型の中の項目を出す");
             view.FindBox("header の中の値 protocol_id", view._detailCard)!.Text = "5";
             await Settle();
-            Require(fields[0].Values!["protocol_id"] == "5" && Equals(view.Row(fields[0]).Inner.Content, "▾ 中の値（2）") &&
+            Require(fields[0].Values!["protocol_id"] == "5" && AutomationProperties.GetName(view.Row(fields[0]).Inner)?.Contains("指定済み 2 件") == true &&
                 view._trialProblem.IsVisible && view._trialProblem.Text!.Contains("2 バイト単位") && view._trialProblem.Text.Contains("予備の項目"), "中身で変えた値を定義と表に反映する");
             SaveDiagramScreenshot(host, fixture, "message-diagram-detail.png");
             view.PressKey(view._detailCard, Key.Escape);

@@ -84,7 +84,7 @@ internal sealed partial class MessageDefinitionView
     private string InnerKey(MessageField field) => (_current?.Name ?? "") + "\n" + field.Name;
 
     private bool IsInnerOpen(FieldRow row) =>
-        row.Detail || (_innerOpen.TryGetValue(InnerKey(row.Field), out bool open) ? open : row.Field.Values is { Count: > 0 });
+        row.Detail || _innerOpen.GetValueOrDefault(InnerKey(row.Field));
 
     /// @brief 埋め込んだ共通型の中の項目の一覧を、開いているときだけ作り直す。
     private void RefreshInner(FieldRow row)
@@ -98,7 +98,11 @@ internal sealed partial class MessageDefinitionView
     private static void UpdateInnerLabel(FieldRow row, bool open)
     {
         int count = row.Field.Values?.Count ?? 0;
-        row.Inner.Content = (open ? "▾ " : "▸ ") + (count > 0 ? $"中の値（{count}）" : "中の値");
+        row.Inner.Content = open ? "▼" : "▶";
+        string label = open ? "中の値を閉じる" : "中の値を開く";
+        if (count > 0) label += $"（指定済み {count} 件）";
+        ToolTip.SetTip(row.Inner, label);
+        AutomationProperties.SetName(row.Inner, $"{row.Field.Name}：{label}");
     }
 
     /// @brief 共通型の中の項目を並べ、このメッセージ（この項目）だけの値を入れられるようにする。

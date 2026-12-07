@@ -234,7 +234,24 @@ internal sealed partial class MessageDefinitionView
             ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowEnglish");
             await Settle();
             Require(window._rows.All(row => row.English.IsVisible), "表示メニューで項目の英名の列を出す");
+            Require(window._rows.All(row => !row.MinByteCount.IsVisible && !row.MaxByteCount.IsVisible),
+                "最小・最大の列は既定で隠す");
+            ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowNumericRanges");
+            await Settle();
+            var ranged = window._rows[0];
+            var settings = (Grid)((StackPanel)ranged.Frame!.Child!).Children[0];
+            Require(ranged.MinByteCount.IsVisible && ranged.MaxByteCount.IsVisible && !window._rows[1].MaxByteCount.IsVisible &&
+                Grid.GetColumn(ranged.MinByteCount) < Grid.GetColumn(ranged.MaxByteCount) &&
+                Grid.GetRow(ranged.RangeCell) == Grid.GetRow(ranged.Name) && ReferenceEquals(ranged.RangeCell.Parent, settings),
+                "値域の列に最小・最大を横に並べ、項目名と同じ行に出す");
+            ranged.MinByteCount.Text = "0";
+            await Settle();
+            ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowNumericRanges");
+            await Settle();
+            Require(!window._rows[0].MinByteCount.IsVisible && window._rows[0].Field.MinValue == "0",
+                "列を折りたたんでも編集した値を失わない");
             var type = window._rows[0];
+            type.MinByteCount.Text = "";
             Require(type.Unit.Text == "ビット（0～255）" && window._rows[1].Unit.Text == "バイト（16進 8 桁）", "大きさから表せる値の範囲を示す");
             type.Size.Text = "16";
             await Settle();

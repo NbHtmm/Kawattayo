@@ -339,6 +339,7 @@ internal sealed partial class MessageDefinitionView : UserControl
         {
             var library = await Task.Run(() => MessageLibrary.Load(_directory));
             _definitions.Clear();
+            _innerOpen.Clear();
             _definitions.AddRange(library.Definitions.Select(MessageLibrary.Copy));
             MigrateLengthValueRanges(_definitions);
             _rules.Clear();

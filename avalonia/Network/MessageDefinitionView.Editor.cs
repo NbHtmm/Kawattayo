@@ -32,7 +32,10 @@ internal sealed partial class MessageDefinitionView
             Structure.MinWidth = 200 * scale;
             CountMode.MinWidth = 130 * scale;
             Count.Width = 64 * scale;
-            MaxByteCount.Width = MinByteCount.Width = 120 * scale;
+            if (detail)
+            {
+                MaxByteCount.Width = MinByteCount.Width = 120 * scale;
+            }
             Terminator.Width = 120 * scale;
             Alignment.MinWidth = 112 * scale;
             SizeScope.MinWidth = 150 * scale;
@@ -43,11 +46,38 @@ internal sealed partial class MessageDefinitionView
             ElementLabel.Width = countLabel.Width = 44 * scale;
             CountLine = Line(countLabel, CountMode, Count, CountUnit);
             ScopeLine = Line(Label("範囲"), SizeScope, SizeUnit);
-            MaxByteLine = Line(Label("値域"), MinByteCount, Label("～"), MaxByteCount);
+            MaxByteLine = detail ? Line(Label("値域"), MinByteCount, Label("～"), MaxByteCount) : Line();
+            RangeCell = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), ColumnSpacing = 4 };
+            if (!detail)
+            {
+                Place(RangeCell, MinByteCount, 0, 0);
+                Place(RangeCell, Label("～"), 0, 1);
+                Place(RangeCell, MaxByteCount, 0, 2);
+            }
             TerminatorLine = Line(Label("終端 (16進)"), Terminator);
             AlignmentLine = Line(Label("境界"), Alignment, AlignmentCount, Label("バイト"));
-            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine, CountLine, ScopeLine, MaxByteLine, TerminatorLine, AlignmentLine } };
-            DefaultCell = new Panel { Children = { Default, Auto, Inner } };
+            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine } };
+            if (detail)
+            {
+                foreach (var section in new[] { CountLine, ScopeLine, MaxByteLine, TerminatorLine, AlignmentLine })
+                {
+                    SizePanel.Children.Add(section);
+                }
+            }
+            else
+            {
+                // 項目表は1行のまま。種類ごとの補足設定は、ボタンを押したときだけ開く。
+                Element.MaxWidth = 152 * scale;
+                Length.MaxWidth = 200 * scale;
+                Structure.MaxWidth = 300 * scale;
+                Unit.MaxWidth = 90 * scale;
+                Unit.TextTrimming = TextTrimming.CharacterEllipsis;
+                Settings.Flyout = new Flyout
+                {
+                    Content = new StackPanel { Spacing = 6, Children = { CountLine, ScopeLine, TerminatorLine, AlignmentLine } }
+                };
+            }
+            DefaultCell = new Panel { Children = { Default, Auto } };
             Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
         }
 
@@ -77,14 +107,20 @@ internal sealed partial class MessageDefinitionView
         internal ComboBox SizeUnit { get; } = new() { ItemsSource = SizeUnits };
         internal TextBox Default { get; } = new() { MaxLength = 2400 };
         internal TextBlock Auto { get; } = new() { Text = "自動で入ります", Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 6, 0, 0) };
-        internal Button Inner { get; } = new() { Padding = new Thickness(8, 4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+        internal Button Inner { get; } = new()
+        {
+            Background = Brushes.Transparent, BorderThickness = default, Padding = new Thickness(0),
+            MinWidth = 0, MinHeight = 28, HorizontalContentAlignment = HorizontalAlignment.Center
+        };
         internal CheckBox Little { get; } = new();
         internal CheckBox Header { get; } = new();
-        // 大きさの欄は、1 行目に大きさ、2 行目に繰り返しの回数かメッセージサイズの数え方を並べる。
+        internal Button Settings { get; } = new() { Content = "設定…", Padding = new Thickness(7, 4) };
+        // 詳細フォームと表で同じ入力欄を使い、置き場所だけを変える。
         internal StackPanel SizeLine { get; }
         internal StackPanel CountLine { get; }
         internal StackPanel ScopeLine { get; }
         internal StackPanel MaxByteLine { get; }
+        internal Grid RangeCell { get; }
         internal StackPanel TerminatorLine { get; }
         internal StackPanel AlignmentLine { get; }
         internal StackPanel SizePanel { get; }
@@ -318,9 +354,11 @@ internal sealed partial class MessageDefinitionView
         _ruleSection.Children.Add(addRule);
 
         AutomationProperties.SetAutomationId(_linkInfo, "MessageDefinitionLinks");
+        AutomationProperties.SetAutomationId(_numericRangeToggle, "MessageDefinitionToggleNumericRanges");
+        _numericRangeToggle.IsCheckedChanged += (_, _) => SetNumericRangesVisible(_numericRangeToggle.IsChecked == true);
         var fieldButtons = new WrapPanel { Children = { addField, addPadding } };
         addField.Margin = new Thickness(0, 0, 8, 4);
-        _fieldsTab.Content = TabPage(new StackPanel { Spacing = 8, Margin = new Thickness(4, 8, 8, 12), Children = { fieldsHint, _linkInfo, fields, fieldButtons } });
+        _fieldsTab.Content = TabPage(new StackPanel { Spacing = 8, Margin = new Thickness(4, 8, 8, 12), Children = { fieldsHint, _numericRangeToggle, _linkInfo, fields, fieldButtons } });
         // タブを切り替えたら、図の「中身」は閉じる（表と同時には出さない）。
         _tabs.SelectionChanged += (_, e) =>
         {
@@ -379,15 +417,27 @@ internal sealed partial class MessageDefinitionView
     private static TextBlock Heading(string text) => new() { Text = text, FontSize = 15, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) };
 
     /// @brief 項目の表の列幅。英名の列は「表示」で出したときだけ幅を取る。
-    private ColumnDefinitions FieldColumns() => new(FieldColumnsText(_showEnglish, DesktopAppearance.TextScale()));
+    private ColumnDefinitions FieldColumns() => new(FieldColumnsText(_showEnglish, DesktopAppearance.TextScale(), _showNumericRanges));
 
     /// @brief 項目の表の列幅を、文字サイズの倍率に合わせて返す。色の目印の列（2 列目）だけは、文字を出さないので広げない。
-    internal static string FieldColumnsText(bool english, double scale)
+    internal static string FieldColumnsText(bool english, double scale, bool ranges = false)
     {
-        int[] widths = [34, 10, 120, 104, english ? 104 : 0, 152, 340, 104, 32, 46];
+        int[] widths = [60, 10, 120, 104, english ? 104 : 0, 152, 306, 78, ranges ? 232 : 0, 104, 32, 46];
         return string.Join(",", widths.Select((width, index) => index == 1 ? width : (int)Math.Round(width * scale)));
     }
-    private const int EnglishColumn = 4;
+    private const int EnglishColumn = 4, RangeColumn = 8;
+    private readonly CheckBox _numericRangeToggle = new() { Content = "値域の列を表示" };
+
+    private void SetNumericRangesVisible(bool show)
+    {
+        if (_showNumericRanges == show)
+        {
+            return;
+        }
+        _showNumericRanges = show;
+        _numericRangeToggle.IsChecked = show;
+        RebuildFields();
+    }
 
     /// @brief 行の操作をまとめた「⋯」ボタン。右クリックと同じメニューを開く。
     private static Button MoreButton(string name, MenuFlyout menu)
@@ -773,10 +823,10 @@ internal sealed partial class MessageDefinitionView
         MigrateLengthValueRanges([_current]);
         SetTabHeader(_fieldsTab, $"項目（{_current.Fields.Count}）");
         var header = new Grid { ColumnDefinitions = FieldColumns(), Opacity = 0.75, Margin = new Thickness(0, 0, 0, 2) };
-        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ・設定", "初期値", "LE", "ヘッダ"];
+        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ", "詳細", "値域", "初期値", "LE", "ヘッダ"];
         for (int i = 0; i < titles.Length; i++)
         {
-            var title = new TextBlock { Text = titles[i], Margin = new Thickness(2, 0, 6, 0), IsVisible = i != EnglishColumn || _showEnglish };
+            var title = new TextBlock { Text = titles[i], Margin = new Thickness(2, 0, 6, 0), IsVisible = i switch { EnglishColumn => _showEnglish, RangeColumn => _showNumericRanges, _ => true } };
             Grid.SetColumn(title, i);
             header.Children.Add(title);
         }
@@ -899,6 +949,7 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetName(row.Japanese, "項目の和名");
         AutomationProperties.SetName(row.English, "項目の英名");
         AutomationProperties.SetName(row.Kind, "項目の種類");
+        AutomationProperties.SetName(row.Settings, $"{field.Name} の詳細設定");
         AutomationProperties.SetName(row.Size, "項目の大きさ");
         AutomationProperties.SetName(row.Default, "項目の初期値");
         AutomationProperties.SetName(row.Count, "繰り返しの回数");
@@ -1059,14 +1110,19 @@ internal sealed partial class MessageDefinitionView
         ToolTip.SetTip(chip, "「図で編集」の同じ項目のブロックと同じ色です。");
         var grid = new Grid { ColumnDefinitions = FieldColumns() };
         row.English.IsVisible = _showEnglish;
-        Control[] cells = [actions, chip, row.Name, row.Japanese, row.English, row.Kind, row.SizePanel, row.DefaultCell, row.Little, row.Header];
+        double scale = DesktopAppearance.TextScale();
+        var left = new Grid { ColumnDefinitions = new ColumnDefinitions($"{(int)Math.Round(23 * scale)},*"), ColumnSpacing = 2 };
+        Place(left, row.Inner, 0, 0);
+        Place(left, actions, 0, 1);
+        Control[] cells = [left, chip, row.Name, row.Japanese, row.English, row.Kind, row.SizePanel, row.Settings,
+            row.RangeCell, row.DefaultCell, row.Little, row.Header];
         for (int i = 0; i < cells.Length; i++)
         {
             cells[i].Margin = new Thickness(0, 0, i == 1 ? 4 : 6, 0);
-            // 色の帯だけは、2 行になる行でも行の高さいっぱいに伸ばす。
+            // 色の帯以外は、同じ1行の中央にそろえる。
             if (i != 1)
             {
-                cells[i].VerticalAlignment = VerticalAlignment.Top;
+                cells[i].VerticalAlignment = VerticalAlignment.Center;
             }
             Grid.SetColumn(cells[i], i);
             grid.Children.Add(cells[i]);
@@ -1541,7 +1597,7 @@ internal sealed partial class MessageDefinitionView
         bool size = field.Role == "Size";
         bool padding = field.Kind == "Padding";
         bool variable = bytes && HasVariableBytes(field);
-        row.ElementLabel.IsVisible = repeat;
+        row.ElementLabel.IsVisible = row.Detail && repeat;
         row.Element.IsVisible = repeat;
         row.Length.IsVisible = bytes;
         row.Size.IsVisible = integer || (bytes && !variable);
@@ -1551,10 +1607,14 @@ internal sealed partial class MessageDefinitionView
         row.Structure.IsVisible = field.Kind == "Struct";
         row.CountLine.IsVisible = repeat;
         row.ScopeLine.IsVisible = size;
-        row.MaxByteLine.IsVisible = field.Kind == "UInt";
+        row.MaxByteLine.IsVisible = row.Detail && field.Kind == "UInt";
+        row.RangeCell.IsVisible = !row.Detail && _showNumericRanges && field.Kind == "UInt";
+        row.MinByteCount.IsVisible = row.MaxByteCount.IsVisible = field.Kind == "UInt" && (row.Detail || _showNumericRanges);
         row.TerminatorLine.IsVisible = bytes && field.TerminatorHex is not null;
         row.Terminator.Text = field.TerminatorHex ?? "";
         row.AlignmentLine.IsVisible = padding;
+        row.Settings.IsVisible = !row.Detail && (repeat || size || row.TerminatorLine.IsVisible || padding);
+        row.Settings.Content = padding ? "境界…" : repeat ? "回数…" : size ? "範囲…" : "終端…";
         row.AlignmentCount.IsVisible = padding && row.Alignment.SelectedItem is Choice { Value: null };
         row.AlignmentCount.Text = field.AlignmentBytes?.ToString(CultureInfo.InvariantCulture) ?? "";
         SetText(row.MinByteCount, field.MinValue ?? "");

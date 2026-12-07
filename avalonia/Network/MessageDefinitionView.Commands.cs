@@ -9,6 +9,7 @@ internal sealed partial class MessageDefinitionView
 {
     private Control _leftPane = null!;
     private bool _showEnglish;
+    private bool _showNumericRanges;
 
     /// @brief 共通設定の翻訳AIの欄を開く。置き場所が共通設定を持たないときは null。
     internal Action<Window>? OpenTranslationSettings { get; init; }
@@ -33,7 +34,8 @@ internal sealed partial class MessageDefinitionView
             {
                 if (_current is { } item && OpenBeside(item) is { } pane) pane._tabs.SelectedItem = InDiagram ? pane._fieldsTab : pane._diagramTab;
             }),
-            WindowCommandBar.Check("項目の英名の列", "MessageDefinitionShowEnglish", () => _showEnglish, value => { _showEnglish = value; RebuildFields(); })
+            WindowCommandBar.Check("項目の英名の列", "MessageDefinitionShowEnglish", () => _showEnglish, value => { _showEnglish = value; RebuildFields(); }),
+            WindowCommandBar.Check("項目の値域の列", "MessageDefinitionShowNumericRanges", () => _showNumericRanges, SetNumericRangesVisible)
         };
         if (_owner is null)
         {
