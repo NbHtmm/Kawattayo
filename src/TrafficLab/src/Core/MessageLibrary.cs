@@ -137,7 +137,7 @@ public sealed class MessageLibrary
             try
             {
                 var expanded = ProtocolDocument.ResolveDefinition(schema, item, out _);
-                if (!item.IsStructure && ruleTargets.Contains(item.Name))
+                if (!item.IsStructure && (ruleTargets.Contains(item.Name) || expanded.Fields.Any(field => field.Identify)))
                 {
                     if (expanded.Fields.Count > FormatSchema.MaxRetainedLeaves - retainedLeaves)
                         throw new InvalidDataException($"照合対象の展開後の項目は合計 {FormatSchema.MaxRetainedLeaves} 件までです。");
@@ -150,7 +150,7 @@ public sealed class MessageLibrary
                 report(item, error.Message);
             }
         }
-        foreach (var rule in Rules.Take(MaxRules))
+        foreach (var rule in CaptureMessageCatalog.IdentificationRules(messages, Rules.Take(MaxRules)))
         {
             byName.TryGetValue(rule?.Message ?? "", out var item);
             // 定義自体に問題があるときは、同じメッセージに二重のエラーを出さない。

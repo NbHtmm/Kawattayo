@@ -147,6 +147,8 @@ internal sealed class FormatSchema
                     ? (long)MessageCodec.NumericBounds(prior[field.LengthFrom]).Min : field.MinBytes;
                 if (terminated) _ = Terminator(field);
                 bool size = field.Role == "Size";
+                if (field.Identify && (field.Kind != "UInt" || size || conditions.Length != 0 || repeats.Length != 0))
+                    throw new InvalidDataException($"「{path}」の識別には、常に送る固定値の数値項目を使ってください。");
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
                 // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
@@ -165,6 +167,8 @@ internal sealed class FormatSchema
                 }
                 if (members is not null && initial is not null)
                     initial = MessageCodec.Integer(inputField, initial).ToString(CultureInfo.InvariantCulture);
+                if (field.Identify && !format.IsStructure && string.IsNullOrWhiteSpace(initial))
+                    throw new InvalidDataException($"識別に使用する項目「{path}」の固定値を入力してください。");
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
                     LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = minBytes,
                     MinValue = field.MinValue, MaxValue = field.MaxValue, EnumType = field.EnumType, EnumValues = members,
@@ -172,7 +176,7 @@ internal sealed class FormatSchema
                     LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
                     // 役割のある項目は、通信マップの一覧と識別に使うヘッダとして扱う。
-                    IsHeader = header || !string.IsNullOrEmpty(field.Role),
+                    IsHeader = header || field.Identify || !string.IsNullOrEmpty(field.Role), Identify = field.Identify,
                     Role = string.IsNullOrEmpty(field.Role) ? null : field.Role, SizeBody = size && field.SizeBody,
                     SizeUnit = size ? Math.Max(1, field.SizeUnit) : 0, Default = initial }, row);
             }
@@ -231,6 +235,9 @@ internal sealed class FormatSchema
         }
 
         Walk(format, "", 0, 0, [], false, []);
+        var lengths = result.Fields.Select(field => field.LengthFrom).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (result.Fields.FirstOrDefault(field => field.Identify && (lengths.Contains(field.Name) || field.RepeatLimit > 0)) is { } bad)
+            throw new InvalidDataException($"「{bad.Name}」は可変長や繰り返しの数なので、識別の固定値には使えません。");
         string unused = overrides.Keys.FirstOrDefault(key => !usedOverrides.Contains(key));
         if (unused != null)
             throw new InvalidDataException($"メッセージごとの値「{unused}」に当たる項目が、埋め込んだ共通型にありません。");

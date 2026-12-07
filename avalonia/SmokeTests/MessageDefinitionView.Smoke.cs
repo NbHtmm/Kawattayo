@@ -90,12 +90,14 @@ internal sealed partial class MessageDefinitionView
             Require(window.HexText() == "0000  00 00 00 00 00 ", "初期値で組み立てた5バイトを表示する");
             Require(window._legend.Children.Count == 3, "展開した項目ごとの色見本を表示する");
 
-            window._tabs.SelectedItem = window._rulesTab;
+            // 旧登録は、識別タブを廃止しても同じ規則で読み書きできる。
             await Settle();
-            Click(window, "MessageDefinitionAddRule");
+            window._rules.Add(RuleDraft.From(new CaptureMessageRule("message1", null, 5000, null,
+                [new CaptureFieldMatch("header.kind", "1")])));
+            window.MarkChanged();
             await Settle();
-            SetText(window, "識別するポート", "5000");
-            SetText(window, "ヘッダ header.kind の値", "1");
+
+
             await Settle();
             Require(window._save.IsEnabled && !window._problem.IsVisible, "識別条件を入力すると保存できる");
 
@@ -186,6 +188,7 @@ internal sealed partial class MessageDefinitionView
             await VerifySaveMarkersForSmoke(fixture);
             await VerifyMergeDefinitionsForSmoke(fixture);
             await VerifyEnumsForSmoke(fixture);
+            await VerifyIdentificationForSmoke(fixture);
         }
         finally
         {
@@ -231,7 +234,7 @@ internal sealed partial class MessageDefinitionView
             Click(window, "MessageDefinitionAddMessage");
             await Settle();
             // 項目の英名の列は既定で隠し、表示メニューで出せる。
-            Require(window._rows.Count > 0 && window._rows.All(row => !row.English.IsVisible) && window._rulesTab.IsVisible, "英名の列を既定で隠す");
+            Require(window._rows.Count > 0 && window._rows.All(row => !row.English.IsVisible) && !window._tabs.Items.Contains(window._rulesTab), "英名の列を既定で隠す");
             ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowEnglish");
             await Settle();
             Require(window._rows.All(row => row.English.IsVisible), "表示メニューで項目の英名の列を出す");

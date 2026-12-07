@@ -34,9 +34,9 @@ public sealed class MessageDefinitionViewEditorTests
     [Fact]
     public void FieldColumnsText_WidensEveryTextColumnWithTheTextSizeButNotTheColourMark()
     {
-        Assert.Equal("60,10,120,104,0,152,306,78,0,104,32,46", MessageDefinitionView.FieldColumnsText(english: false, scale: 1));
-        Assert.Equal("60,10,120,104,104,152,306,78,0,104,32,46", MessageDefinitionView.FieldColumnsText(english: true, scale: 1));
-        Assert.Equal("90,10,180,156,0,228,459,117,0,156,48,69", MessageDefinitionView.FieldColumnsText(english: false, scale: 1.5));
-        Assert.Equal("90,10,180,156,0,228,459,117,348,156,48,69", MessageDefinitionView.FieldColumnsText(english: false, scale: 1.5, ranges: true));
+        Assert.Equal("60,10,120,104,0,152,306,78,0,124,32,46,62", MessageDefinitionView.FieldColumnsText(english: false, scale: 1));
+        Assert.Equal("60,10,120,104,104,152,306,78,0,124,32,46,62", MessageDefinitionView.FieldColumnsText(english: true, scale: 1));
+        Assert.Equal("90,10,180,156,0,228,459,117,0,186,48,69,93", MessageDefinitionView.FieldColumnsText(english: false, scale: 1.5));
+        Assert.Equal("90,10,180,156,0,228,459,117,348,186,48,69,93", MessageDefinitionView.FieldColumnsText(english: false, scale: 1.5, ranges: true));
     }
 }

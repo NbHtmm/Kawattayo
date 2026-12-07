@@ -16,6 +16,7 @@ public sealed class MessageField
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string EnumType { get; set; }
     [JsonIgnore] internal IReadOnlyDictionary<string, System.Numerics.BigInteger> EnumValues { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Identify { get; set; }
     public int Bits { get; set; } = 8;
     public int Bytes { get; set; }
     public string LengthFrom { get; set; }

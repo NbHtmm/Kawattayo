@@ -97,14 +97,42 @@ public sealed class CaptureMessageCatalog
         try
         {
             var library = MessageLibrary.Load(directory);
-            if (library.Rules.Count == 0) return;
+            if (library.Rules.Count == 0 && !library.Definitions.Any(item => item.Fields.Any(field => field.Identify))) return;
             var formats = ProtocolDocument.Resolve(library.Definitions, MessageLibrary.MaxDefinitions).ToDictionary(m => m.Name, StringComparer.Ordinal);
-            compiled.AddRange(CompileRules(library.Definitions, formats, library.Rules, allowFields: true)
+            compiled.AddRange(CompileRules(library.Definitions, formats, IdentificationRules(formats, library.Rules), allowFields: true)
                 .Select(entry => entry with { Key = MessageLibrary.FileName + ":" + entry.Key }));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             warnings.Add(MessageLibrary.FileName + ": " + e.Message);
+        }
+    }
+
+    /// @brief 項目表の固定値を識別条件にする。旧登録のポート・先頭データ・追加条件は失わない。
+    internal static IEnumerable<CaptureMessageRule> IdentificationRules(
+        IReadOnlyDictionary<string, MessageFormat> formats, IEnumerable<CaptureMessageRule> legacy)
+    {
+        var conditions = formats.Values.Select(format => (format.Name, Fields: format.Fields.Where(field => field.Identify)
+                .Select(field => new CaptureFieldMatch(field.Name, field.Default)).ToArray()))
+            .Where(item => item.Fields.Length > 0).ToDictionary(item => item.Name, item => item.Fields, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rule in legacy)
+        {
+            if (rule?.Message is { } message && conditions.TryGetValue(message, out var fields))
+            {
+                seen.Add(message);
+                var names = fields.Select(field => field.Field).ToHashSet(StringComparer.Ordinal);
+                yield return rule with { Fields = [.. (rule.Fields ?? []).Where(field => !names.Contains(field?.Field)), .. fields] };
+            }
+            else
+            {
+                yield return rule;
+            }
+        }
+        foreach (var (message, fields) in conditions)
+        {
+            if (!seen.Contains(message))
+                yield return new CaptureMessageRule(message, null, null, null, fields);
         }
     }
 

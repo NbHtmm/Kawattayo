@@ -139,7 +139,7 @@ internal sealed partial class MessageDefinitionView
             ToolTip.SetTip(name, label);
             var detail = new TextBlock
             {
-                Text = MessageDiagramLayout.Describe(leaf, MessageDiagramLayout.FixedBits(leaf, empty)), Opacity = 0.75, FontSize = 12,
+                Text = (leaf.Identify ? "識別用の固定値・" : "") + MessageDiagramLayout.Describe(leaf, MessageDiagramLayout.FixedBits(leaf, empty)), Opacity = 0.75, FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
             };
             ToolTip.SetTip(detail, detail.Text);
@@ -188,7 +188,7 @@ internal sealed partial class MessageDefinitionView
         var box = new TextBox
         {
             Text = field.Values?.GetValueOrDefault(key) ?? "", MaxLength = 2400,
-            PlaceholderText = string.IsNullOrEmpty(leaf.Default) ? fallback : leaf.Default + "（共通型の値）"
+            PlaceholderText = string.IsNullOrEmpty(leaf.Default) ? (leaf.Identify ? "識別の固定値（必須）" : fallback) : leaf.Default + "（共通型の値）"
         };
         AutomationProperties.SetName(box, $"{field.Name} の中の値 {key}");
         ToolTip.SetTip(box, "この項目だけの値。数値は10進か 0x 付き16進、バイト列は16進、文字列はそのまま入力します。空欄にすると共通型の初期値を使います。");

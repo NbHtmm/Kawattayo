@@ -79,6 +79,7 @@ internal sealed partial class MessageDefinitionView
                 };
             }
             DefaultCell = new Panel { Children = { Default, Auto } };
+            IdentifyCell.Children.Add(Identify);
             Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, EnumType, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
         }
 
@@ -116,6 +117,8 @@ internal sealed partial class MessageDefinitionView
         };
         internal CheckBox Little { get; } = new();
         internal CheckBox Header { get; } = new();
+        internal CheckBox Identify { get; } = new();
+        internal Panel IdentifyCell { get; } = new();
         internal Button Settings { get; } = new() { Content = "設定…", Padding = new Thickness(7, 4) };
         // 詳細フォームと表で同じ入力欄を使い、置き場所だけを変える。
         internal StackPanel SizeLine { get; }
@@ -385,7 +388,7 @@ internal sealed partial class MessageDefinitionView
         _tabs.Items.Add(_fieldsTab);
         _tabs.Items.Add(_diagramTab);
         _tabs.Items.Add(_trialTab);
-        _tabs.Items.Add(_rulesTab);
+        // 旧登録は読み込んだまま保持する。識別指定は項目表で編集する。
         _tabs.Items.Add(_checkTab);
 
         // 名前などの基本情報は上に固定し、項目（表）・図・お試し入力・識別条件はタブで切り替える。表と図は同じ項目を編集する。
@@ -427,7 +430,7 @@ internal sealed partial class MessageDefinitionView
     /// @brief 項目の表の列幅を、文字サイズの倍率に合わせて返す。色の目印の列（2 列目）だけは、文字を出さないので広げない。
     internal static string FieldColumnsText(bool english, double scale, bool ranges = false)
     {
-        int[] widths = [60, 10, 120, 104, english ? 104 : 0, 152, 306, 78, ranges ? 232 : 0, 104, 32, 46];
+        int[] widths = [60, 10, 120, 104, english ? 104 : 0, 152, 306, 78, ranges ? 232 : 0, 124, 32, 46, 62];
         return string.Join(",", widths.Select((width, index) => index == 1 ? width : (int)Math.Round(width * scale)));
     }
     private const int EnglishColumn = 4, RangeColumn = 8;
@@ -853,7 +856,7 @@ internal sealed partial class MessageDefinitionView
         MigrateLengthValueRanges([_current]);
         SetTabHeader(_fieldsTab, $"項目（{_current.Fields.Count}）");
         var header = new Grid { ColumnDefinitions = FieldColumns(), Opacity = 0.75, Margin = new Thickness(0, 0, 0, 2) };
-        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ", "詳細", "値域", "初期値", "LE", "ヘッダ"];
+        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ", "詳細", "値域", "初期値・固定値", "LE", "ヘッダ", "識別"];
         for (int i = 0; i < titles.Length; i++)
         {
             var title = new TextBlock { Text = titles[i], Margin = new Thickness(2, 0, 6, 0), IsVisible = i switch { EnglishColumn => _showEnglish, RangeColumn => _showNumericRanges, _ => true } };
@@ -984,6 +987,15 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetName(row.Japanese, "項目の和名");
         AutomationProperties.SetName(row.English, "項目の英名");
         AutomationProperties.SetName(row.Kind, "項目の種類");
+        AutomationProperties.SetName(row.Identify, "メッセージの識別に使用する");
+        row.Identify.IsCheckedChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (CanIdentify(field) || field.Identify && row.Identify.IsChecked == false)
+            {
+                field.Identify = row.Identify.IsChecked == true;
+                RefreshIdentification(row);
+            }
+        });
         AutomationProperties.SetName(row.EnumType, "参照する列挙型");
         AutomationProperties.SetName(row.Settings, $"{field.Name} の詳細設定");
         AutomationProperties.SetName(row.Size, "項目の大きさ");
@@ -1046,6 +1058,7 @@ internal sealed partial class MessageDefinitionView
             // バイト列は区切りの空白を除いて持つ。空欄は「初期値なし」。
             text = field.Kind == "Hex" ? string.Concat(text.Where(c => !char.IsWhiteSpace(c))) : field.Kind == "UInt" ? text.Trim() : text;
             field.Default = text.Length == 0 ? null : text;
+            PaintIdentificationInput(row);
         });
         WireLengthEditor(row);
         row.Structure.SelectionChanged += (_, _) => OnFieldEdited(row, () =>
@@ -1158,7 +1171,7 @@ internal sealed partial class MessageDefinitionView
         Place(left, row.Inner, 0, 0);
         Place(left, actions, 0, 1);
         Control[] cells = [left, chip, row.Name, row.Japanese, row.English, row.Kind, row.SizePanel, row.Settings,
-            row.RangeCell, row.DefaultCell, row.Little, row.Header];
+            row.RangeCell, row.DefaultCell, row.Little, row.Header, row.IdentifyCell];
         for (int i = 0; i < cells.Length; i++)
         {
             cells[i].Margin = new Thickness(0, 0, i == 1 ? 4 : 6, 0);
@@ -1466,7 +1479,11 @@ internal sealed partial class MessageDefinitionView
         field.LengthFrom = kind is "Hex" or "Text" ? field.LengthFrom : null;
         field.TerminatorHex = kind is "Hex" or "Text" ? field.TerminatorHex : null;
         if (kind != "UInt") field.MinValue = field.MaxValue = null;
-        if (kind != "UInt" || role == "Size") field.EnumType = null;
+        if (kind != "UInt" || role == "Size")
+        {
+            field.EnumType = null;
+            field.Identify = false;
+        }
         field.MinBytes = HasVariableBytes(field) ? field.MinBytes : null;
         field.MaxBytes = HasVariableBytes(field) ? field.MaxBytes : null;
         field.AlignmentBytes = kind == "Padding" ? 1 : null;
@@ -1673,12 +1690,14 @@ internal sealed partial class MessageDefinitionView
         SetText(row.MinByteCount, field.MinValue ?? "");
         SetText(row.MaxByteCount, field.MaxValue ?? "");
         UpdateNumericRangeAppearance(row);
+        RefreshIdentification(row);
         row.Count.Text = Math.Max(field.Count, field.MaxCount).ToString(CultureInfo.InvariantCulture);
         // メッセージサイズは自動で入るため初期値を出さず、共通型は中の項目ごとの値を開くボタンを出す。
         row.Default.IsVisible = field.Kind is "UInt" or "Hex" or "Text" && !size;
         row.Auto.IsVisible = size || padding;
         row.Inner.IsVisible = field.Kind == "Struct" && !row.Detail;
-        row.Default.PlaceholderText = field.Kind switch { "UInt" => "0", "Hex" => "00 で埋める", _ => "空白で埋める" };
+        row.Default.PlaceholderText = field.Identify ? "固定値（必須）" :
+            field.Kind switch { "UInt" => "0", "Hex" => "00 で埋める", _ => "空白で埋める" };
         row.Little.IsVisible = integer;
         // 図の「中身」では、初期値を持たない種類のときに見出しも隠す。
         if (row.DefaultLabel is { } label)
@@ -1760,7 +1779,7 @@ internal sealed partial class MessageDefinitionView
     private void ShowRulesTab()
     {
         bool visible = _current is { IsStructure: false };
-        _rulesTab.IsVisible = visible;
+        _rulesTab.IsVisible = false;
         // 共通型に切り替えたときに隠れたタブを選んだままにしない。
         if (!visible && ReferenceEquals(_tabs.SelectedItem, _rulesTab))
         {

@@ -14,7 +14,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 10, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
+    internal const int CurrentVersion = 11, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -87,7 +87,7 @@ internal sealed class ProtocolDocument
                 EnumType = f.EnumType,
                 ByteOrder = NumberElement(f) && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
-                IsHeader = f.IsHeader,
+                IsHeader = f.IsHeader, Identify = f.Identify,
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
                 AlignmentBytes = f.AlignmentBytes,
                 TerminatorHex = f.TerminatorHex is null ? null : Convert.ToHexString(FormatSchema.Terminator(f)),
@@ -167,6 +167,7 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
+        if (items.Any(item => item.Fields.Any(field => field.Identify))) return 11;
         if (items.Any(item => item.IsEnum || item.Fields.Any(field => field.EnumType is not null))) return 10;
         if (items.Any(item => item.Fields.Any(MessageCodec.HasNumericRange))) return 9;
         if (items.Any(item => item.Fields.Any(field =>
@@ -240,6 +241,8 @@ internal sealed class ProtocolDocument
             if (invalid || (field.When != null && (string.IsNullOrWhiteSpace(field.When.Field) ||
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
+            if (field.Identify && (version < 11 || field.Kind != "uint"))
+                throw new InvalidDataException("識別に使う項目は v11 以降の数値項目に指定してください。");
             bool variable = field.Kind is "hex" or "text" && (field.LengthFrom is not null || field.TerminatorHex is not null);
             if (field.EnumType is not null && (version < 10 || field.Kind != "uint" || string.IsNullOrWhiteSpace(field.EnumType)))
                 throw new InvalidDataException($"「{type.Name}.{field.Name}」の列挙型参照（enumType）を確認してください。");
@@ -269,7 +272,7 @@ internal sealed class ProtocolDocument
                 result.Fields.FirstOrDefault(previous => previous.Name == lengthName) is { } length)
                 maxBytes = FormatSchema.LegacyMaxBytes(length);
             result.Fields.Add(new MessageField {
-                Name = field.Name, Names = field.Names, IsHeader = field.IsHeader,
+                Name = field.Name, Names = field.Names, IsHeader = field.IsHeader, Identify = field.Identify,
                 Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", "repeat" => "Repeat", "padding" => "Padding", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
                 LengthFrom = field.LengthFrom, MinBytes = field.MinBytes, MaxBytes = maxBytes, Structure = field.Type,
@@ -340,6 +343,7 @@ internal sealed class ProtocolField
     public int? Bits { get; set; }
     public string ByteOrder { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Identify { get; set; }
     public int? Bytes { get; set; }
     public string LengthFrom { get; set; }
     public long? MaxBytes { get; set; }

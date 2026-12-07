@@ -221,6 +221,7 @@ internal sealed class FormatDesigner : UserControl
         if (loadedFields.TryGetValue(row, out var loaded))
         {
             field.Default = loaded.Default;
+            field.Identify = loaded.Identify && field.Kind == "UInt";
             if (field.Kind == "UInt")
             {
                 field.EnumType = loaded.EnumType;
