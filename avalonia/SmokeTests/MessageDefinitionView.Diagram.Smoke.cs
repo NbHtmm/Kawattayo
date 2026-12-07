@@ -201,6 +201,40 @@ internal sealed partial class MessageDefinitionView
             var saved = MessageLibrary.Load(folder).Find("message1");
             Require(saved.Fields.Select(field => field.Name).SequenceEqual(["type", "common1", "data", "len", "data2", "seq"]) &&
                 saved.Fields[5] is { WhenField: "type", WhenEquals: "7", Bits: 24 } && saved.Fields[4].LengthFrom == "len", "保存した定義に図の編集が入っている");
+
+            // 繰り返しの内側には 1 回分ずつ描く。サイズ変更は従来どおり外枠からできる。
+            view.SelectDiagramField(null);
+            view.PartButton("repeat")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            view.PressKey(view._inline!, Key.Escape);
+            var repeat = fields[^1];
+            Require(repeat is { Kind: "Repeat", Count: 2 } && RepeatTiles(view._diagramBlocks[repeat][0]).SequenceEqual(["[1] 数値 8 bit", "[2] 数値 8 bit"]),
+                "固定回数の繰り返しは外枠の中に 2 つの数値を見せる");
+            var repeatBlock = view._diagramBlocks[repeat][0];
+            view.PressBlock(host, repeatBlock);
+            view.PressKey(view._diagram, Key.Right, KeyModifiers.Shift);
+            await Settle();
+            Require(repeat.Count == 3 && RepeatTiles(view._diagramBlocks[repeat][0]).Count() == 3,
+                "繰り返しの回数を変えると内側の要素も増える");
+            view.EditDiagram(() => repeat.Bits = 20);
+            await Settle();
+            Require(view._diagramBlocks[repeat].Count == 2 &&
+                RepeatTiles(view._diagramBlocks[repeat][1]).SequenceEqual(["… [2] 数値 20 bit", "[3] 数値 20 bit"]),
+                "行をまたぐ要素は次の行でも同じ番号で続く");
+            view.SelectDiagramField(null);
+            view.PartButton("countrepeat")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            view.PressKey(view._inline!, Key.Escape);
+            Require(fields[^1].CountFrom == fields[^2].Name &&
+                RepeatTiles(view._diagramBlocks[fields[^1]][0]).SequenceEqual(["要素: 数値 8 bit …"]),
+                "可変回数は要素の型だけを示し、固定個数に見せない");
+            view.EditDiagram(() => { repeat.Bits = 8; repeat.Count = 2; });
+            host.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
+            view.SelectDiagramField(null);
+            await Settle();
+            view._diagramScroll.Offset = new Vector(0, view._diagramScroll.Extent.Height);
+            await Settle();
+            SaveDiagramScreenshot(host, fixture, "message-diagram-repeat.png");
         }
         finally
         {
@@ -208,6 +242,9 @@ internal sealed partial class MessageDefinitionView
             host.Close();
         }
     }
+
+    private static IEnumerable<string?> RepeatTiles(Border block) =>
+        ((StackPanel)block.Child!).Children.OfType<Grid>().Single().Children.Select(AutomationProperties.GetName);
 
     private Border? DiagramBlock(string name) =>
         _diagram.Children.OfType<Border>().FirstOrDefault(item => AutomationProperties.GetName(item) == "図の項目 " + name);

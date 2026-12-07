@@ -344,10 +344,17 @@ internal sealed partial class MessageDefinitionView
             DrawBranch(branch, rowWidth);
         }
         var fields = _current!.Fields;
+        var fieldStarts = new int[fields.Count];
         foreach (var piece in layout.Pieces)
         {
             var field = fields[piece.Field];
-            DrawPiece(field, piece, layout.Rows[piece.Row], sizes[piece.Field], MessageDiagramParts.CanResize(field, definitions));
+            var row = layout.Rows[piece.Row];
+            int start = row.OffsetBits + piece.Start;
+            if (piece.First)
+            {
+                fieldStarts[piece.Field] = start;
+            }
+            DrawPiece(field, piece, row, sizes[piece.Field], MessageDiagramParts.CanResize(field, definitions), start - fieldStarts[piece.Field]);
         }
         DrawAddSlot(layout.End);
         _dropMarker.IsVisible = false;
@@ -463,7 +470,7 @@ internal sealed partial class MessageDefinitionView
     private List<MessageField> BranchFields(DiagramBranch branch) =>
         _current!.Fields.GetRange(branch.FirstField, branch.LastField - branch.FirstField + 1);
 
-    private void DrawPiece(MessageField field, DiagramPiece piece, DiagramRow row, int? bits, bool resizable)
+    private void DrawPiece(MessageField field, DiagramPiece piece, DiagramRow row, int? bits, bool resizable, int fieldOffset)
     {
         double width = piece.Bits * _cell - 1;
         double height = _diagramHeights[piece.Row] - 4;
@@ -488,8 +495,17 @@ internal sealed partial class MessageDefinitionView
                 }
             }
         };
-        // 説明は、項目の先頭のブロックに、幅があるときだけ添える。
-        if (piece.First && !narrow)
+        // 繰り返しは、説明の代わりに枠の中へ要素を並べる。省略行には従来どおり省略した量を表示する。
+        if (field.Kind == "Repeat" && piece.Folded == 0)
+        {
+            if (piece.First && !narrow)
+            {
+                var title = (TextBlock)content.Children[0];
+                title.Text = string.IsNullOrEmpty(field.CountFrom) ? $"×{field.Count}  {name}" : $"回数可変  {name}";
+            }
+            content.Children.Add(DrawRepeatElements(field, piece, fieldOffset, bits, resizable));
+        }
+        else if (piece.First && !narrow)
         {
             content.Children.Add(new TextBlock { Text = detail, FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis });
         }
@@ -523,6 +539,44 @@ internal sealed partial class MessageDefinitionView
             ToolTip.SetTip(grip, "ドラッグして大きさを変えます（Shift+←／→ でも変えられます）。");
             Put(grip, left + width - gripWidth + 2, top);
         }
+    }
+
+    /// @brief 固定回数ではビット幅に合わせて要素を並べ、可変長では要素の型だけを例示する。
+    /// 要素は表示専用。クリックやドラッグは外側の繰り返し項目が受け取る。
+    private static Grid DrawRepeatElements(MessageField field, DiagramPiece piece, int fieldOffset, int? totalBits, bool resizable)
+    {
+        var elements = new Grid { IsHitTestVisible = false, Height = 17, Margin = new Thickness(0, 1, 0, 0) };
+        string type = string.IsNullOrEmpty(field.Structure) ? $"数値 {field.Bits} bit" : field.Structure;
+        bool fixedSize = totalBits > 0 && field.Count > 0;
+        int elementBits = fixedSize ? totalBits!.Value / field.Count : piece.Bits;
+        int position = fieldOffset;
+        int remaining = piece.Bits;
+        while (remaining > 0)
+        {
+            int within = position % elementBits;
+            int visibleBits = Math.Min(remaining, elementBits - within);
+            int index = position / elementBits + 1;
+            string label = fixedSize ? (within == 0 ? $"[{index}] {type}" : $"… [{index}] {type}") : $"要素: {type} …";
+            int column = elements.ColumnDefinitions.Count;
+            elements.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(visibleBits, GridUnitType.Star)));
+            var tile = new Border
+            {
+                Margin = new Thickness(0, 0, piece.Last && resizable && visibleBits == remaining ? 5 : 1, 0),
+                Background = RowLineBrush, BorderBrush = Brushes.Gray, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(2), ClipToBounds = true,
+                Child = new TextBlock
+                {
+                    Text = label, FontSize = 10, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(3, 0), TextTrimming = TextTrimming.CharacterEllipsis
+                }
+            };
+            AutomationProperties.SetName(tile, label);
+            Grid.SetColumn(tile, column);
+            elements.Children.Add(tile);
+            position += visibleBits;
+            remaining -= visibleBits;
+        }
+        return elements;
     }
 
     /// @brief ブロックの位置を「先頭から 2 バイト目」のように言葉で示す。
