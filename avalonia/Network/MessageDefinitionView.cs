@@ -360,28 +360,46 @@ internal sealed partial class MessageDefinitionView : UserControl
     /// @brief 入力内容を共有の定義として組み立てる。識別条件の入力誤りは InvalidDataException で返す。
     private MessageLibrary BuildLibrary() => new(_definitions, _rules.Select(rule => rule.ToRule()), BuildGroups());
 
+    private readonly Dictionary<MessageFormat, string> _definitionProblems = new(ReferenceEqualityComparer.Instance);
+
     /// @brief 入力全体を検証し、問題があれば画面下に表示して保存を止める。
     private bool Revalidate()
     {
-        string? problem = null;
-        try
+        _definitionProblems.Clear();
+        var general = new List<string>();
+        void Report(MessageFormat? item, string reason)
         {
-            BuildLibrary().Validate();
+            if (item is null)
+                general.Add(reason);
+            else
+                _definitionProblems.TryAdd(item, reason);
         }
-        catch (Exception e) when (e is InvalidDataException or ArgumentException or FormatException or OverflowException)
+        var rules = new List<CaptureMessageRule>();
+        foreach (var draft in _rules)
         {
-            problem = e.Message;
+            try { rules.Add(draft.ToRule()); }
+            catch (InvalidDataException error)
+            {
+                Report(_definitions.FirstOrDefault(item => item.Name == draft.Message), error.Message);
+            }
         }
-        _problem.Text = problem is null ? "" : "保存できません：" + problem;
-        _problem.IsVisible = problem is not null;
+        new MessageLibrary(_definitions, rules, BuildGroups()).Validate(Report);
+
+        var problems = general.Concat(_definitionProblems.OrderBy(pair => !ReferenceEquals(pair.Key, _current))
+            .Select(pair => $"「{DisplayName(pair.Key)}」：{pair.Value}")).ToArray();
+        bool valid = problems.Length == 0;
+        _problem.Text = valid ? "" : "保存できません：" + string.Join("　／　", problems.Take(3))
+            + (problems.Length > 3 ? $"　ほか {problems.Length - 3} 件（一覧の ※ を確認）" : "");
+        _problem.IsVisible = !valid;
+        UpdateValidationMarkers();
         var root = Root;
-        _save.IsEnabled = !root._loadFailed && !root._loading && root._dirty && problem is null;
+        _save.IsEnabled = !root._loadFailed && !root._loading && root._dirty && valid;
         _reload.IsEnabled = !root._loading;
         _import.IsEnabled = !root._loading && !root._loadFailed;
         _duplicate.IsEnabled = _current is not null;
         _delete.IsEnabled = _current is not null;
         RefreshCheck();
-        return problem is null;
+        return valid;
     }
 
     /// @brief 保存する。取り込んだ登録ファイルは、識別条件が二重にならないよう名前を変えて残す。

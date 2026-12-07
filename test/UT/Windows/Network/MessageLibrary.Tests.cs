@@ -27,6 +27,26 @@ public sealed class MessageLibraryTests
     };
 
     [Fact]
+    public void Validate_ReportsDefinitionForExpansionLimitAndOtherIndependentErrors()
+    {
+        var tooMany = new MessageFormat { Name = "tooMany", Fields = Enumerable.Range(0, 5)
+            .Select(i => new MessageField { Name = "r" + i, Kind = "Repeat", Bits = 8, Count = 2048 }).ToList() };
+        var other = new MessageFormat { Name = "other", Fields = [new() { Name = "value", Bits = 3 }] };
+        var wrongRule = Message("wrongRule");
+        var good = Message("good");
+        var library = new MessageLibrary([Header(), tooMany, other, wrongRule, good],
+            [new("wrongRule", "UDP", 7000, "GG")]);
+        var issues = new Dictionary<MessageFormat, string>();
+        library.Validate((item, reason) => issues.Add(item, reason));
+        Assert.Equal(3, issues.Count);
+        Assert.Contains("展開後の項目", issues[tooMany]);
+        Assert.Contains("バイトの区切り", issues[other]);
+        Assert.Contains("識別条件", issues[wrongRule]);
+        Assert.DoesNotContain(good, issues.Keys);
+        Assert.Contains("定義「tooMany」", Assert.Throws<InvalidDataException>(library.Validate).Message);
+    }
+
+    [Fact]
     public void SaveAndLoad_KeepsDefinitionsAndRulesAndMapCatalogUsesTheRules()
     {
         var folder = Directory.CreateTempSubdirectory("kawattayo-message-library-");

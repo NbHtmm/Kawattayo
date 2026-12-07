@@ -38,7 +38,42 @@ internal sealed partial class MessageDefinitionView
     private static string Label(MessageFormat format) => (format.IsStructure ? "［共通型］ " : "") + DisplayName(format);
 
     /// @brief いま一覧に表示している定義の行（試験・自動操作用）。
-    internal IEnumerable<string> ListedLabels => _listRows.Where(row => row.Item is not null).Select(row => LabelOf(row.Item!));
+    internal IEnumerable<string> ListedLabels => _listRows.Where(row => row.Item is not null)
+        .Select(row => ((TextBlock)row.Row.Child!).Text!);
+
+    private const string OpenDefinitionTip = "ダブルクリック、または右クリック→「別ウィンドウで開く」で、この定義だけのウィンドウを開けます。";
+
+    /// @brief 入力からフォーカスを奪わずに、内容が不正な定義にだけ目印を付ける。
+    private void UpdateValidationMarkers()
+    {
+        foreach (var row in _listRows)
+        {
+            if (row.Item is { } item && row.Row.Child is TextBlock text)
+            {
+                PaintValidationMarker(row.Row, text, item);
+            }
+            else if (row.Group is { } group && row.Row.Child is DockPanel line && line.Children[1] is TextBlock name)
+            {
+                PaintGroupValidationMarker(name, group);
+            }
+        }
+    }
+
+    private void PaintValidationMarker(Border row, TextBlock text, MessageFormat item)
+    {
+        bool invalid = _definitionProblems.TryGetValue(item, out string? reason);
+        text.Text = (invalid ? "※ " : "") + LabelOf(item);
+        AutomationProperties.SetName(row, text.Text);
+        ToolTip.SetTip(row, invalid ? "保存できません：" + reason + "\n" + OpenDefinitionTip : OpenDefinitionTip);
+    }
+
+    private void PaintGroupValidationMarker(TextBlock name, string group)
+    {
+        bool invalid = _definitionProblems.Keys.Any(item => (_groupOf.GetValueOrDefault(item) ?? Ungrouped) == group);
+        string title = (string)name.Tag!;
+        name.Text = (invalid ? "※ " : "") + title;
+        ToolTip.SetTip(name, invalid ? "このグループに、保存できない定義があります。" : null);
+    }
 
     private void ConfigureList()
     {
@@ -223,7 +258,7 @@ internal sealed partial class MessageDefinitionView
             OpenDetached(item);
             e.Handled = true;
         };
-        ToolTip.SetTip(row, "ダブルクリック、または右クリック→「別ウィンドウで開く」で、この定義だけのウィンドウを開けます。");
+        PaintValidationMarker(row, (TextBlock)row.Child!, item);
         _listRows.Add(entry);
         _listPanel.Children.Add(row);
         // 選択中の行にフォーカスを置き、Alt+↑/↓ を受けられるようにする。
@@ -238,7 +273,7 @@ internal sealed partial class MessageDefinitionView
         bool collapsed = _collapsed.Contains(group);
         string title = group == Ungrouped ? "未分類" : group;
         var toggle = new TextBlock { Text = collapsed ? "▶" : "▼", Width = 16, VerticalAlignment = VerticalAlignment.Center };
-        var name = new TextBlock { Text = $"{title}（{count}）", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var name = new TextBlock { Tag = $"{title}（{count}）", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         var line = new DockPanel { Children = { toggle, name } };
         DockPanel.SetDock(toggle, PanelDock.Left);
         var row = new Border
@@ -247,6 +282,7 @@ internal sealed partial class MessageDefinitionView
             BorderBrush = DropBrush, BorderThickness = new Thickness(0)
         };
         AutomationProperties.SetName(row, "グループ " + title);
+        PaintGroupValidationMarker(name, group);
         toggle.Cursor = new Cursor(StandardCursorType.Hand);
         ToolTip.SetTip(toggle, collapsed ? "開く" : "閉じる");
         toggle.PointerPressed += (_, e) =>

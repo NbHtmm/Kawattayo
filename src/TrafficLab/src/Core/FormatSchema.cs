@@ -235,6 +235,6 @@ internal sealed class FormatSchema
         catch (InvalidDataException) { return false; }
     }
 
-    private static bool IsName(string value) =>
+    internal static bool IsName(string value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 40 && value == value.Trim() && !value.Any(char.IsControl);
 }

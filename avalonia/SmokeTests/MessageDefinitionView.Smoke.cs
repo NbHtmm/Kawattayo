@@ -10,6 +10,54 @@ namespace ShareFileWatch;
 
 internal sealed partial class MessageDefinitionView
 {
+    private static async Task VerifySaveMarkersForSmoke(string fixture)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, "message-definitions-save-markers")).FullName;
+        var host = new MessageDefinitionWindow(folder)
+        {
+            Width = 1120, Height = 740, RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark
+        };
+        var view = host.View;
+        host.Show();
+        try
+        {
+            await view.Ready;
+            for (int i = 0; i < 3; i++) Click(view, "MessageDefinitionAddMessage");
+            Require(await view.Save(), "不正な編集を試す前の定義を保存する");
+            byte[] before = await File.ReadAllBytesAsync(MessageLibrary.PathIn(folder));
+
+            view.SelectDefinition("message1");
+            view._rows[1].Size.Text = "abc";
+            await Settle();
+            view.SelectDefinition("message2");
+            view._rows[1].Size.Text = "abc";
+            await Settle();
+            view.SelectDefinition("message3");
+            await Settle();
+            Require(view.ListedLabels.SequenceEqual(["※ message1", "※ message2", "message3"]) &&
+                view._problem.Text!.Contains("「message1」") && view._problem.Text.Contains("「message2」") &&
+                !await view.Save() && (await File.ReadAllBytesAsync(MessageLibrary.PathIn(folder))).SequenceEqual(before),
+                "別の定義を開いていても原因の定義をすべて案内し、保存済みファイルは変えない");
+            SaveDiagramScreenshot(host, fixture, "message-definition-save-errors.png");
+
+            view.SelectDefinition("message1");
+            view._rows[1].Size.Text = "4";
+            await Settle();
+            Require(view.ListedLabels.SequenceEqual(["message1", "※ message2", "message3"]) && !view._save.IsEnabled,
+                "直した定義だけから印が外れる");
+            view.SelectDefinition("message2");
+            view._rows[1].Size.Text = "4";
+            await Settle();
+            Require(!view._problem.IsVisible && view._save.IsEnabled && await view.Save(),
+                "すべて直すと保存できる");
+        }
+        finally
+        {
+            host._closeConfirmed = true;
+            host.Close();
+        }
+    }
+
     /// @brief 試験用フォルダーだけを使い、作成・編集・保存・取り込み・未保存の確認と、通信マップでの照合までを確かめる。
     internal static async Task VerifyForSmoke(string fixture)
     {
@@ -129,6 +177,7 @@ internal sealed partial class MessageDefinitionView
             await VerifyFieldToolsForSmoke(fixture);
             await VerifyDetachedForSmoke(fixture);
             await VerifyCheckForSmoke(fixture);
+            await VerifySaveMarkersForSmoke(fixture);
         }
         finally
         {

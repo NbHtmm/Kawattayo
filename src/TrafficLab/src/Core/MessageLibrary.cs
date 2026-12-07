@@ -96,24 +96,63 @@ public sealed class MessageLibrary
     }
 
     /// <summary>形式と識別条件を検証する。通信マップで使う識別条件は、同じ規則で照合できることまで確かめる。</summary>
-    public void Validate()
+    public void Validate() => Validate((item, reason) => throw new InvalidDataException(
+        item is null ? reason : $"定義「{item.Name}」：{reason}"));
+
+    /// <summary>エディター向けに、検証を止めず原因の定義と理由を返す。ファイル全体の問題には定義を付けない。</summary>
+    internal void Validate(Action<MessageFormat, string> report)
     {
-        if (Definitions.Count > MaxDefinitions) throw new InvalidDataException($"メッセージと共通型は合計 {MaxDefinitions} 件までです。");
-        if (Rules.Count > MaxRules) throw new InvalidDataException($"識別条件は {MaxRules} 件までです。");
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in Definitions)
+        if (Definitions.Count > MaxDefinitions)
         {
-            if (!names.Add(item?.Name ?? "")) throw new InvalidDataException($"名前「{item?.Name}」が重複しています。");
-        }
-        ValidateGroups(names);
-        if (Definitions.Count == 0)
-        {
-            if (Rules.Count != 0) throw new InvalidDataException("識別条件の対象になるメッセージがありません。");
+            report(null, $"メッセージと共通型は合計 {MaxDefinitions} 件までです。");
             return;
         }
-        // 共通型だけでは送受信できないため、メッセージが1件以上必要になる。
-        var messages = ProtocolDocument.Resolve(Definitions, MaxDefinitions).ToDictionary(m => m.Name, StringComparer.Ordinal);
-        _ = CaptureMessageCatalog.CompileRules(Definitions, messages, Rules, allowFields: true);
+        if (Rules.Count > MaxRules) report(null, $"識別条件は {MaxRules} 件までです。");
+        var byName = new Dictionary<string, MessageFormat>(StringComparer.Ordinal);
+        var duplicate = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in Definitions)
+        {
+            if (!FormatSchema.IsName(item?.Name))
+                report(item, "定義名が空、長すぎる、または不正です。");
+            else if (!byName.TryAdd(item.Name, item))
+            {
+                string reason = $"名前「{item.Name}」が重複しています。";
+                if (duplicate.Add(item.Name)) report(byName[item.Name], reason);
+                report(item, reason);
+            }
+        }
+        try { ValidateGroups(byName.Keys.ToHashSet(StringComparer.Ordinal)); }
+        catch (InvalidDataException error) { report(null, error.Message); }
+        if (Definitions.Count > 0 && !Definitions.Any(item => item is { IsStructure: false }))
+            report(null, "メッセージ形式が1件以上必要です。共通型だけでは保存できません。");
+
+        var schema = new FormatSchema(byName.Values);
+        var messages = new Dictionary<string, MessageFormat>(StringComparer.Ordinal);
+        foreach (var item in byName.Values)
+        {
+            if (duplicate.Contains(item.Name)) continue;
+            try
+            {
+                var expanded = ProtocolDocument.ResolveDefinition(schema, item, out _);
+                if (!item.IsStructure) messages.Add(item.Name, expanded);
+            }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException or FormatException or OverflowException)
+            {
+                report(item, error.Message);
+            }
+        }
+        foreach (var rule in Rules.Take(MaxRules))
+        {
+            byName.TryGetValue(rule?.Message ?? "", out var item);
+            // 定義自体に問題があるときは、同じメッセージに二重のエラーを出さない。
+            if (item is { IsStructure: false } && !messages.ContainsKey(item.Name)) continue;
+            try { _ = CaptureMessageCatalog.CompileRules(Definitions, messages, [rule], allowFields: true); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException or FormatException or OverflowException)
+            {
+                string target = item is null && rule?.Message is { Length: > 0 } name ? $"「{name}」の" : "";
+                report(item, $"{target}識別条件：{error.Message}");
+            }
+        }
     }
 
     /// <summary>分類名が重複せず、各定義が高々1つの分類にだけ入っていることを確かめる。</summary>

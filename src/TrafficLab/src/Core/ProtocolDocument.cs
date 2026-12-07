@@ -110,13 +110,20 @@ internal sealed class ProtocolDocument
         var messages = new List<MessageFormat>();
         foreach (var item in definitions)
         {
-            var expanded = schema.Expand(item).Format;
-            if (item.IsStructure) continue;
-            unaligned |= new MessageCodec(expanded).UnalignedBytes;
-            messages.Add(expanded);
+            var expanded = ResolveDefinition(schema, item, out bool usesUnalignedBytes);
+            unaligned |= usesUnalignedBytes;
+            if (!item.IsStructure) messages.Add(expanded);
         }
         if (messages.Count == 0) throw new InvalidDataException("メッセージ形式が1件以上必要です。");
         return messages.ToArray();
+    }
+
+    // 共通型の展開は確認するが、単独では送らないのでフレームの境界は検証しない。
+    internal static MessageFormat ResolveDefinition(FormatSchema schema, MessageFormat item, out bool unaligned)
+    {
+        var expanded = schema.Expand(item).Format;
+        unaligned = !item.IsStructure && new MessageCodec(expanded).UnalignedBytes;
+        return expanded;
     }
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
