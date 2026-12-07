@@ -14,7 +14,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 9, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
+    internal const int CurrentVersion = 10, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -25,6 +25,7 @@ internal sealed class ProtocolDocument
     [JsonRequired] public int Version { get; set; } = CurrentVersion;
     [JsonRequired] public List<ProtocolType> Messages { get; set; }
     public List<ProtocolType> Types { get; set; }
+    public List<ProtocolEnum> Enums { get; set; }
 
     internal static List<MessageFormat> Load(string path)
     {
@@ -47,9 +48,13 @@ internal sealed class ProtocolDocument
             ?? throw new InvalidDataException("定義ファイルが空です。");
         if (document.Format != "trafficlab-protocol" || document.Version is < 1 or > CurrentVersion)
             throw new InvalidDataException("定義ファイルの識別子、またはバージョンが未対応です。");
-        if (document.Messages is not { Count: >= 1 } || document.Messages.Count + (document.Types?.Count ?? 0) > maxDefinitions)
-            throw new InvalidDataException($"メッセージが1件以上必要です。共通型との合計は最大{maxDefinitions}件です。");
-        var definitions = (document.Types ?? []).Select(t => ReadType(t, true, document.Version))
+        int typeCount = document.Types?.Count ?? 0, enumCount = document.Enums?.Count ?? 0;
+        if (document.Version < 10 && document.Enums is not null ||
+            document.Messages is null || document.Messages.Count + typeCount + enumCount > maxDefinitions ||
+            document.Messages.Count == 0 && (enumCount == 0 || typeCount != 0))
+            throw new InvalidDataException($"メッセージまたは列挙型が必要です。定義の合計は最大{maxDefinitions}件です。");
+        var definitions = (document.Enums ?? []).Select(ReadEnum)
+            .Concat((document.Types ?? []).Select(t => ReadType(t, true, document.Version)))
             .Concat(document.Messages.Select(t => ReadType(t, false, document.Version))).ToList();
         if (document.Version == 1 && HasNames(definitions))
             throw new InvalidDataException("和名・英名・コード名・説明付きの定義は version: 2 を指定してください。");
@@ -79,6 +84,7 @@ internal sealed class ProtocolDocument
             return new ProtocolType { Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes,
                 Fields = format.Fields.Select(f => new ProtocolField {
                 Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = NumberElement(f) ? f.Bits : null,
+                EnumType = f.EnumType,
                 ByteOrder = NumberElement(f) && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
                 IsHeader = f.IsHeader,
@@ -107,7 +113,13 @@ internal sealed class ProtocolDocument
         }
         var document = new ProtocolDocument {
             Version = exportVersion,
-            Types = definitions.Any(f => f.IsStructure) ? definitions.Where(f => f.IsStructure).Select(ConvertType).ToList() : null,
+            Types = definitions.Any(f => f.IsStructure && !f.IsEnum)
+                ? definitions.Where(f => f.IsStructure && !f.IsEnum).Select(ConvertType).ToList() : null,
+            Enums = definitions.Any(f => f.IsEnum) ? definitions.Where(f => f.IsEnum).Select(f => new ProtocolEnum {
+                Name = f.Name, Names = f.Names,
+                Members = f.Fields.Select(member => new ProtocolEnumMember { Name = member.Name, Names = member.Names,
+                    Value = member.Default }).ToList()
+            }).ToList() : null,
             Messages = definitions.Where(f => !f.IsStructure).Select(ConvertType).ToList()
         };
         string json = JsonSerializer.Serialize(document, Context.ProtocolDocument) + "\n";
@@ -140,7 +152,8 @@ internal sealed class ProtocolDocument
                 messages.Add(expanded);
             }
         }
-        if (messages.Count == 0) throw new InvalidDataException("メッセージ形式が1件以上必要です。");
+        if (messages.Count == 0 && !definitions.All(item => item.IsEnum))
+            throw new InvalidDataException("メッセージ形式が1件以上必要です。列挙型だけの定義は保存できます。");
         return messages.ToArray();
     }
 
@@ -154,6 +167,7 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
+        if (items.Any(item => item.IsEnum || item.Fields.Any(field => field.EnumType is not null))) return 10;
         if (items.Any(item => item.Fields.Any(MessageCodec.HasNumericRange))) return 9;
         if (items.Any(item => item.Fields.Any(field =>
             field.MinBytes.HasValue || field.MaxBytes == 0 || field.TerminatorHex is not null || field.Kind == "Padding"))) return 8;
@@ -181,6 +195,15 @@ internal sealed class ProtocolDocument
 
     private static bool HasNames(IReadOnlyList<MessageFormat> items) =>
         items.Any(item => item.Names != null || item.Fields.Any(field => field.Names != null));
+
+    private static MessageFormat ReadEnum(ProtocolEnum type)
+    {
+        if (type?.Members is not { Count: >= 1 and <= 48 } || type.Members.Any(member => member is null))
+            throw new InvalidDataException("列挙型のメンバーは1～48件必要です。");
+        return new MessageFormat { Name = type.Name, Names = type.Names, IsStructure = true, IsEnum = true,
+            Fields = type.Members.Select(member => new MessageField { Name = member.Name, Names = member.Names,
+                Bits = MessageCodec.MaxIntegerBits, Default = member.Value }).ToList() };
+    }
 
     private static MessageFormat ReadType(ProtocolType type, bool isStructure, int version)
     {
@@ -218,6 +241,8 @@ internal sealed class ProtocolDocument
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
             bool variable = field.Kind is "hex" or "text" && (field.LengthFrom is not null || field.TerminatorHex is not null);
+            if (field.EnumType is not null && (version < 10 || field.Kind != "uint" || string.IsNullOrWhiteSpace(field.EnumType)))
+                throw new InvalidDataException($"「{type.Name}.{field.Name}」の列挙型参照（enumType）を確認してください。");
             if ((field.MinValue is not null || field.MaxValue is not null) && (version < 9 || field.Kind != "uint"))
                 throw new InvalidDataException($"「{type.Name}.{field.Name}」の minValue・maxValue は v9 以降の数値項目だけに指定できます。");
             if (version >= 9 && field.LengthFrom is not null)
@@ -248,7 +273,7 @@ internal sealed class ProtocolDocument
                 Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", "repeat" => "Repeat", "padding" => "Padding", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
                 LengthFrom = field.LengthFrom, MinBytes = field.MinBytes, MaxBytes = maxBytes, Structure = field.Type,
-                MinValue = field.MinValue, MaxValue = field.MaxValue,
+                MinValue = field.MinValue, MaxValue = field.MaxValue, EnumType = field.EnumType,
                 TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
                 WhenField = field.When?.Field, WhenEquals = field.When?.EqualsValue,
                 Count = field.Count ?? 0, CountFrom = field.CountFrom, MaxCount = field.MaxCount ?? 0, Default = field.Default,
@@ -291,6 +316,22 @@ internal sealed class ProtocolType
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed class ProtocolEnum
+{
+    [JsonRequired] public string Name { get; set; }
+    public ProtocolNames Names { get; set; }
+    [JsonRequired] public List<ProtocolEnumMember> Members { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed class ProtocolEnumMember
+{
+    [JsonRequired] public string Name { get; set; }
+    public ProtocolNames Names { get; set; }
+    [JsonRequired] public string Value { get; set; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolField
 {
     [JsonRequired] public string Name { get; set; }
@@ -308,6 +349,7 @@ internal sealed class ProtocolField
     public string TerminatorHex { get; set; }
     public int? AlignmentBytes { get; set; }
     public string Type { get; set; }
+    public string EnumType { get; set; }
     public ProtocolCondition When { get; set; }
     public int? Count { get; set; }
     public string CountFrom { get; set; }

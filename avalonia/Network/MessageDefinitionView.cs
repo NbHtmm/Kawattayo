@@ -91,7 +91,11 @@ internal sealed partial class MessageDefinitionView : UserControl
         DockPanel.SetDock(listButtons, PanelDock.Bottom);
         left.Children.Add(_search);
         left.Children.Add(listButtons);
-        left.Children.Add(new ScrollViewer { Margin = new Thickness(0, 6, 0, 0), Content = _listPanel });
+        left.Children.Add(new ScrollViewer
+        {
+            Margin = new Thickness(0, 6, 0, 0), Content = _listPanel,
+            Background = Brushes.Transparent, ContextMenu = new ContextMenu { Items = { NewDefinitionMenu() } }
+        });
 
         _editor = BuildEditor();
         _editor.IsVisible = false;
@@ -242,16 +246,20 @@ internal sealed partial class MessageDefinitionView : UserControl
         }
     }
 
-    private void AddDefinition(bool structure)
+    private void AddDefinition(bool structure, bool enumeration = false, string? destinationGroup = null)
     {
-        var format = structure
+        var format = enumeration
+            ? new MessageFormat { Name = UniqueName("enum"), IsStructure = true, IsEnum = true,
+                Fields = [new() { Name = "Unknown", Bits = MessageCodec.MaxIntegerBits, Default = "0" }] }
+            : structure
             ? new MessageFormat { Name = UniqueName("common"), IsStructure = true, Fields = [new() { Name = "kind", Bits = 8, IsHeader = true }] }
             : new MessageFormat
             {
                 Name = UniqueName("message"),
                 Fields = [new() { Name = "type", Bits = 8, IsHeader = true }, new() { Name = "data", Kind = "Hex", Bytes = 4 }]
             };
-        string? group = _current is null ? null : _groupOf.GetValueOrDefault(_current);
+        string? group = destinationGroup ?? (_current is null ? null : _groupOf.GetValueOrDefault(_current));
+        _collapsed.Remove(group ?? Ungrouped);
         PlaceNew(format, group);
         _search.Text = "";
         RefreshList(format.Name);
@@ -266,7 +274,7 @@ internal sealed partial class MessageDefinitionView : UserControl
         {
             return;
         }
-        if (_current.IsStructure)
+        if (_current.IsStructure && !_current.IsEnum)
         {
             if (ForkStructures(_current) is { } fork) OpenBeside(fork);
             return;
@@ -301,7 +309,7 @@ internal sealed partial class MessageDefinitionView : UserControl
         {
             return;
         }
-        var users = _definitions.Where(item => item.Fields.Any(field => field.Structure == target.Name)).Select(item => item.Name).ToArray();
+        var users = _definitions.Where(item => item.Fields.Any(field => field.Structure == target.Name || field.EnumType == target.Name)).Select(item => item.Name).ToArray();
         int rules = _rules.Count(rule => rule.Message == target.Name);
         string detail = users.Length > 0 ? $"\n参照している定義：{string.Join("、", users)}（削除後は参照先を選び直してください）" : "";
         // 識別条件はメッセージと一緒でなければ意味がないため、まとめて消すことを伝える。

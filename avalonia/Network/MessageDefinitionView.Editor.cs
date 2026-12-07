@@ -56,10 +56,11 @@ internal sealed partial class MessageDefinitionView
             }
             TerminatorLine = Line(Label("終端 (16進)"), Terminator);
             AlignmentLine = Line(Label("境界"), Alignment, AlignmentCount, Label("バイト"));
+            EnumLine = Line(Label("列挙型"), EnumType);
             SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine } };
             if (detail)
             {
-                foreach (var section in new[] { CountLine, ScopeLine, MaxByteLine, TerminatorLine, AlignmentLine })
+                foreach (var section in new[] { CountLine, ScopeLine, MaxByteLine, TerminatorLine, AlignmentLine, EnumLine })
                 {
                     SizePanel.Children.Add(section);
                 }
@@ -74,11 +75,11 @@ internal sealed partial class MessageDefinitionView
                 Unit.TextTrimming = TextTrimming.CharacterEllipsis;
                 Settings.Flyout = new Flyout
                 {
-                    Content = new StackPanel { Spacing = 6, Children = { CountLine, ScopeLine, TerminatorLine, AlignmentLine } }
+                    Content = new StackPanel { Spacing = 6, Children = { CountLine, ScopeLine, TerminatorLine, AlignmentLine, EnumLine } }
                 };
             }
             DefaultCell = new Panel { Children = { Default, Auto } };
-            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
+            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, EnumType, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
         }
 
         internal MessageField Field { get; }
@@ -100,6 +101,7 @@ internal sealed partial class MessageDefinitionView
         internal TextBox MaxByteCount { get; } = new() { PlaceholderText = "必須" };
         internal TextBox MinByteCount { get; } = new() { PlaceholderText = "必須" };
         internal TextBox Terminator { get; } = new() { PlaceholderText = "00" };
+        internal ComboBox EnumType { get; } = new() { MinWidth = 160, MaxWidth = 280 };
         internal ComboBox Alignment { get; } = new() { ItemsSource = AlignmentChoices };
         internal TextBox AlignmentCount { get; } = new() { Width = 85 };
         internal TextBlock CountUnit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
@@ -123,6 +125,7 @@ internal sealed partial class MessageDefinitionView
         internal Grid RangeCell { get; }
         internal StackPanel TerminatorLine { get; }
         internal StackPanel AlignmentLine { get; }
+        internal StackPanel EnumLine { get; }
         internal StackPanel SizePanel { get; }
         internal Panel DefaultCell { get; }
         // 埋め込んだ共通型の中の項目と、メッセージごとの値。
@@ -338,6 +341,8 @@ internal sealed partial class MessageDefinitionView
         var addPadding = Command("＋予備を入れてバイト境界にそろえる", "MessageDefinitionAddPadding", () => AddPadding(8),
             "ビット単位の項目がバイトの区切りで終わっていない場所に、残りのビットを埋める予備の項目（reserved）を入れます。"
             + "行を選んでいて、その後ろがずれているときは、そこへ入れます。");
+        _fieldPaddingButton = addPadding;
+        _fieldAddButton = addField;
         var fields = new ScrollViewer
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
@@ -541,7 +546,9 @@ internal sealed partial class MessageDefinitionView
         _binding = true;
         try
         {
-            _kindLabel.Text = format.IsStructure
+            _kindLabel.Text = format.IsEnum
+                ? "列挙型：数値に名前を付けて、メッセージIDや分岐の選択肢で使い回せます。"
+                : format.IsStructure
                 ? "共通型：ヘッダなど、複数のメッセージに埋め込んで使う部品です（単独では送受信しません）。メッセージの項目で種類を「共通型」にして選びます。値がメッセージごとに違う項目は、埋め込み先の「中の値」で決めます。"
                 : "メッセージ：送受信する1件分の形です。";
             _name.Text = format.Name;
@@ -555,6 +562,7 @@ internal sealed partial class MessageDefinitionView
         {
             _binding = false;
         }
+        SetEnumEditorMode(format.IsEnum);
         ShowUsage();
         RebuildFields();
         RebuildRules();
@@ -571,10 +579,12 @@ internal sealed partial class MessageDefinitionView
         {
             return;
         }
-        var users = _definitions.Where(item => item.Fields.Any(field => field.Kind is "Struct" or "Repeat" && field.Structure == _current.Name))
+        var users = _definitions.Where(item => item.Fields.Any(field => field.EnumType == _current.Name ||
+            field.Kind is "Struct" or "Repeat" && field.Structure == _current.Name))
             .Select(item => item.Name).ToArray();
-        _usage.Text = _current.IsStructure
-            ? (users.Length == 0 ? "まだどのメッセージにも埋め込まれていません。" : "埋め込んでいる定義：" + string.Join("、", users))
+        _usage.Text = _current.IsEnum
+            ? (users.Length == 0 ? "まだどの数値項目にも使われていません。" : "参照している定義：" + string.Join("、", users))
+            : _current.IsStructure ? (users.Length == 0 ? "まだどのメッセージにも埋め込まれていません。" : "埋め込んでいる定義：" + string.Join("、", users))
             : "";
         _usage.IsVisible = _usage.Text.Length > 0;
     }
@@ -629,6 +639,10 @@ internal sealed partial class MessageDefinitionView
         {
             field.Structure = next;
         }
+        foreach (var field in _definitions.SelectMany(item => item.Fields).Where(field => field.EnumType == previous))
+        {
+            field.EnumType = next;
+        }
         foreach (var rule in _rules.Where(rule => rule.Message == previous))
         {
             rule.Message = next;
@@ -649,7 +663,15 @@ internal sealed partial class MessageDefinitionView
         return name;
     }
 
-    private void AddField() => InsertField(after: null, condition: null);
+    private void AddField()
+    {
+        if (_current is { IsEnum: true } enumeration)
+        {
+            AddEnumMember(enumeration);
+            return;
+        }
+        InsertField(after: null, condition: null);
+    }
 
     /// @brief 項目を追加する。after を指定するとその直後に、なければ末尾に入れる。分岐の中では同じ条件を引き継ぐ。
     private void InsertField(MessageField? after, MessageField? condition)
@@ -690,7 +712,9 @@ internal sealed partial class MessageDefinitionView
         }
         int last = _current.Fields.FindLastIndex(field => field.WhenField == selector.Name);
         int index = (last >= 0 ? last : _current.Fields.IndexOf(selector)) + 1;
-        var field = new MessageField { Name = NewFieldName(), Bits = 8, WhenField = selector.Name, WhenEquals = value.ToString(CultureInfo.InvariantCulture) };
+        string match = EnumMemberChoices(selector.EnumType).FirstOrDefault(choice => choice.Value is { } name && !used.Contains(name))?.Value ??
+            value.ToString(CultureInfo.InvariantCulture);
+        var field = new MessageField { Name = NewFieldName(), Bits = 8, WhenField = selector.Name, WhenEquals = match };
         _current.Fields.Insert(index, field);
         RebuildFields();
         MarkChanged();
@@ -819,6 +843,12 @@ internal sealed partial class MessageDefinitionView
         {
             return;
         }
+        if (_current.IsEnum)
+        {
+            SetTabHeader(_fieldsTab, $"項目（{_current.Fields.Count}）");
+            BuildEnumRows(_current);
+            return;
+        }
         // 貼り付けや旧部品の挿入でも、長さの値域を参照先にそろえてから表示する。
         MigrateLengthValueRanges([_current]);
         SetTabHeader(_fieldsTab, $"項目（{_current.Fields.Count}）");
@@ -865,7 +895,7 @@ internal sealed partial class MessageDefinitionView
     {
         var items = units[unit];
         var head = items[0];
-        var value = new TextBox { Text = head.WhenEquals ?? "", Width = 80, MaxLength = 24 };
+        var value = new TextBox { Text = head.WhenEquals ?? "", Width = 100 };
         AutomationProperties.SetName(value, $"分岐 {head.WhenField} の値");
         ToolTip.SetTip(value, "この値のときだけ、枠の中の項目を送受信します。10進か 0x 付きの16進で入力します。");
         Required(value);
@@ -897,6 +927,11 @@ internal sealed partial class MessageDefinitionView
                 new TextBlock { Text = "の場合に送る項目", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 12, 0) },
             }
         };
+        var selector = _current?.Fields.FirstOrDefault(field => field.Name == head.WhenField);
+        if (NewEnumValuePicker(selector?.EnumType, value) is { } enumPicker)
+        {
+            title.Children.Add(enumPicker);
+        }
         foreach (var button in new Control[] { add, more })
         {
             button.Margin = new Thickness(0, 0, 4, 0);
@@ -949,6 +984,7 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetName(row.Japanese, "項目の和名");
         AutomationProperties.SetName(row.English, "項目の英名");
         AutomationProperties.SetName(row.Kind, "項目の種類");
+        AutomationProperties.SetName(row.EnumType, "参照する列挙型");
         AutomationProperties.SetName(row.Settings, $"{field.Name} の詳細設定");
         AutomationProperties.SetName(row.Size, "項目の大きさ");
         AutomationProperties.SetName(row.Default, "項目の初期値");
@@ -996,6 +1032,13 @@ internal sealed partial class MessageDefinitionView
         row.Japanese.LostFocus += (_, _) => _ = AutoTranslate();
         row.English.LostFocus += (_, _) => _ = AutoTranslate();
         row.Kind.SelectionChanged += (_, _) => ChangeKind(row);
+        row.EnumType.SelectionChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (row.EnumType.SelectedItem is Choice option)
+            {
+                field.EnumType = option.Value;
+            }
+        });
         row.Size.TextChanged += (_, _) => OnFieldEdited(row, () => ApplySize(row));
         row.Default.TextChanged += (_, _) => OnFieldEdited(row, () =>
         {
@@ -1423,13 +1466,14 @@ internal sealed partial class MessageDefinitionView
         field.LengthFrom = kind is "Hex" or "Text" ? field.LengthFrom : null;
         field.TerminatorHex = kind is "Hex" or "Text" ? field.TerminatorHex : null;
         if (kind != "UInt") field.MinValue = field.MaxValue = null;
+        if (kind != "UInt" || role == "Size") field.EnumType = null;
         field.MinBytes = HasVariableBytes(field) ? field.MinBytes : null;
         field.MaxBytes = HasVariableBytes(field) ? field.MaxBytes : null;
         field.AlignmentBytes = kind == "Padding" ? 1 : null;
         field.Bytes = kind is "Hex" or "Text" && !HasVariableBytes(field) ? (field.Bytes > 0 ? field.Bytes : 4) : 0;
         field.LittleEndian = kind is "UInt" or "Repeat" && field.LittleEndian;
         field.Structure = kind == "Struct"
-            ? field.Structure ?? _definitions.FirstOrDefault(item => item.IsStructure && !ReferenceEquals(item, _current))?.Name
+            ? field.Structure ?? _definitions.FirstOrDefault(item => item.IsStructure && !item.IsEnum && !ReferenceEquals(item, _current))?.Name
             : null;
         field.Count = kind == "Repeat" ? 1 : 0;
         field.CountFrom = null;
@@ -1539,7 +1583,7 @@ internal sealed partial class MessageDefinitionView
     {
         var field = row.Field;
         // 自動で入るメッセージサイズは、長さや回数を決める項目には使えない。
-        var prior = _current!.Fields.TakeWhile(item => !ReferenceEquals(item, field)).Where(item => item.Kind == "UInt" && item.Role != "Size")
+        var prior = _current!.Fields.TakeWhile(item => !ReferenceEquals(item, field)).Where(item => item.Kind == "UInt" && item.Role != "Size" && item.EnumType is null)
             .Select(item => item.Name).ToArray();
         var lengths = new List<Choice> { new(null, "固定長") };
         lengths.AddRange(prior.Select(name => new Choice(name, $"長さ：{name}")));
@@ -1554,12 +1598,20 @@ internal sealed partial class MessageDefinitionView
         string? alignment = field.AlignmentBytes is 1 or 2 or 4 ? field.AlignmentBytes.Value.ToString(CultureInfo.InvariantCulture) : null;
         row.Alignment.SelectedItem = AlignmentChoices.First(item => item.Value == alignment);
 
-        var structures = _definitions.Where(item => item.IsStructure && !ReferenceEquals(item, _current)).Select(item => new Choice(item.Name, DisplayName(item))).ToList();
+        var structures = _definitions.Where(item => item.IsStructure && !item.IsEnum && !ReferenceEquals(item, _current)).Select(item => new Choice(item.Name, DisplayName(item))).ToList();
         // 参照先の共通型が見つからないときも、値を残して検証で知らせる。
         if (field.Structure is { } structure && structures.All(item => item.Value != structure))
         {
             structures.Add(new(structure, $"{structure}（見つかりません）"));
         }
+        var enumerations = new List<Choice> { new(null, "使わない") };
+        enumerations.AddRange(_definitions.Where(item => item.IsEnum).Select(item => new Choice(item.Name, DisplayName(item))));
+        if (field.EnumType is { } enumName && enumerations.All(item => item.Value != enumName))
+        {
+            enumerations.Add(new(enumName, $"{enumName}（見つかりません）"));
+        }
+        row.EnumType.ItemsSource = enumerations;
+        row.EnumType.SelectedItem = enumerations.First(item => item.Value == field.EnumType);
         row.Structure.ItemsSource = structures;
         row.Structure.SelectedItem = structures.FirstOrDefault(item => item.Value == field.Structure);
         row.Structure.PlaceholderText = structures.Count == 0 ? "先に「＋共通型」で作成" : "埋め込む共通型";
@@ -1613,8 +1665,9 @@ internal sealed partial class MessageDefinitionView
         row.TerminatorLine.IsVisible = bytes && field.TerminatorHex is not null;
         row.Terminator.Text = field.TerminatorHex ?? "";
         row.AlignmentLine.IsVisible = padding;
-        row.Settings.IsVisible = !row.Detail && (repeat || size || row.TerminatorLine.IsVisible || padding);
-        row.Settings.Content = padding ? "境界…" : repeat ? "回数…" : size ? "範囲…" : "終端…";
+        row.EnumLine.IsVisible = field.Kind == "UInt" && !size && (field.EnumType is not null || _definitions.Any(item => item.IsEnum));
+        row.Settings.IsVisible = !row.Detail && (repeat || size || row.TerminatorLine.IsVisible || padding || row.EnumLine.IsVisible);
+        row.Settings.Content = padding ? "境界…" : repeat ? "回数…" : size ? "範囲…" : row.EnumLine.IsVisible ? "列挙型…" : "終端…";
         row.AlignmentCount.IsVisible = padding && row.Alignment.SelectedItem is Choice { Value: null };
         row.AlignmentCount.Text = field.AlignmentBytes?.ToString(CultureInfo.InvariantCulture) ?? "";
         SetText(row.MinByteCount, field.MinValue ?? "");

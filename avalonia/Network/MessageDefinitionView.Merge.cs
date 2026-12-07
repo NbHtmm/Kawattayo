@@ -53,9 +53,9 @@ internal sealed partial class MessageDefinitionView
     {
         var selected = MergeSelection(item);
         if (selected.Length < 2) return;
-        if (selected.Any(format => format.IsStructure != item.IsStructure))
+        if (selected.Any(format => format.IsStructure != item.IsStructure || format.IsEnum != item.IsEnum))
         {
-            await ChoiceDialog.Show(Host, "統合できません", "メッセージと共通型は混ぜて統合できません。同じ種類を選んでください。", "閉じる");
+            await ChoiceDialog.Show(Host, "統合できません", "種類の異なる定義は混ぜて統合できません。同じ種類を選んでください。", "閉じる");
             return;
         }
         if (_definitions.Select(format => format.Name).Distinct(StringComparer.Ordinal).Count() != _definitions.Count)
@@ -126,7 +126,7 @@ internal sealed partial class MessageDefinitionView
     {
         reason = "";
         if (selected.Count < 2 || !selected.Contains(keep) ||
-            selected.Any(format => !_definitions.Contains(format) || format.IsStructure != keep.IsStructure))
+            selected.Any(format => !_definitions.Contains(format) || format.IsStructure != keep.IsStructure || format.IsEnum != keep.IsEnum))
         {
             reason = "統合対象が変わりました。同じ種類の定義を選び直してください。";
             return false;
@@ -147,7 +147,9 @@ internal sealed partial class MessageDefinitionView
             if (!keep.IsStructure) return;
             foreach (var field in formats.SelectMany(format => format.Fields))
             {
-                if (field.Structure is { } name && removedNames.Contains(name))
+                if (keep.IsEnum && field.EnumType is { } enumName && removedNames.Contains(enumName))
+                    field.EnumType = keep.Name;
+                if (!keep.IsEnum && field.Structure is { } name && removedNames.Contains(name))
                     field.Structure = keep.Name;
             }
         }

@@ -66,6 +66,16 @@ internal static class ProtocolDocumentTests
         editor.LoadFormats(layoutOptions);
         Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(layoutOptions),
             "editor round trip retains padding, terminator and byte constraints");
+
+        var enumTable = new MessageFormat { Name = "mode", IsStructure = true, IsEnum = true,
+            Fields = [new() { Name = "on", Default = "1" }] };
+        var enumMessage = new MessageFormat { Name = "command", Fields = [
+            new() { Name = "mode", EnumType = "mode", Default = "on" }
+        ] };
+        var enumDefinitions = new List<MessageFormat> { enumTable, enumMessage };
+        editor.LoadFormats(enumDefinitions);
+        Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(enumDefinitions),
+            "editor round trip retains the enum table, its field reference and symbolic default");
     }
 
     private static void Reject(string json)

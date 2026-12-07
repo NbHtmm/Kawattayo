@@ -77,7 +77,7 @@ internal sealed partial class MessageDefinitionView
     private void RefreshCheck()
     {
         var off = ChecksOff();
-        _findings = _current is null ? [] : MessageDesignCheck.Check(_current, _definitions, off);
+        _findings = _current is null || _current.IsEnum ? [] : MessageDesignCheck.Check(_current, _definitions, off);
         string summary = MessageDesignCheck.Summary(_findings);
         SetTabHeader(_checkTab, summary.Length == 0 ? "検査" : $"検査（{summary}）");
         // 一覧は、タブを開いているときだけ作る。

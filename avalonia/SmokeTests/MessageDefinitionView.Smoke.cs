@@ -185,6 +185,7 @@ internal sealed partial class MessageDefinitionView
             await VerifyCheckForSmoke(fixture);
             await VerifySaveMarkersForSmoke(fixture);
             await VerifyMergeDefinitionsForSmoke(fixture);
+            await VerifyEnumsForSmoke(fixture);
         }
         finally
         {

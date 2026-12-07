@@ -161,6 +161,8 @@ internal static partial class MessageDesignCheck
 
         internal IReadOnlyList<DesignFinding> Check(MessageFormat definition)
         {
+            // 列挙型の値は保存時に検証する。列挙表そのものに通信のビット配置はない。
+            if (definition.IsEnum) return [];
             _definition = definition;
             _found.Clear();
             var expanded = Expand(definition, report: true);

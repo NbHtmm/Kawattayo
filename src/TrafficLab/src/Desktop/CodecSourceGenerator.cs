@@ -42,7 +42,7 @@ internal static class CodecSourceGenerator
     /// <summary>Names of all standalone messages in this export.</summary>
     public static IReadOnlyList<string> FormatNames { get; } = Array.AsReadOnly<string>(
 """);
-        code.Append("        new[] { ").Append(string.Join(", ", messages.Select(f => Literal(f.Name)))).AppendLine(" });");
+        code.Append("        new string[] { ").Append(string.Join(", ", messages.Select(f => Literal(f.Name)))).AppendLine(" });");
         code.AppendLine("""
 
     public sealed record FieldDefinition(string Name, string Kind, int BitWidth, int FixedBytes,
@@ -50,6 +50,7 @@ internal static class CodecSourceGenerator
     {
         public string MinValue { get; init; }
         public string MaxValue { get; init; }
+        public IReadOnlyDictionary<string, BigInteger> EnumValues { get; init; }
         public long? MinBytes { get; init; }
         public long? MaxBytes { get; init; }
         public string TerminatorHex { get; init; }
@@ -63,6 +64,9 @@ internal static class CodecSourceGenerator
             field.LittleEndian, field.LengthFrom, Array.AsReadOnly(field.Conditions)) {
                 MinBytes = field.MinBytes, MaxBytes = field.MaxBytes, TerminatorHex = field.TerminatorHex,
                 MinValue = field.MinValue, MaxValue = field.MaxValue,
+                EnumValues = field.EnumValues is null ? null :
+                    new System.Collections.ObjectModel.ReadOnlyDictionary<string, BigInteger>(
+                        new Dictionary<string, BigInteger>(field.EnumValues, StringComparer.Ordinal)),
                 AlignmentBytes = field.AlignmentBytes
             }).ToArray());
 
@@ -110,6 +114,16 @@ internal static class CodecSourceGenerator
                 if (field.MaxBytes is { } maxBytes) code.Append($", MaxBytes = {maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
                 if (field.MinValue is not null) code.Append($", MinValue = {Literal(field.MinValue)}");
                 if (field.MaxValue is not null) code.Append($", MaxValue = {Literal(field.MaxValue)}");
+                if (field.EnumValues is { Count: > 0 } enumValues)
+                {
+                    code.Append(", EnumValues = new Dictionary<string, BigInteger>(StringComparer.Ordinal) { ");
+                    foreach (var member in enumValues)
+                    {
+                        string number = member.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        code.Append($"[{Literal(member.Key)}] = BigInteger.Parse({Literal(number)}, CultureInfo.InvariantCulture), ");
+                    }
+                    code.Append('}');
+                }
                 if (field.MinBytes is { } minBytes) code.Append($", MinBytes = {minBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
                 if (field.TerminatorHex is not null) code.Append($", TerminatorHex = {Literal(field.TerminatorHex)}");
                 if (field.AlignmentBytes is { } alignment) code.Append($", AlignmentBytes = {Format.Num(alignment)}");
@@ -184,6 +198,7 @@ internal static class CodecSourceGenerator
         public int Bits { get; init; } = 8;
         public string MinValue { get; init; }
         public string MaxValue { get; init; }
+        public IReadOnlyDictionary<string, BigInteger> EnumValues { get; init; }
         public int Bytes { get; init; }
         public long? MinBytes { get; init; }
         public long? MaxBytes { get; init; }

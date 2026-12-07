@@ -53,7 +53,7 @@ internal static class MessageDiagramParts
         .. Branch,
         .. Header,
         .. Padding,
-        .. definitions.Where(item => item.IsStructure && !ReferenceEquals(item, current) && !string.IsNullOrEmpty(item.Name))
+        .. definitions.Where(item => item.IsStructure && !item.IsEnum && !ReferenceEquals(item, current) && !string.IsNullOrEmpty(item.Name))
             .Select(item => new DiagramPart("struct:" + item.Name, "共通型　" + item.Name, $"共通型「{item.Name}」を埋め込みます。", item.Name))
     ];
 

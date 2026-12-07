@@ -17,6 +17,9 @@ internal static class PortableCodecGenerator
     {
         // All backends use the same validated layouts with local, fully qualified length references.
         var messages = ProtocolDocument.Resolve(definitions, out bool unaligned);
+        if (definitions.Any(definition => definition.IsEnum ||
+            definition.Fields.Any(field => !string.IsNullOrEmpty(field.EnumType))))
+            throw new InvalidDataException("値と名前の対応表（列挙）を使う定義は C/C++・Python の一括書き出しに対応していません。C#（.cs）を指定してください。");
         // This bundle always includes C/C++ and Python; its codecs must agree with the C# codec.
         if (messages.SelectMany(message => message.Fields).Any(field =>
             field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes is > 0))

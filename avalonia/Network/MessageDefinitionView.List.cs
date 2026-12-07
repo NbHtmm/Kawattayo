@@ -35,7 +35,8 @@ internal sealed partial class MessageDefinitionView
     /// @brief 一覧に表示する名前。共通型は先頭に印を付ける。
     private static string LabelOf(MessageFormat format) => Label(format);
 
-    private static string Label(MessageFormat format) => (format.IsStructure ? "［共通型］ " : "") + DisplayName(format);
+    private static string Label(MessageFormat format) =>
+        (format.IsEnum ? "［列挙型］ " : format.IsStructure ? "［共通型］ " : "") + DisplayName(format);
 
     /// @brief いま一覧に表示している定義の行（試験・自動操作用）。
     internal IEnumerable<string> ListedLabels => _listRows.Where(row => row.Item is not null)
@@ -77,7 +78,8 @@ internal sealed partial class MessageDefinitionView
 
     private void ConfigureList()
     {
-        ToolTip.SetTip(_listPanel, "ドラッグで並べ替え・グループへ移動できます（選択中の定義は Alt+↑ / Alt+↓ でも移動）。");
+        ToolTip.SetTip(_listPanel, "右クリックの「新規作成」で定義を追加できます。ドラッグや Alt+↑ / Alt+↓ で並べ替えます。");
+        _listPanel.ContextMenu = new ContextMenu { Items = { NewDefinitionMenu() } };
         _listPanel.AddHandler(PointerMovedEvent, OnListPointerMoved, RoutingStrategies.Bubble);
         _listPanel.AddHandler(PointerReleasedEvent, OnListPointerReleased, RoutingStrategies.Bubble);
         _listPanel.AddHandler(PointerCaptureLostEvent, (_, _) => EndDrag(), RoutingStrategies.Bubble);
@@ -315,15 +317,38 @@ internal sealed partial class MessageDefinitionView
             up.Click += (_, _) => MoveGroup(group, -1);
             var down = new MenuItem { Header = "グループを下へ" };
             down.Click += (_, _) => MoveGroup(group, 1);
-            row.ContextMenu = new ContextMenu { Items = { rename, up, down, remove } };
+            row.ContextMenu = new ContextMenu { Items = { NewDefinitionMenu(group), new Separator(), rename, up, down, remove } };
+        }
+        else
+        {
+            row.ContextMenu = new ContextMenu { Items = { NewDefinitionMenu(group) } };
         }
         _listRows.Add(new ListRow(row, null, group));
         _listPanel.Children.Add(row);
     }
 
+    private MenuItem NewDefinitionMenu(string? group = null)
+    {
+        var menu = new MenuItem { Header = "新規作成" };
+        AutomationProperties.SetAutomationId(menu, "MessageDefinitionNew");
+        foreach (var (name, id, structure, enumeration) in new[]
+        {
+            ("メッセージ", "Message", false, false),
+            ("共通型", "Structure", true, false),
+            ("列挙型", "Enum", true, true)
+        })
+        {
+            var entry = new MenuItem { Header = name };
+            AutomationProperties.SetAutomationId(entry, "MessageDefinitionNew" + id);
+            entry.Click += (_, _) => AddDefinition(structure, enumeration, group);
+            menu.Items.Add(entry);
+        }
+        return menu;
+    }
+
     private ContextMenu ItemMenu(MessageFormat item)
     {
-        var menu = new ContextMenu();
+        var menu = new ContextMenu { Items = { NewDefinitionMenu(_groupOf.GetValueOrDefault(item) ?? Ungrouped), new Separator() } };
         var up = new MenuItem { Header = "上へ (Alt+↑)" };
         up.Click += (_, _) => { SelectItem(item); MoveSelected(-1); };
         var down = new MenuItem { Header = "下へ (Alt+↓)" };

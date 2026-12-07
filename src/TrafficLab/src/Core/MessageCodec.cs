@@ -410,6 +410,8 @@ internal sealed class MessageCodec
     private static BigInteger ReadUnsigned(MessageField f, string text)
     {
         if (string.IsNullOrEmpty(text) || text.Length > MaxIntegerBits + 2) throw Invalid(f);
+        if (f.EnumValues is not null && f.EnumValues.TryGetValue(text, out var member) && member.GetBitLength() <= f.Bits)
+            return member;
         bool hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
         // A leading zero makes hex parsing unsigned even when the high digit is 8–F.
         string digits = hex && text.Length > 2 ? "0" + text[2..] : text;

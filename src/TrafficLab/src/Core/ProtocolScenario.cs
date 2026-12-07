@@ -13,6 +13,8 @@ public sealed class MessageField
     public string Name { get; set; }
     // UInt = unsigned bits, Hex = byte array, Text = strict UTF-8.
     public string Kind { get; set; } = "UInt";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string EnumType { get; set; }
+    [JsonIgnore] internal IReadOnlyDictionary<string, System.Numerics.BigInteger> EnumValues { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
     public int Bits { get; set; } = 8;
     public int Bytes { get; set; }
@@ -57,6 +59,7 @@ public sealed class MessageFormat
     public string Name { get; set; }
     public List<MessageField> Fields { get; set; } = new();
     public bool IsStructure { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsEnum { get; set; }
     // ワイヤ上の1メッセージの上限。未指定はアプリの既定値で、通信データにこの値を書き込むわけではない。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? MaxWireBytes { get; set; }
 }

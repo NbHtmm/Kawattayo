@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 
 namespace TrafficLab;
 
@@ -17,6 +18,7 @@ internal sealed class FormatSchema
     // 一括読み込み・生成で保持する展開済みの定義は、1定義あたりとは別の予算で抑える。
     internal const int MaxRetainedLeaves = 4 * MaxLeaves;
     private readonly Dictionary<string, MessageFormat> definitions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyDictionary<string, BigInteger>> enumValues = new(StringComparer.Ordinal);
 
     internal FormatSchema(IEnumerable<MessageFormat> items)
     {
@@ -30,6 +32,11 @@ internal sealed class FormatSchema
     internal ExpandedFormat Expand(MessageFormat format)
     {
         ProtocolNames.Validate(format.Names, format.Name);
+        if (format.IsEnum)
+        {
+            _ = EnumMembers(format);
+            return new(format, []);
+        }
         if (format.MaxWireBytes is < 1 or > Format.MaxConfiguredMessageBytes || (format.IsStructure && format.MaxWireBytes.HasValue))
             throw new InvalidDataException($"「{format.Name}」の最大メッセージサイズは、メッセージにだけ 1～{Format.MaxConfiguredMessageBytes} バイトで指定できます。");
         var result = new MessageFormat { Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes };
@@ -63,11 +70,12 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"「{definition.Name}」の項目名が空、不正、または重複しています。");
                 string path = prefix + field.Name;
                 ProtocolNames.Validate(field.Names, path);
+                IReadOnlyDictionary<string, BigInteger> members = field.EnumType is null ? null : FieldEnum(field, path);
                 if (MessageCodec.HasNumericRange(field))
                 {
                     if (field.Kind != "UInt" || field.Bits is < 1 or > MessageCodec.MaxIntegerBits)
                         throw new InvalidDataException($"「{path}」の値域は数値項目だけに指定できます。");
-                    _ = MessageCodec.NumericBounds(field);
+                    _ = MessageCodec.NumericBounds(members is null ? field : BoundEnumField(field, members));
                 }
                 int row = depth == 0 ? i : rootIndex;
                 bool header = inheritedHeader || field.IsHeader;
@@ -126,7 +134,8 @@ internal sealed class FormatSchema
                         ? field.Bytes != 0 || variable
                         : variable
                         ? field.Bytes != 0 || !prior.TryGetValue(field.LengthFrom, out var length) ||
-                            selectors.Contains(field.LengthFrom) || counters.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
+                            length.EnumType is not null || selectors.Contains(field.LengthFrom) ||
+                            counters.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
                             (length.WhenField ?? "") != (field.WhenField ?? "") ||
                             (length.WhenEquals ?? "") != (field.WhenEquals ?? "")
                         : field.Bytes is < 1 or > Format.MaxMessageBytes),
@@ -141,8 +150,9 @@ internal sealed class FormatSchema
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
                 // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
-                if (field.Kind == "UInt" && !size) prior.Add(field.Name, field);
-                string initial = CheckDefault(field, path, maxBytes, minBytes);
+                var inputField = members is null ? field : BoundEnumField(field, members);
+                if (field.Kind == "UInt" && !size) prior.Add(field.Name, inputField);
+                string initial = CheckDefault(inputField, path, maxBytes, minBytes);
                 // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
                 if (overrides.TryGetValue(path, out string given))
                 {
@@ -150,11 +160,14 @@ internal sealed class FormatSchema
                     usedOverrides.Add(path);
                     initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
                         Bytes = field.Bytes, LengthFrom = field.LengthFrom, TerminatorHex = field.TerminatorHex,
-                        MinBytes = minBytes, MinValue = field.MinValue, MaxValue = field.MaxValue, Default = given }, path, maxBytes, minBytes);
+                        MinBytes = minBytes, MinValue = field.MinValue, MaxValue = field.MaxValue,
+                        EnumValues = members, Default = given }, path, maxBytes, minBytes);
                 }
+                if (members is not null && initial is not null)
+                    initial = MessageCodec.Integer(inputField, initial).ToString(CultureInfo.InvariantCulture);
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
                     LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = minBytes,
-                    MinValue = field.MinValue, MaxValue = field.MaxValue,
+                    MinValue = field.MinValue, MaxValue = field.MaxValue, EnumType = field.EnumType, EnumValues = members,
                     MaxBytes = maxBytes, TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
                     LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
@@ -186,7 +199,7 @@ internal sealed class FormatSchema
                 (counted ? field.Count != 0 || field.MaxCount is < 1 or > MaxRepeat : field.Count is < 1 or > MaxFixedRepeat || field.MaxCount != 0))
                 throw new InvalidDataException($"「{path}」の固定回数は 1～{MaxFixedRepeat}、数値項目で回数を指定する場合の最大回数は 1～{MaxRepeat} です。");
             MessageField counter = null;
-            if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || counter.Kind != "UInt" || selectors.Contains(field.CountFrom) ||
+            if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || counter.Kind != "UInt" || counter.EnumType is not null || selectors.Contains(field.CountFrom) ||
                 usedLengths.Contains(field.CountFrom) || !counters.Add(field.CountFrom) ||
                 (counter.WhenField ?? "") != (field.WhenField ?? "") || (counter.WhenEquals ?? "") != (field.WhenEquals ?? "")))
                 throw new InvalidDataException($"「{path}」の回数には、同じ構造内の先行する数値項目を1つの繰り返しにだけ指定してください。");
@@ -232,9 +245,57 @@ internal sealed class FormatSchema
         return new(result, rows.ToArray());
     }
 
+    private IReadOnlyDictionary<string, BigInteger> FieldEnum(MessageField field, string path)
+    {
+        if (field.Kind != "UInt" || field.Role == "Size" || !definitions.TryGetValue(field.EnumType, out var type) || !type.IsEnum)
+            throw new InvalidDataException($"「{path}」の列挙型参照を確認してください。列挙型は通常の数値項目に指定できます。");
+        var members = EnumMembers(type);
+        if (members.Values.Any(value => value.GetBitLength() > field.Bits))
+            throw new InvalidDataException($"列挙型「{type.Name}」の値が「{path}」の {field.Bits} ビットに収まりません。");
+        return members;
+    }
+
+    private IReadOnlyDictionary<string, BigInteger> EnumMembers(MessageFormat type)
+    {
+        if (enumValues.TryGetValue(type.Name, out var cached)) return cached;
+        ProtocolNames.Validate(type.Names, type.Name);
+        if (!type.IsStructure || type.MaxWireBytes.HasValue || type.Fields is not { Count: >= 1 and <= 48 })
+            throw new InvalidDataException($"列挙型「{type.Name}」の項目は1～48件必要です。");
+        var members = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
+        var usedNumbers = new HashSet<BigInteger>();
+        foreach (var member in type.Fields)
+        {
+            if (member is null || member.Kind != "UInt" || !IsEnumMemberName(member.Name) ||
+                member.EnumType is not null || member.IsHeader || member.LittleEndian || member.Bytes != 0 ||
+                member.AlignmentBytes.HasValue || member.TerminatorHex is not null || member.MinBytes.HasValue || member.MaxBytes.HasValue ||
+                member.LengthFrom is { Length: > 0 } || member.Structure is { Length: > 0 } ||
+                member.WhenField is { Length: > 0 } || member.WhenEquals is { Length: > 0 } || member.CountFrom is { Length: > 0 } ||
+                member.Count != 0 || member.MaxCount != 0 || member.Role is { Length: > 0 } || member.SizeBody ||
+                member.SizeUnit != 0 || member.Values is not null || MessageCodec.HasNumericRange(member))
+                throw new InvalidDataException($"列挙型「{type.Name}」の項目「{member?.Name}」は名前と符号なし整数値を確認してください。");
+            ProtocolNames.Validate(member.Names, $"{type.Name}.{member.Name}");
+            // A member is width-independent until a wire field references it.
+            BigInteger value = MessageCodec.Integer(new MessageField { Name = member.Name, Bits = MessageCodec.MaxIntegerBits }, member.Default);
+            if (!members.TryAdd(member.Name, value) || !usedNumbers.Add(value))
+                throw new InvalidDataException($"列挙型「{type.Name}」のメンバー「{member.Name}」の名前または値が重複しています。");
+        }
+        enumValues[type.Name] = members;
+        return members;
+    }
+
+    internal static bool IsEnumMemberName(string name) =>
+        IsName(name) && (name[0] == '_' || char.IsLetter(name[0])) &&
+        name.All(c => c == '_' || char.IsLetterOrDigit(c));
+
+    private static MessageField BoundEnumField(MessageField field, IReadOnlyDictionary<string, BigInteger> members) => new()
+    {
+        Name = field.Name, Kind = field.Kind, Bits = field.Bits, EnumType = field.EnumType, EnumValues = members,
+        MinValue = field.MinValue, MaxValue = field.MaxValue, Default = field.Default, WhenField = field.WhenField, WhenEquals = field.WhenEquals
+    };
+
     private MessageFormat Nested(MessageField field, string path)
     {
-        if (string.IsNullOrEmpty(field.Structure) || !definitions.TryGetValue(field.Structure, out var nested) || !nested.IsStructure)
+        if (string.IsNullOrEmpty(field.Structure) || !definitions.TryGetValue(field.Structure, out var nested) || (!nested.IsStructure || nested.IsEnum))
             throw new InvalidDataException($"「{path}」の参照先に登録済みの共通構造を指定してください。");
         return nested;
     }

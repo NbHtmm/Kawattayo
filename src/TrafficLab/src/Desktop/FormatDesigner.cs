@@ -19,6 +19,7 @@ internal sealed class FormatDesigner : UserControl
     private readonly TranslationReview translationReview = new();
     private readonly Dictionary<string, ProtocolNames> typeNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> wireLimits = new(StringComparer.Ordinal);
+    private MessageFormat[] loadedEnums = [];
     private readonly bool readOnly;
     private readonly RowStyle previewHeight = new(SizeType.Absolute, 156);
     private bool updating;
@@ -186,11 +187,13 @@ internal sealed class FormatDesigner : UserControl
         };
     }
 
-    private void SetLayoutHelp(bool hasLayoutOptions)
+    private void SetLayoutHelp(bool hasLayoutOptions, bool hasEnums = false)
     {
         string state = readOnly ? "表示のみです（編集はできません）。" : "セルを直接編集できます。";
         layoutHelp.Text = state + "同じ形式名の行を上から順に送受信します。\n" +
-            (hasLayoutOptions
+            (hasEnums
+                ? "列挙と参照は保持します。列挙表や非表示の項目設定は「かわったよ」のメッセージ定義で編集してください。"
+                : hasLayoutOptions
                 ? "パディング・終端・最小長の設定値は保持します。設定の変更は「かわったよ」のメッセージ定義で行ってください。"
                 : "Struct の参照先には「共通型」にチェックした形式名を指定します。可変長には先行する UInt の項目名を指定します。");
     }
@@ -220,6 +223,7 @@ internal sealed class FormatDesigner : UserControl
             field.Default = loaded.Default;
             if (field.Kind == "UInt")
             {
+                field.EnumType = loaded.EnumType;
                 field.MinValue = loaded.MinValue;
                 field.MaxValue = loaded.MaxValue;
             }
@@ -268,7 +272,7 @@ internal sealed class FormatDesigner : UserControl
             return new MessageFormat { Name = group.Key, Names = typeNames.GetValueOrDefault(group.Key),
                 Fields = group.Select(ReadField).ToList(), IsStructure = shared,
                 MaxWireBytes = !shared && wireLimits.TryGetValue(group.Key, out long max) ? max : null };
-        }).ToList();
+        }).Concat(loadedEnums.Select(MessageLibrary.Copy)).ToList();
 
     private void UpdateSharedType(DataGridViewRow row)
     {
@@ -283,8 +287,11 @@ internal sealed class FormatDesigner : UserControl
     internal void LoadFormats(IEnumerable<MessageFormat> formats)
     {
         var definitions = formats.ToList();
-        SetLayoutHelp(definitions.SelectMany(format => format.Fields)
-            .Any(field => field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue || MessageCodec.HasNumericRange(field)));
+        var allFields = definitions.SelectMany(format => format.Fields).ToArray();
+        var enums = definitions.Where(format => format.IsEnum).Select(MessageLibrary.Copy).ToArray();
+        SetLayoutHelp(allFields.Any(field => field.Kind == "Padding" || field.TerminatorHex is not null ||
+            field.MinBytes.HasValue || MessageCodec.HasNumericRange(field)),
+            enums.Length != 0 || allFields.Any(field => !string.IsNullOrEmpty(field.EnumType)));
         updating = true;
         try
         {
@@ -293,7 +300,8 @@ internal sealed class FormatDesigner : UserControl
             fields.Rows.Clear();
             typeNames.Clear();
             wireLimits.Clear();
-            foreach (var format in definitions)
+            loadedEnums = enums;
+            foreach (var format in definitions.Where(format => !format.IsEnum))
             {
                 if (format.Names != null) typeNames[format.Name] = format.Names;
                 if (format.MaxWireBytes.HasValue) wireLimits[format.Name] = format.MaxWireBytes.Value;
@@ -305,7 +313,8 @@ internal sealed class FormatDesigner : UserControl
                     fields.Rows[index].Tag = field.Names;
                     loadedFields.AddOrUpdate(fields.Rows[index], field);
                     // The grid cannot set these extra parameters; keep their source kind and length mode intact.
-                    if (field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue || MessageCodec.HasNumericRange(field))
+                    if (field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue ||
+                        MessageCodec.HasNumericRange(field) || !string.IsNullOrEmpty(field.EnumType))
                     {
                         var cells = fields.Rows[index].Cells;
                         foreach (int column in new[] { KindColumn, BitsColumn, BytesColumn, LengthColumn, EndianColumn })
@@ -453,7 +462,7 @@ internal sealed class FormatDesigner : UserControl
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         string name = input.Text.Trim();
         if (name == oldName) return;
-        if (name.Length == 0 || RowsFor(name).Any())
+        if (name.Length == 0 || RowsFor(name).Any() || loadedEnums.Any(table => table.Name == name))
         {
             MessageBox.Show(this, "空欄や使用中の形式名には変更できません。", "形式名を変更");
             return;

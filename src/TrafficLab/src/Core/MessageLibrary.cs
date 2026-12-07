@@ -123,8 +123,9 @@ public sealed class MessageLibrary
         }
         try { ValidateGroups(byName.Keys.ToHashSet(StringComparer.Ordinal)); }
         catch (InvalidDataException error) { report(null, error.Message); }
-        if (Definitions.Count > 0 && !Definitions.Any(item => item is { IsStructure: false }))
-            report(null, "メッセージ形式が1件以上必要です。共通型だけでは保存できません。");
+        if (Definitions.Count > 0 && !Definitions.Any(item => item is { IsStructure: false }) &&
+            !Definitions.All(item => item is { IsEnum: true }))
+            report(null, "メッセージ形式が1件以上必要です。列挙型だけの定義は保存できます。");
 
         var schema = new FormatSchema(byName.Values);
         var messages = new Dictionary<string, MessageFormat>(StringComparer.Ordinal);
@@ -193,7 +194,7 @@ public sealed class MessageLibrary
         // 分類も独自の並びも使わない定義は、以前の版でも読めるよう version 1 で書く。
         // 共通型・メッセージの順に並んでいれば、読み込んだときと同じ並びになるため Order を書かない。
         string[] names = Definitions.Select(item => item.Name).ToArray();
-        bool natural = names.SequenceEqual(Definitions.Where(item => item.IsStructure).Concat(Definitions.Where(item => !item.IsStructure)).Select(item => item.Name));
+        bool natural = names.SequenceEqual(Definitions.OrderBy(item => item.IsEnum ? 0 : item.IsStructure ? 1 : 2).Select(item => item.Name));
         bool extended = Groups.Count != 0 || !natural;
         var file = new MessageLibraryFile(FileFormat, extended ? CurrentVersion : 1, definition, Rules.ToArray(),
             Groups.Count == 0 ? null : Groups.ToArray(), null, natural ? null : names);
@@ -260,14 +261,15 @@ public sealed class MessageLibrary
                 continue;
             }
             result.Add(Copy(format));
-            foreach (var field in format.Fields.Where(field => !string.IsNullOrEmpty(field.Structure)))
+            foreach (var field in format.Fields)
             {
-                queue.Enqueue(field.Structure);
+                if (!string.IsNullOrEmpty(field.Structure)) queue.Enqueue(field.Structure);
+                if (!string.IsNullOrEmpty(field.EnumType)) queue.Enqueue(field.EnumType);
             }
         }
         missing = lost.ToArray();
         // 共通型は参照元より前に置き、保存形式の並びをそろえる。
-        result = result.OrderBy(item => item.IsStructure ? 0 : 1).ToList();
+        result = result.OrderBy(item => item.IsEnum ? 0 : item.IsStructure ? 1 : 2).ToList();
         return new ProtocolScenario { Formats = result, States = scenario?.States ?? [] };
     }
 

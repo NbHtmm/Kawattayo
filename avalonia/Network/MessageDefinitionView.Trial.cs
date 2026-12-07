@@ -102,7 +102,7 @@ internal sealed partial class MessageDefinitionView
             _trialLayout = "";
         }
         // 選択がないときは表示するものがない。
-        if (_current is null)
+        if (_current is null || _current.IsEnum)
         {
             _trialRows.Children.Clear();
             _trialBoxes.Clear();
@@ -249,6 +249,10 @@ internal sealed partial class MessageDefinitionView
                     new TextBlock { Text = note, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center }
                 }
             };
+            if (!isAutomatic && NewEnumValuePicker(field.EnumType, box) is { } enumPicker)
+            {
+                line.Children.Insert(2, enumPicker);
+            }
             ToolTip.SetTip(line.Children[0], label);
             _trialRows.Children.Add(line);
             _trialBoxes[field.Name] = box;

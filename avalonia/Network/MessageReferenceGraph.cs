@@ -22,9 +22,10 @@ internal sealed record MessageReferenceLayout(IReadOnlyList<MessageReferenceNode
             .GroupBy(item => item.Name, StringComparer.Ordinal)
             .ToDictionary(items => items.Key, items => items.First(), StringComparer.Ordinal);
         var edges = byName.Values.SelectMany(item => item.Fields
-                .Where(field => field.Kind is "Struct" or "Repeat" && !string.IsNullOrWhiteSpace(field.Structure))
-                .GroupBy(field => field.Structure, StringComparer.Ordinal)
-                .Select(fields => new MessageReferenceEdge(item.Name, fields.Key, fields.Select(field => field.Name).ToArray())))
+                .Select(field => (field.Name, Target: ReferenceTarget(field)))
+                .Where(field => !string.IsNullOrWhiteSpace(field.Target))
+                .GroupBy(field => field.Target, StringComparer.Ordinal)
+                .Select(fields => new MessageReferenceEdge(item.Name, fields.Key!, fields.Select(field => field.Name).ToArray())))
             .ToArray();
         var names = byName.Keys.Concat(edges.Select(edge => edge.Target)).Distinct(StringComparer.Ordinal).ToArray();
         if (relatedTo is not null && byName.ContainsKey(relatedTo))
@@ -55,6 +56,13 @@ internal sealed record MessageReferenceLayout(IReadOnlyList<MessageReferenceNode
                 ? definition : null,
             incoming[name] == 0 ? columns[name] : cycleColumn)).ToArray(), edges);
     }
+
+    internal static string? ReferenceTarget(MessageField field) => field.Kind switch
+    {
+        "UInt" => field.EnumType,
+        "Struct" or "Repeat" => field.Structure,
+        _ => null
+    };
 
     private static HashSet<string> Reach(string start, IEnumerable<MessageReferenceEdge> edges, bool ancestors)
     {
@@ -129,9 +137,9 @@ internal sealed class MessageReferenceGraph : UserControl
         _related.IsEnabled = _selected is not null;
         // フィールドの幅など、参照関係に影響しない変更では UI を作り直さない。
         string signature = string.Join("\n", _definitions.Select(item =>
-            string.Join("\t", item.Name, item.Names?.Japanese, item.IsStructure,
-                string.Join("\t", item.Fields.Where(field => field.Kind is "Struct" or "Repeat")
-                    .Select(field => $"{field.Name}={field.Structure}")))));
+            string.Join("\t", item.Name, item.Names?.Japanese, item.IsStructure, item.IsEnum,
+                string.Join("\t", item.Fields.Where(field => MessageReferenceLayout.ReferenceTarget(field) is not null)
+                    .Select(field => $"{field.Name}={MessageReferenceLayout.ReferenceTarget(field)}")))));
         if (signature == _signature && _drawn.SequenceEqual(_definitions) && ReferenceEquals(_drawnSelection, _selected)
             && _drawnCenter == center) return;
         _signature = signature;
@@ -220,7 +228,7 @@ internal sealed class MessageReferenceGraph : UserControl
     private void DrawNode(MessageReferenceNode node, Rect box, IReadOnlyList<MessageReferenceEdge> edges)
     {
         var item = node.Definition;
-        string kind = item is null ? "未定義" : item.IsStructure ? "共通型" : "メッセージ";
+        string kind = item is null ? "未定義" : item.IsEnum ? "列挙型" : item.IsStructure ? "共通型" : "メッセージ";
         string title = string.IsNullOrWhiteSpace(item?.Names?.Japanese) ? node.Name : item.Names.Japanese;
         bool selected = ReferenceEquals(item, _selected) && item is not null;
         var lines = new StackPanel

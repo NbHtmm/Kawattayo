@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -88,6 +88,7 @@ internal static class StructureTests
 
         RepeatAndDefault();
         CodegenLayoutOptions();
+        CodegenEnums();
 
         var bitScenario = BitExample();
         var bitCodec = bitScenario.Compile(false).Codec("byte-frame");
@@ -221,6 +222,19 @@ internal static class StructureTests
         Reject(() => PortableCodecGenerator.Generate([alignmentOnly]), "portable output with automatic padding");
         Reject(() => PortableCodecGenerator.Generate([terminatedOnly]), "portable output with a terminator");
         Reject(() => PortableCodecGenerator.Generate([minimumOnly]), "portable output with positive minimum length");
+    }
+
+    private static void CodegenEnums()
+    {
+        var table = Definition("mode", true, new MessageField { Name = "on", Default = "0x01" });
+        table.IsEnum = true;
+        var message = Definition("command", false, new MessageField { Name = "mode", EnumType = "mode" });
+        string source = CodecSourceGenerator.Generate([table, message]);
+        Assert(source.Contains("public static class Mode", StringComparison.Ordinal) &&
+            source.Contains("public const string On = \"on\";", StringComparison.Ordinal) &&
+            source.Contains("[\"on\"] = BigInteger.Parse(\"1\", CultureInfo.InvariantCulture)", StringComparison.Ordinal),
+            "C# export includes enum symbols and their numeric mapping");
+        Reject(() => PortableCodecGenerator.Generate([table, message]), "portable output with an enum");
     }
 
     private static void Assert(bool condition, string note)

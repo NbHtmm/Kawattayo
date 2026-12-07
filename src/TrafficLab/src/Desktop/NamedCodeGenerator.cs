@@ -37,7 +37,7 @@ internal sealed class NamedCodeGenerator
 
     internal NamedCodeGenerator(IReadOnlyList<MessageFormat> definitions, MessageFormat[] layouts)
     {
-        if (!definitions.Any(d => d.Names != null || d.Fields.Any(f => f.Names != null)))
+        if (!definitions.Any(d => d.IsEnum || d.Names != null || d.Fields.Any(f => f.Names != null)))
         {
             sorted = [];
             messages = [];
@@ -146,6 +146,18 @@ internal sealed class NamedCodeGenerator
         foreach (var type in sorted)
         {
             Comments(code, "    ", type.Definition.Names, type.Definition.Name, "cs");
+            if (type.Definition.IsEnum)
+            {
+                // Use symbolic strings rather than CLR enums: TrafficLab UInts can exceed 64 bits.
+                code.AppendLine($"    public static class {type.Symbol}").AppendLine("    {");
+                foreach (var item in type.Members)
+                {
+                    Comments(code, "        ", item.Field.Names, item.Field.Name, "cs");
+                    code.AppendLine($"        public const string {item.Symbol} = {CodecSourceGenerator.Literal(item.Field.Name)};");
+                }
+                code.AppendLine("    }").AppendLine();
+                continue;
+            }
             code.AppendLine($"    public sealed class {type.Symbol}").AppendLine("    {");
             foreach (var m in type.Members)
             {

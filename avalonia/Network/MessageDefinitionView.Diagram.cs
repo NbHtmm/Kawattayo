@@ -311,7 +311,7 @@ internal sealed partial class MessageDefinitionView
     {
         RefreshPalette();
         // 選択がないときは、図を空にする。
-        if (_current is null)
+        if (_current is null || _current.IsEnum)
         {
             EndInlineEdit(commit: false);
             _diagram.Children.Clear();
