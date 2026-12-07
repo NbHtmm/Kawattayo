@@ -26,6 +26,8 @@ internal sealed partial class MessageDefinitionView
             WindowCommandBar.Check("参照グラフ", "MessageDefinitionShowReferenceGraph", () => PaneShown(ReferencePaneId), ToggleReferenceGraph),
             WindowCommandBar.Check("定義エディター", "MessageDefinitionShowEditor", () => PaneShown(EditorPaneId),
                 shown => SetDefinitionPane(EditorPaneId, shown)),
+            WindowCommandBar.Check("定義エディターを別ウィンドウにする", "MessageDefinitionFloatEditor",
+                () => _definitionDock?.IsFloating(EditorPaneId) == true, value => FloatDefinitionPane(EditorPaneId, value)),
             WindowCommandBar.Item("パネル配置を初期化", "MessageDefinitionResetPanes", () => _definitionDock?.ResetLayout()),
             WindowCommandBar.Item("項目と図を横に並べる", "MessageDefinitionShowBeside", () =>
             {
@@ -46,10 +48,26 @@ internal sealed partial class MessageDefinitionView
                     else SetStatus("先に、並べる定義を選んでください。");
                 }));
             items.Add(new Separator());
+            items.Add(WindowCommandBar.Check("比較エディターを別ウィンドウにする", "MessageDefinitionFloatComparison",
+                () => _definitionDock?.IsFloating(ComparisonPaneId) == true, value =>
+                {
+                    if (value && _besideView is null && (_current is null || OpenBeside(_current) is null))
+                    {
+                        SetStatus("先に、並べる定義を選んでください。");
+                        return;
+                    }
+                    FloatDefinitionPane(ComparisonPaneId, value);
+                }));
             items.Add(WindowCommandBar.Item("すべてのグループを開く", "MessageDefinitionExpandGroups", () => SetAllCollapsed(false)));
             items.Add(WindowCommandBar.Item("すべてのグループを閉じる", "MessageDefinitionCollapseGroups", () => SetAllCollapsed(true)));
         }
         return WindowCommandBar.DropDown("表示", "MessageDefinitionDisplayMenu", [.. items]);
+    }
+
+    private void FloatDefinitionPane(string id, bool separate)
+    {
+        if (separate) _definitionDock?.Float(id);
+        else _definitionDock?.DockBack(id);
     }
 
     private Button SettingsMenu()

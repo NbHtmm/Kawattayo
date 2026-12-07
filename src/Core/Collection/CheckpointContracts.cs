@@ -24,8 +24,15 @@ internal sealed record CheckpointScan(Dictionary<string, Fingerprint> Files, Dic
 {
     internal int EntriesVisited { get; init; }
 }
-internal sealed record DownloadRequest(string Source, string Relative, Fingerprint? Expected = null, string? SourceRoot = null);
-internal sealed record DownloadResult(string Source, string? Saved, string? Error);
+internal sealed record DownloadRequest(string Source, string Relative, Fingerprint? Expected = null, string? SourceRoot = null)
+{
+    internal DownloadConflict? ConfirmedOverwrite { get; init; }
+}
+internal sealed record DownloadConflict(string Destination, Fingerprint Existing, Fingerprint Source);
+internal sealed record DownloadResult(string Source, string? Saved, string? Error)
+{
+    internal DownloadConflict? Conflict { get; init; }
+}
 
 internal interface ICheckpointRepository
 {

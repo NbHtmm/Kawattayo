@@ -33,7 +33,7 @@ internal sealed class MessageDefinitionWindow : Window
         ShowTitle();
         Closing += OnClosing;
         // 定義を持っている画面を閉じたら、その定義を出している別ウィンドウも閉じる。
-        Closed += (_, _) => view.CloseDetached();
+        Closed += (_, _) => view.CloseDefinitionWindows();
     }
 
     /// @brief タイトルに、別ウィンドウなら開いている定義の名前を、未保存の変更があれば印を出す。

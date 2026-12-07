@@ -213,11 +213,13 @@ internal sealed partial class MessageDefinitionView
                 _listPanel.Children.Add(new TextBlock { Text = "（ここへドラッグして追加）", Opacity = 0.6, Margin = new Thickness(22, 2, 0, 4) });
             }
         }
+        _listSelection.IntersectWith(_listRows.Select(row => row.Item).OfType<MessageFormat>());
         // 表示名の更新だけなら入力中の欄を作り直さない。絞り込みで選択中の定義が消えたときは、編集欄を空にして誤編集を防ぐ。
         if (!ReferenceEquals(selected, _current))
         {
             ShowDefinition(selected);
         }
+        PaintListSelection();
     }
 
     private void AddItemRow(MessageFormat item, string? select, ref MessageFormat? selected)
@@ -240,9 +242,16 @@ internal sealed partial class MessageDefinitionView
         {
             var point = e.GetCurrentPoint(row);
             // 左ボタンだけで選択とドラッグを始め、右ボタンはメニューに使う。
-            if (!point.Properties.IsLeftButtonPressed)
+            if (point.Properties.IsRightButtonPressed)
             {
-                SelectItem(item);
+                if (!_listSelection.Contains(item)) SelectItem(item);
+                return;
+            }
+            if (!point.Properties.IsLeftButtonPressed) return;
+            if ((e.KeyModifiers & KeyModifiers.Control) != 0)
+            {
+                ToggleListSelection(item);
+                e.Handled = true;
                 return;
             }
             _dragItem = item;
@@ -333,6 +342,7 @@ internal sealed partial class MessageDefinitionView
         var beside = new MenuItem { Header = "右側に並べて開く" };
         beside.Click += (_, _) => OpenBeside(item);
         menu.Items.Add(beside);
+        menu.Items.Add(BuildMergeItem(item, menu));
         menu.Items.Add(new Separator());
         menu.Items.Add(up);
         menu.Items.Add(down);
@@ -346,17 +356,11 @@ internal sealed partial class MessageDefinitionView
 
     private void SelectItem(MessageFormat item)
     {
+        _listSelection.Clear();
         // 同じ定義の選び直しでは、入力中の欄を作り直さない。
-        if (ReferenceEquals(item, _current))
-        {
-            return;
-        }
-        // 一覧は作り直さない（ドラッグ中の行を消さないため）。強調だけ付け替える。
-        ShowDefinition(item);
-        foreach (var row in _listRows.Where(row => row.Item is not null))
-        {
-            row.Row.Background = ReferenceEquals(row.Item, item) ? SelectedBrush : Brushes.Transparent;
-        }
+        if (!ReferenceEquals(item, _current)) ShowDefinition(item);
+        // 一覧は作り直さない（ドラッグ中の行を消さないため）。
+        PaintListSelection();
         _listRows.FirstOrDefault(row => ReferenceEquals(row.Item, item))?.Row.Focus();
     }
 

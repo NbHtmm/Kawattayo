@@ -61,7 +61,8 @@ internal sealed partial class MessageDefinitionView : UserControl
         _retireOnSave = owner?._retireOnSave ?? [];
         _groups = owner?._groups ?? [];
         _groupOf = owner?._groupOf ?? new(ReferenceEqualityComparer.Instance);
-        _save = Command("保存 (Ctrl+S)", "MessageDefinitionSave", () => _ = Save(), "Ctrl+S。通信マップと通信模擬は、次に定義を読み込んだときに反映します。");
+        _save = Command("保存", "MessageDefinitionSave", () => _ = Save(), "保存（Ctrl+S）。通信マップと通信模擬は、次に定義を読み込んだときに反映します。");
+        SetCommandGlyph(_save, "保存", "F0 M2,1 H11 L15,5 V15 H1 V1 Z M4,2 V6 H11 V2 Z M4,9 V14 H12 V9 Z");
         _save.Classes.Add("accent");
         _reload = Command("読み込み直す", "MessageDefinitionReload", () => _ = Reload(), "保存済みの定義を読み込み直します。");
         _import = Command("取り込み…", "MessageDefinitionImport", () => _ = PickImport(),
@@ -169,6 +170,16 @@ internal sealed partial class MessageDefinitionView : UserControl
         {
             e.Handled = true;
         }
+    }
+
+    private static void SetCommandGlyph(Button button, string accessibleName, string drawing)
+    {
+        button.Content = new PathIcon
+        {
+            Data = Geometry.Parse(drawing), Width = 16, Height = 16, IsHitTestVisible = false
+        };
+        button.MinWidth = 34;
+        AutomationProperties.SetName(button, accessibleName);
     }
 
     private void SetStatus(string text) => _status.Text = text;

@@ -8,6 +8,27 @@ namespace ShareFileWatch;
 
 internal sealed partial class DesktopWindow
 {
+    private async Task<bool> VerifyDownloadConflictDialog(DownloadConflict conflict, bool confirm)
+    {
+        var showing = ShowDownloadConflict(this, conflict);
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            var dialog = OwnedWindows.Single(x => x.Title == "同名のファイルがあります");
+            Require(dialog.GetVisualDescendants().OfType<TextBox>().Any(box => box.Text == conflict.Destination),
+                "上書き確認に対象の正確な保存先を表示");
+            var button = dialog.GetVisualDescendants().OfType<Button>().Single(x =>
+                Equals(x.Content, confirm ? "上書きする" : "キャンセル"));
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        }
+        finally
+        {
+            if (!showing.IsCompleted)
+                OwnedWindows.FirstOrDefault(x => x.Title == "同名のファイルがあります")?.Close(false);
+        }
+        return await showing.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     // テスト用ビルドだけがこの入口を持つ。実行ファイル横のデータを一切使わない。
     internal void AttachSmoke(string report, string fixture)
     {
@@ -112,13 +133,13 @@ internal sealed partial class DesktopWindow
                 await ReconciliationTests.VerifyBatchRegistration(fixture);
                 await ReconciliationTests.VerifyJournalOverflow(fixture);
                 await ReconciliationTests.VerifySettled(fixture);
-                UnreadDownloadTests.TestDownloads(Path.Combine(fixture, "unread-downloads"));
+                await UnreadDownloadTests.TestDownloads(Path.Combine(fixture, "unread-downloads"), VerifyDownloadConflictDialog);
                 FileProbeScenarios.Run(fixture);
                 await HookTests.Run(fixture);
                 ShowCollector();
                 if (collector?.IsVisible != true || !IsVisible) throw new InvalidOperationException("Independent collector did not open.");
                 collector.Close();
-                File.WriteAllText(report, "PASS: checkpoint, collector, notification routing, update hook, Windows file metadata, batch registration, change journal overflow, Avalonia window, TCP/UDP loopback across processes, map port aggregation, 18 routing cases, mock workflow (PCAPNG to UDP/TCP replies and stop), scan, stale result suppression, save retry, large unread lookup and SQLite restart.");
+                File.WriteAllText(report, "PASS: checkpoint, collector, notification routing, update hook, Windows file metadata, batch registration, change journal overflow, confirmed download overwrite, Avalonia window, TCP/UDP loopback across processes, map port aggregation, 18 routing cases, mock workflow (PCAPNG to UDP/TCP replies and stop), scan, stale result suppression, save retry, large unread lookup and SQLite restart.");
             }
             catch (Exception error) { File.WriteAllText(report, error.ToString()); }
             finally { __closed = true; CloseChildWindows(); Close(); }

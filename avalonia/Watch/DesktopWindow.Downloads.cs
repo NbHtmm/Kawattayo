@@ -50,8 +50,10 @@ internal sealed partial class DesktopWindow
                 return;
 
             var requests = CreateDownloadRequests(rows);
-            var result = await Task.Run(() => new LocalDownloads().Save(folder, requests, stop.Token));
-            if (__closing || __closed) return;
+            var owner = __targetsWindow?.IsActive == true ? __targetsWindow : this;
+            var result = await DownloadWithConfirmation(folder, requests, open, stop.Token,
+                conflict => ShowDownloadConflict(owner, conflict));
+            if (result is null || __closing || __closed) return;
             if (open && result[0].Saved is { } saved && !stop.IsCancellationRequested)
             {
                 try
@@ -78,6 +80,35 @@ internal sealed partial class DesktopWindow
             __downloadStop = null;
             RefreshDownloadButton();
         }
+    }
+
+    // 通常の保存・一括保存では上書きしない。「ダウンロードして開く」の単一ファイルだけ再試行する。
+    internal static async Task<DownloadResult[]?> DownloadWithConfirmation(string folder, DownloadRequest[] requests,
+        bool open, CancellationToken stop, Func<DownloadConflict, Task<bool>> confirm)
+    {
+        var downloads = new LocalDownloads();
+        var result = await Task.Run(() => downloads.Save(folder, requests, stop));
+        if (!open || result.Length != 1 || result[0].Conflict is not { } conflict || stop.IsCancellationRequested)
+            return result;
+        if (!await confirm(conflict) || stop.IsCancellationRequested) return null;
+        return await Task.Run(() => downloads.Save(folder, [requests[0] with { ConfirmedOverwrite = conflict }], stop));
+    }
+
+    private Task<bool> ShowDownloadConflict(Window owner, DownloadConflict conflict)
+    {
+        if (__closing || __closed) return Task.FromResult(false);
+        var dialog = new Window { Title = "同名のファイルがあります", Width = 560, Height = 220,
+            MinWidth = 360, MinHeight = 160, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var cancel = Button("キャンセル", () => dialog.Close(false));
+        cancel.IsCancel = true;
+        var overwrite = Button("上書きする", () => dialog.Close(true));
+        dialog.Content = DockPage(new TextBlock { Text = "次のファイルを上書きして開きますか？",
+            Margin = new Thickness(0, 5) },
+            new TextBox { Text = conflict.Destination, IsReadOnly = true,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+            Bar(overwrite, cancel));
+        dialog.Opened += (_, _) => cancel.Focus();
+        return dialog.ShowDialog<bool>(owner);
     }
 
     private async Task ShowDownloadResult(string folder, DownloadResult[] result)

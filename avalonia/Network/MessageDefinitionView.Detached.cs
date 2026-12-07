@@ -96,9 +96,11 @@ internal sealed partial class MessageDefinitionView
     }
 
     /// @brief 親の画面を閉じるときに、別ウィンドウをすべて閉じる。別ウィンドウの部品では何もしない。
-    internal void CloseDetached()
+    internal void CloseDefinitionWindows()
     {
-        // 別ウィンドウ自身は、ほかのウィンドウを持たない。
+        _definitionDock?.BeginShutdown();
+        _definitionDock?.CloseWindows();
+        // 別ウィンドウ自身は、定義を共有するほかの編集画面を閉じない。
         if (_owner is not null)
         {
             return;

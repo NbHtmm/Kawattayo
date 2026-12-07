@@ -78,10 +78,12 @@ internal sealed class MessageReferenceGraph : UserControl
 {
     private const double BoxWidth = 152, BoxHeight = 52, ColumnPitch = 226, RowPitch = 70, Inset = 18;
     private static readonly IBrush EdgeBrush = Brushes.SlateGray, AccentBrush = Brushes.DodgerBlue;
+    private static readonly IBrush SelectedFill = new SolidColorBrush(Color.FromArgb(0x40, 0x1E, 0x90, 0xFF));
     private readonly Canvas _graph = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap };
     private readonly CheckBox _related = new() { Content = "選択中の定義と関係する型だけ", IsChecked = true };
     private readonly Action<MessageFormat> _openDefinition;
+    private readonly Action<MessageFormat, MessageField>? _forkReference;
     private IReadOnlyList<MessageFormat> _definitions = [];
     private MessageFormat? _selected;
     private string? _signature;
@@ -89,13 +91,14 @@ internal sealed class MessageReferenceGraph : UserControl
     private MessageFormat? _drawnSelection;
     private string? _drawnCenter;
 
-    internal MessageReferenceGraph(Action<MessageFormat> openDefinition)
+    internal MessageReferenceGraph(Action<MessageFormat> openDefinition, Action<MessageFormat, MessageField>? forkReference = null)
     {
         _openDefinition = openDefinition;
+        _forkReference = forkReference;
         var controls = new StackPanel
         {
             Margin = new Thickness(8), Spacing = 4,
-            Children = { new TextBlock { Text = "参照元 → 参照先（共通型）　ノードを押して定義へ移動", TextWrapping = TextWrapping.Wrap },
+            Children = { new TextBlock { Text = "参照元 → 参照先（共通型）　ノードをダブルクリックして定義へ移動", TextWrapping = TextWrapping.Wrap },
                 _related, _summary }
         };
         _related.IsCheckedChanged += (_, _) => RenderGraph();
@@ -136,7 +139,7 @@ internal sealed class MessageReferenceGraph : UserControl
 
         var layout = MessageReferenceLayout.Build(_definitions, center);
         _summary.Text = layout.Nodes.Count == 0 ? "表示する定義がありません。" :
-            $"定義 {layout.Nodes.Count} 件・参照 {layout.Edges.Count} 本　青：選択中　赤：未定義の参照先";
+            $"定義 {layout.Nodes.Count} 件・参照 {layout.Edges.Count} 本　青：表示中　赤：未定義の参照先";
         _graph.Children.Clear();
         var boxes = new Dictionary<string, Rect>(StringComparer.Ordinal);
         foreach (var group in layout.Nodes.GroupBy(node => node.Column))
@@ -195,29 +198,69 @@ internal sealed class MessageReferenceGraph : UserControl
         _graph.Children.Add(new Line { StartPoint = start, EndPoint = end, Stroke = brush, StrokeThickness = 1.5, IsHitTestVisible = false });
     }
 
+    /// <summary>矢印のどちら側からでも、参照元と項目を指定して 1 つだけ参照先を分離できる。</summary>
+    private ContextMenu? ReferenceMenu(MessageReferenceNode node, IReadOnlyList<MessageReferenceEdge> edges)
+    {
+        if (_forkReference is null) return null;
+        var menu = new ContextMenu();
+        var split = new MenuItem { Header = "別の共通型に分離" };
+        foreach (var edge in edges.Where(edge => edge.Source == node.Name || edge.Target == node.Name))
+        {
+            var owner = _definitions.FirstOrDefault(item => item.Name == edge.Source);
+            if (owner is null || !_definitions.Any(item => item.IsStructure && item.Name == edge.Target)) continue;
+
+            foreach (var field in owner.Fields.Where(field => field.Kind is "Struct" or "Repeat" && field.Structure == edge.Target))
+            {
+                var option = new MenuItem { Header = $"{owner.Name}.{field.Name} → {edge.Target}" };
+                option.Click += (_, _) => _forkReference(owner, field);
+                split.Items.Add(option);
+            }
+        }
+        if (split.Items.Count == 0) return null;
+        menu.Items.Add(split);
+        return menu;
+    }
+
     private void DrawNode(MessageReferenceNode node, Rect box, IReadOnlyList<MessageReferenceEdge> edges)
     {
         var item = node.Definition;
         string kind = item is null ? "未定義" : item.IsStructure ? "共通型" : "メッセージ";
         string title = string.IsNullOrWhiteSpace(item?.Names?.Japanese) ? node.Name : item.Names.Japanese;
+        bool selected = ReferenceEquals(item, _selected) && item is not null;
         var lines = new StackPanel
         {
             Children = { new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                new TextBlock { Text = kind, FontSize = 11, Opacity = 0.85 } }
+                new TextBlock { Text = selected ? kind + "・表示中" : kind, FontSize = 11, Opacity = 0.85 } }
         };
         var button = new Button
         {
             Width = box.Width, Height = box.Height, Content = lines, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Center, IsEnabled = item is not null,
-            BorderBrush = item is null ? Brushes.IndianRed : ReferenceEquals(item, _selected) ? AccentBrush : EdgeBrush,
-            BorderThickness = new Thickness(ReferenceEquals(item, _selected) || item is null ? 2 : 1)
+            BorderBrush = item is null ? Brushes.IndianRed : selected ? AccentBrush : EdgeBrush,
+            BorderThickness = new Thickness(selected || item is null ? 2 : 1)
         };
+        if (selected) button.Background = SelectedFill;
         AutomationProperties.SetName(button, $"{kind} {node.Name}");
+        AutomationProperties.SetHelpText(button, selected ? "表示中の定義" : "ダブルクリックまたは Enter で定義を表示");
         var outgoing = edges.Where(edge => edge.Source == node.Name)
             .Select(edge => $"→ {edge.Target}（{string.Join("、", edge.Fields)}）");
         var incoming = edges.Where(edge => edge.Target == node.Name).Select(edge => $"← {edge.Source}");
         ToolTip.SetTip(button, string.Join("\n", new[] { $"{kind}：{node.Name}" }.Concat(outgoing).Concat(incoming)));
-        if (item is not null) button.Click += (_, _) => _openDefinition(item);
+        if (item is not null)
+        {
+            button.AddHandler(DoubleTappedEvent, (_, e) =>
+            {
+                _openDefinition(item);
+                e.Handled = true;
+            }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+            button.AddHandler(KeyDownEvent, (_, e) =>
+            {
+                if (e.Key != Avalonia.Input.Key.Enter || e.KeyModifiers != Avalonia.Input.KeyModifiers.None) return;
+                _openDefinition(item);
+                e.Handled = true;
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            button.ContextMenu = ReferenceMenu(node, edges);
+        }
         Canvas.SetLeft(button, box.X);
         Canvas.SetTop(button, box.Y);
         _graph.Children.Add(button);

@@ -19,8 +19,8 @@ internal sealed partial class MessageDefinitionView
         MessageFormat[] Definitions, RuleDraft[] Rules, string[] Groups, string?[] GroupOf, string[] Retire, int Current, string Key, string Shape);
 
     private readonly List<EditorState> _undoStack = [], _redoStack = [];
-    private readonly Button _undoButton = new() { Content = "元に戻す", IsEnabled = false };
-    private readonly Button _redoButton = new() { Content = "やり直す", IsEnabled = false };
+    private readonly Button _undoButton = new() { IsEnabled = false };
+    private readonly Button _redoButton = new() { IsEnabled = false };
     private EditorState? _present;
     private string _savedKey = "";
     private DateTime _undoStamp;
@@ -29,6 +29,8 @@ internal sealed partial class MessageDefinitionView
 
     private void ConfigureUndo()
     {
+        SetCommandGlyph(_undoButton, "元に戻す", "M6,2 L1,7 L6,12 L6,8 H9 C12,8 14,10 14,14 C16,10 13,6 9,6 H6 Z");
+        SetCommandGlyph(_redoButton, "やり直す", "M10,2 L15,7 L10,12 L10,8 H7 C4,8 2,10 2,14 C0,10 3,6 7,6 H10 Z");
         AutomationProperties.SetAutomationId(_undoButton, "MessageDefinitionUndo");
         AutomationProperties.SetAutomationId(_redoButton, "MessageDefinitionRedo");
         ToolTip.SetTip(_undoButton, "直前の編集を元に戻します（Ctrl+Z）。項目・識別条件・一覧の並びの変更が対象です。");

@@ -182,6 +182,7 @@ internal sealed partial class MessageDefinitionView
             await VerifyDetachedForSmoke(fixture);
             await VerifyCheckForSmoke(fixture);
             await VerifySaveMarkersForSmoke(fixture);
+            await VerifyMergeDefinitionsForSmoke(fixture);
         }
         finally
         {

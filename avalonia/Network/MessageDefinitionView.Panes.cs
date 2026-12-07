@@ -23,8 +23,12 @@ internal sealed partial class MessageDefinitionView
         _referenceGraph = new MessageReferenceGraph(item =>
         {
             if (_owner is not null) OpenBeside(item);
-            else SelectDefinition(item.Name);
-        });
+            else
+            {
+                SelectDefinition(item.Name);
+                SetDefinitionPane(EditorPaneId, true);
+            }
+        }, ForkGraphReference);
         var panes = new List<(string Id, string Title, Control Content)>
         {
             (EditorPaneId, "定義エディター", primary),
@@ -38,7 +42,15 @@ internal sealed partial class MessageDefinitionView
             defaults = MapPaneNode.Split("horizontal", MapPaneNode.Tab(ListPaneId) with { Weight = 0.22 },
                 defaults with { Weight = 0.78 });
         }
-        _definitionDock = new MapPaneDock("MessageDefinitionDock", [..panes], defaults, saved: null, allowFloating: false);
+        _definitionDock = new MapPaneDock("MessageDefinitionDock", [..panes], defaults, saved: null, restrictToWorkspace: true);
+        // ドラッグで外へ出たパネルは元のビューを経由しないため、パネル内でもショートカットを受ける。
+        foreach (var pane in new[] { list, primary, _referenceGraph })
+        {
+            pane.AddHandler(KeyDownEvent, (_, e) =>
+            {
+                if (!ReferenceEquals(TopLevel.GetTopLevel(pane), TopLevel.GetTopLevel(this))) OnShortcut(pane, e);
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        }
         // 表と図は作成済みなので、ドックへ載せる段階では描画の待ち時間を設けない。
         DeferredContentScheduling.SetTimeline(_definitionDock.Control, new DeferredContentPresentationTimeline
         {
@@ -127,9 +139,13 @@ internal sealed partial class MessageDefinitionView
         else SetStatus("参照先の共通型が見つかりません。");
     }
 
-    private void ForkReferencedStructure(MessageField field)
+    private void ForkReferencedStructure(MessageField field) => ForkGraphReference(_current, field);
+
+    private void ForkGraphReference(MessageFormat? owner, MessageField field)
     {
-        if (_current?.Fields.Contains(field) != true || ReferencedStructure(field) is not { } source)
+        // グラフは編集中の定義以外の参照も指せるため、その項目を所有する定義を直接検証する。
+        if (owner is null || !_definitions.Contains(owner) || !owner.Fields.Contains(field) ||
+            ReferencedStructure(field) is not { } source)
         {
             SetStatus("参照先の共通型が見つかりません。");
             return;

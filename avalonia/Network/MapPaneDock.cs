@@ -33,20 +33,21 @@ internal sealed class MapPaneDock
     private Action? _save;
 
     // アプリ内の別のドックへ、定義の編集状態を持ったまま抜け出さないようにする。
-    private sealed class LocalPaneFactory : Factory, IDockDropPolicy
+    private sealed class LocalPaneFactory(bool allowFloating) : Factory, IDockDropPolicy
     {
         public bool CanDrop(IDockable source, IDockable target, DockOperation operation) =>
-            operation != DockOperation.Window && ReferenceEquals(source.Factory, this) && ReferenceEquals(target.Factory, this);
+            (operation != DockOperation.Window || allowFloating) &&
+            ReferenceEquals(source.Factory, this) && ReferenceEquals(target.Factory, this);
     }
 
     internal Control Control => _control;
     internal event Action<string>? PaneClosed;
 
     internal MapPaneDock(string automationId, (string Id, string Title, Control Content)[] panes,
-        MapPaneNode defaults, MapPaneNode? saved, bool allowFloating = true)
+        MapPaneNode defaults, MapPaneNode? saved, bool allowFloating = true, bool restrictToWorkspace = false)
     {
         _allowFloating = allowFloating;
-        _factory = allowFloating ? new Factory() : new LocalPaneFactory();
+        _factory = restrictToWorkspace || !allowFloating ? new LocalPaneFactory(allowFloating) : new Factory();
         _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(pane.Id, pane.Title, pane.Content, allowFloating));
         _contents = panes.ToDictionary(pane => pane.Id, pane => pane.Content);
         _defaults = defaults;
@@ -65,6 +66,11 @@ internal sealed class MapPaneDock
         _factory.WindowOpened += (_, args) =>
         {
             RememberFloating();
+            // 定義の別ウィンドウでも、パネル見出しをウィンドウ移動ではなくドックのドラッグに使う。
+            if (restrictToWorkspace && args.Window?.Host is HostWindow floating)
+            {
+                floating.ToolChromeControlsWholeWindow = false;
+            }
             AppLog.Debug("map.pane.window_opened",
                 $"dock={automationId} panes={string.Join(",", args.Window?.Layout is { } layout ? ToolIds(layout) : [])} windows={Windows().Count}");
         };

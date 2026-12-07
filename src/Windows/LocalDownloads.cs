@@ -45,8 +45,25 @@ internal sealed class LocalDownloads : ICheckpointDownloads
                 throw new IOException("比較後に元ファイルが変化しました。再比較してください。");
             var parent = Path.GetDirectoryName(destination)!;
             PrepareDestination(parent);
-            if (File.Exists(destination) || Directory.Exists(destination))
-                throw new IOException("同名の項目があるため、上書きしませんでした。");
+            var overwrite = request.ConfirmedOverwrite;
+            var current = FileProbe.Read(destination);
+            if (overwrite is not null)
+            {
+                if (!string.Equals(overwrite.Destination, destination, StringComparison.OrdinalIgnoreCase)
+                    || overwrite.Existing != current.Fingerprint || overwrite.Source != expected)
+                    throw new IOException("確認後に元ファイルまたは保存先が変化したため、上書きしませんでした。");
+            }
+            else if (current.Fingerprint is { } existing)
+            {
+                return new(request.Source, null, "同名のファイルがあります。")
+                {
+                    Conflict = new(destination, existing, expected)
+                };
+            }
+            else if (current.State != ProbeState.Missing)
+            {
+                throw new IOException("同名の項目があるか、保存先を確認できないため保存しませんでした。");
+            }
 
             staging = Path.Combine(parent, $".kawattayo-{Guid.NewGuid():N}.part");
             using (var input = OpenShared(request.Source))
@@ -63,8 +80,13 @@ internal sealed class LocalDownloads : ICheckpointDownloads
                 throw new IOException("コピー中に元ファイルが変化したか、共有先を確認できません。");
             stop.ThrowIfCancellationRequested();
 
-            // 同じフォルダ内で完成品に切り替え、競合して作られた同名ファイルも上書きしない。
-            File.Move(staging, destination, overwrite: false);
+            // コピーの成功後にだけ、同じフォルダ内で完成品に切り替える。
+            // 確認されたファイル以外は置き換えない。親のリンクも公開直前に再確認する。
+            PrepareDestination(parent);
+            if (overwrite is not null && FileProbe.Read(destination).Fingerprint != overwrite.Existing)
+                throw new IOException("コピー中に保存先が変化したため、上書きしませんでした。");
+            stop.ThrowIfCancellationRequested();
+            File.Move(staging, destination, overwrite: overwrite is not null);
             ownsStaging = false;
             return new(request.Source, destination, null);
         }

@@ -5,6 +5,8 @@ using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Dock.Avalonia.Controls;
 using Dock.Model.Core;
+using Dock.Model.Controls;
+using Dock.Settings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -76,6 +78,76 @@ internal sealed partial class MessageDefinitionView
         Require(drop.ValidateDockable(graphTab, editorTab.Owner!, DragAction.Move, DockOperation.Right, true),
             "同じタブから分割表示へ戻せる");
         await Settle();
+
+        Require(new[] { view._save, view._undoButton, view._redoButton }.All(button =>
+            button.Content is PathIcon && !string.IsNullOrEmpty(AutomationProperties.GetName(button))),
+            "保存・元に戻す・やり直すを名前付きアイコンで操作できる");
+        Require(view._definitionDock.PanesBlockedFromDragFloatForSmoke().Length == 0,
+            "パネルも見出しのグループもウィンドウ外へドラッグできる");
+
+        // ドックの実際のドラッグ入口へポインター操作を送り、画面外へドロップする。
+        var primary = view._definitionDock.PaneContent(EditorPaneId);
+        var start = await WaitForDefinitionToolGrip(dock, EditorPaneId);
+        await DragDefinitionPaneForSmoke(dock, start, dock.PointToScreen(new Point(-180, 120)));
+        for (int attempt = 0; attempt < 60 && !view._definitionDock.IsFloating(EditorPaneId); attempt++)
+            await Settle();
+        for (int attempt = 0; attempt < 60 && ReferenceEquals(TopLevel.GetTopLevel(primary), host); attempt++)
+            await Settle();
+        var floated = view._definitionDock.FloatingWindowHosts().Single();
+        Require(ReferenceEquals(TopLevel.GetTopLevel(primary), floated) && !ReferenceEquals(floated, host) &&
+            view._current?.Name == "要求" && view.InDiagram, "編集中の定義を別ウィンドウに表示する");
+        var floatingDock = floated.GetVisualDescendants().OfType<DockControl>().Single();
+        var undo = new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Z, KeyModifiers = KeyModifiers.Control };
+        primary.RaiseEvent(undo);
+        Require(undo.Handled, "外へ出した編集パネルでも Ctrl+Z を受け付ける");
+        var graph = view._definitionDock.PaneContent(ReferencePaneId);
+        var graphCenter = graph.PointToScreen(new Point(graph.Bounds.Width / 2, graph.Bounds.Height / 2));
+        var floatingGrip = await WaitForDefinitionToolGrip(floatingDock, EditorPaneId);
+        await DragDefinitionPaneForSmoke(floatingDock, floatingGrip, graphCenter);
+        for (int attempt = 0; attempt < 60 && !ReferenceEquals(TopLevel.GetTopLevel(primary), host); attempt++)
+            await Settle();
+        Require(ReferenceEquals(TopLevel.GetTopLevel(primary), host) &&
+            !view._definitionDock.IsFloating(EditorPaneId) && view._current?.Name == "要求" && view.InDiagram,
+            "元へ戻したあとも表示中の定義とタブを保つ");
+        // 中央ドロップでは参照グラフはタブの裏に入るので、次の試験用に再び並べて表示する。
+        var redockedEditor = Tool(dock.Layout!, EditorPaneId)!;
+        var redockedGraph = Tool(dock.Layout!, ReferencePaneId)!;
+        if (ReferenceEquals(redockedEditor.Owner, redockedGraph.Owner))
+        {
+            Require(drop.ValidateDockable(redockedGraph, redockedEditor.Owner!, DragAction.Move, DockOperation.Right, true),
+                "入れ直した編集パネルと参照グラフを横に並べられる");
+        }
+        view._definitionDock.ShowAndActivate(ReferencePaneId);
+        await Settle();
+    }
+
+    private static async Task<Control> WaitForDefinitionToolGrip(DockControl dock, string id)
+    {
+        for (int attempt = 0; attempt < 60; attempt++)
+        {
+            var grip = dock.GetVisualDescendants().OfType<Control>()
+                .Where(control => control.IsEffectivelyVisible && control.Bounds.Width > 10 &&
+                    control.GetValue(DockProperties.IsDragAreaProperty))
+                .FirstOrDefault(control => control.DataContext is IDockable item &&
+                    (item.Id == id || item is IToolDock group && group.ActiveDockable?.Id == id));
+            if (grip is not null) return grip;
+            await Task.Delay(25);
+        }
+        throw new InvalidOperationException($"{id}: ドッキングに使う見出しが表示されません。");
+    }
+
+    private static async Task DragDefinitionPaneForSmoke(DockControl dock, Control grip, PixelPoint destination)
+    {
+        var root = TopLevel.GetTopLevel(dock)!;
+        var start = grip.TranslatePoint(new Point(8, grip.Bounds.Height / 2), root)!.Value;
+        var end = root.PointToClient(destination);
+        var pointer = new Pointer(807, PointerType.Mouse, true);
+        dock.RaiseEvent(new PointerPressedEventArgs(dock, pointer, root, start, 0, DiagramLeftDown, KeyModifiers.None));
+        dock.RaiseEvent(new PointerEventArgs(PointerMovedEvent, dock, pointer, root, end, 1, DiagramLeftDown, KeyModifiers.None));
+        await Settle();
+        dock.RaiseEvent(new PointerEventArgs(PointerMovedEvent, dock, pointer, root, end, 2, DiagramLeftDown, KeyModifiers.None));
+        dock.RaiseEvent(new PointerReleasedEventArgs(dock, pointer, root, end, 3, DiagramLeftUp, KeyModifiers.None, MouseButton.Left));
+        await Settle();
     }
 
     private static async Task VerifyReferenceWorkspaceForSmoke(string fixture)
@@ -110,7 +182,16 @@ internal sealed partial class MessageDefinitionView
                 .Single(button => (AutomationProperties.GetName(button) ?? "").Contains("共通ヘッダ"));
             target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Settle();
-            Require(view._current?.Name == common.Name && view.InDiagram, "グラフのノードから共通型の図に移動する");
+            Require(view._current?.Name == "要求", "参照グラフのシングルクリックで定義を切り替えない");
+            target.RaiseEvent(new TappedEventArgs(DoubleTappedEvent,
+                new PointerPressedEventArgs(target, new Pointer(99, PointerType.Mouse, true), host,
+                    new Point(4, 4), 0, DiagramLeftDown, KeyModifiers.None, 2)));
+            await Settle();
+            Require(view._current?.Name == common.Name && view.InDiagram &&
+                view._referenceGraph!.GetVisualDescendants().OfType<Button>().Any(button =>
+                    AutomationProperties.GetName(button) == "共通型 共通ヘッダ" &&
+                    AutomationProperties.GetHelpText(button) == "表示中の定義"),
+                "グラフのダブルクリックで共通型の図へ移動し、表示中の定義を強調する");
             view.SelectDefinition("要求");
             await Settle();
 
@@ -132,7 +213,12 @@ internal sealed partial class MessageDefinitionView
 
             view.SelectDefinition("要求");
             view._tabs.SelectedItem = view._diagramTab;
-            view.DiagramMenuItem("header", "この項目専用の共通型に複製")
+            view.SelectDefinition(common.Name);
+            await Settle();
+            var targetNode = view._referenceGraph!.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == "共通型 共通ヘッダ");
+            var split = targetNode.ContextMenu!.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "別の共通型に分離"));
+            split.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "要求.header → 共通ヘッダ"))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             await Settle();
             var beside = view._besideView!;
