@@ -995,6 +995,8 @@ internal sealed partial class MessageDefinitionView
             (canBranch ? "この値で分岐する（値ごとに送る項目を変える）" : null, canBranch ? () => AddBranch(field) : null),
             (usesStructure ? "参照している共通型を開く" : null, usesStructure ? () => OpenStructure(field) : null),
             (usesStructure ? "参照している共通型を別ウィンドウで開く" : null, usesStructure ? () => OpenStructure(field, detached: true) : null),
+            (usesStructure ? "参照している共通型を右側に並べる" : null, usesStructure ? () => OpenStructureBeside(field) : null),
+            (usesStructure ? "この項目専用の共通型に複製" : null, usesStructure ? () => ForkReferencedStructure(field) : null),
             ("図で見る", () => ShowInDiagram(field)),
             (null, null),
             ("項目を削除", () => RemoveField(field)));
@@ -1033,7 +1035,7 @@ internal sealed partial class MessageDefinitionView
     private void OpenStructure(MessageField field, bool detached = false)
     {
         // 数値を並べる繰り返しや、参照先を選んでいない項目には開く先がない。
-        if (string.IsNullOrEmpty(field.Structure) || _definitions.FirstOrDefault(item => item.Name == field.Structure) is not { } structure)
+        if (ReferencedStructure(field) is not { } structure)
         {
             SetStatus("この項目は共通型を参照していません。");
             return;
@@ -1044,7 +1046,9 @@ internal sealed partial class MessageDefinitionView
             OpenDetached(structure);
             return;
         }
-        SelectDefinition(field.Structure);
+        bool diagram = InDiagram;
+        SelectDefinition(structure.Name);
+        _tabs.SelectedItem = diagram ? _diagramTab : _fieldsTab;
     }
 
     private void OnFieldEdited(FieldRow row, Action apply)

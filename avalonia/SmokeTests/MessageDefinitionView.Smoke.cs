@@ -174,6 +174,8 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             await VerifyEditorFeaturesForSmoke(fixture);
             await VerifyDiagramForSmoke(fixture);
+            await VerifyDiagramClipboardForSmoke(fixture);
+            await VerifyReferenceWorkspaceForSmoke(fixture);
             await VerifyFieldToolsForSmoke(fixture);
             await VerifyDetachedForSmoke(fixture);
             await VerifyCheckForSmoke(fixture);

@@ -97,13 +97,14 @@ internal sealed partial class MessageDefinitionView : UserControl
         var body = new Grid { ColumnDefinitions = new ColumnDefinitions("250,4,*") };
         _body = body;
         _leftPane = left;
-        Grid.SetColumn(right, 2);
+        var panes = BuildDefinitionPanes(right);
+        Grid.SetColumn(panes, 2);
         var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
         _splitter = splitter;
         Grid.SetColumn(splitter, 1);
         body.Children.Add(left);
         body.Children.Add(splitter);
-        body.Children.Add(right);
+        body.Children.Add(panes);
 
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         commands.Children.Add(_save);
@@ -145,6 +146,9 @@ internal sealed partial class MessageDefinitionView : UserControl
     /// @brief 指定した名前の定義を選ぶ。見つからないときは何もしない。
     internal void SelectDefinition(string name)
     {
+        string group = _definitions.FirstOrDefault(item => item.Name == name) is { } target
+            ? _groupOf.GetValueOrDefault(target) ?? Ungrouped : Ungrouped;
+        _collapsed.Remove(group);
         _search.Text = "";
         RefreshList(name);
     }
@@ -257,6 +261,11 @@ internal sealed partial class MessageDefinitionView : UserControl
         // 選択がないときは複製元がない。
         if (_current is null)
         {
+            return;
+        }
+        if (_current.IsStructure)
+        {
+            if (ForkStructures(_current) is { } fork) OpenBeside(fork);
             return;
         }
         var copy = MessageLibrary.Copy(_current);
@@ -392,6 +401,7 @@ internal sealed partial class MessageDefinitionView : UserControl
             + (problems.Length > 3 ? $"　ほか {problems.Length - 3} 件（一覧の ※ を確認）" : "");
         _problem.IsVisible = !valid;
         UpdateValidationMarkers();
+        RefreshReferenceGraph();
         var root = Root;
         _save.IsEnabled = !root._loadFailed && !root._loading && root._dirty && valid;
         _reload.IsEnabled = !root._loading;

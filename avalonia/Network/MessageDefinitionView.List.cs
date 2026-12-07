@@ -330,6 +330,9 @@ internal sealed partial class MessageDefinitionView
         var detach = new MenuItem { Header = "別ウィンドウで開く" };
         detach.Click += (_, _) => OpenDetached(item);
         menu.Items.Add(detach);
+        var beside = new MenuItem { Header = "右側に並べて開く" };
+        beside.Click += (_, _) => OpenBeside(item);
+        menu.Items.Add(beside);
         menu.Items.Add(new Separator());
         menu.Items.Add(up);
         menu.Items.Add(down);

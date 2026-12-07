@@ -66,8 +66,9 @@ internal sealed partial class MessageDefinitionView
             return null;
         }
         // 同じ定義のウィンドウを二重に開かず、開いているものを前に出す。
-        if (root._detached.FirstOrDefault(view => ReferenceEquals(view._current, format)) is { } open)
+        if (root._detached.FirstOrDefault(view => !view._isBeside && ReferenceEquals(view._current, format)) is { } open)
         {
+            open._tabs.SelectedItem = InDiagram ? open._diagramTab : open._fieldsTab;
             (TopLevel.GetTopLevel(open) as Window)?.Activate();
             return open;
         }
@@ -77,6 +78,7 @@ internal sealed partial class MessageDefinitionView
             OpenTranslationSettings = root.OpenTranslationSettings,
             SaveTranslationOptions = root.SaveTranslationOptions
         };
+        view._tabs.SelectedItem = InDiagram ? view._diagramTab : view._fieldsTab;
         root._detached.Add(view);
         // 共有する画面に加わってから、元に戻す・やり直すのボタンを親の履歴に合わせる。
         root.UpdateUndoButtons();

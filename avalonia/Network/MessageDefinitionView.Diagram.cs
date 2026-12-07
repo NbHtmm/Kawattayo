@@ -41,6 +41,15 @@ internal sealed partial class MessageDefinitionView
     private readonly Panel _diagramRoot = new();
     private readonly Canvas _diagramOverlay = new() { IsHitTestVisible = false };
     private readonly StackPanel _palette = new() { Spacing = 4 };
+    private DockPanel? _diagramPalette;
+    private Button? _diagramPaletteButton;
+
+    private void ShowDiagramPalette(bool visible)
+    {
+        if (_diagramPalette is null || _diagramPaletteButton is null) return;
+        _diagramPalette.IsVisible = visible;
+        _diagramPaletteButton.Content = visible ? "部品を隠す" : "部品を表示";
+    }
     private readonly TextBlock _diagramTotal = new() { Opacity = 0.8, TextWrapping = TextWrapping.Wrap };
     private readonly Border _dropMarker = new() { Width = 3, Background = DiagramSelectedBrush, IsVisible = false, IsHitTestVisible = false };
     private readonly TextBlock _stripHint = new()
@@ -85,23 +94,29 @@ internal sealed partial class MessageDefinitionView
         paletteHint.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(paletteHint, "部品を図へドラッグすると、放した場所に入ります。クリックすると、選んだ項目の後ろ（選択がなければ末尾）に入ります。");
         var palette = new DockPanel { Width = 184, Margin = new Thickness(4, 8, 10, 8) };
+        _diagramPalette = palette;
         DockPanel.SetDock(paletteTitle, PanelDock.Top);
         DockPanel.SetDock(paletteHint, PanelDock.Top);
         palette.Children.Add(paletteTitle);
         palette.Children.Add(paletteHint);
         palette.Children.Add(new ScrollViewer { Margin = new Thickness(0, 6, 0, 0), Content = _palette });
 
-        var hint = Hint("1 行 = 4 バイト。ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック：中身　右クリック：分岐・削除");
+        var hint = Hint("1 行 = 4 バイト。ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック：共通型／中身　Ctrl/Shift+クリック：複数選択");
         hint.TextWrapping = TextWrapping.NoWrap;
         hint.TextTrimming = TextTrimming.CharacterEllipsis;
         hint.Margin = new Thickness(14, 0, 0, 0);
-        ToolTip.SetTip(hint, "1 行が 4 バイトです。ブロックをドラッグして並べ替え、右端をドラッグして大きさを変え、ダブルクリック（Enter）で中身を開きます。"
+        ToolTip.SetTip(hint, "1 行が 4 バイトです。ブロックをドラッグして並べ替え、右端をドラッグして大きさを変えます。ダブルクリックで参照先の共通型を別ウィンドウで開き、それ以外は中身を開きます。Enter は中身を開きます。"
             + "中身では、種類・初期値・長さや回数の決め方、埋め込んだ共通型の中の値を変えられます。名前だけを変えるときは F2 です。"
             + "右クリックで分岐や削除ができます。矢印キーで選択、Alt+矢印で並べ替え、Shift+←／→ で大きさ、Delete で削除もできます。"
             + "ブロックを選ぶと、長さ・回数・分岐でつながっている項目を橙色の枠で示します。"
             + "「項目」の表と同じ内容で、どちらで編集しても反映します。");
         _diagramTotal.TextWrapping = TextWrapping.NoWrap;
         var top = new DockPanel();
+        var showPalette = Command("部品を隠す", "MessageDiagramShowPalette",
+            () => ShowDiagramPalette(!_diagramPalette!.IsVisible), "部品の一覧を折りたたみ、図を広く表示します。");
+        _diagramPaletteButton = showPalette;
+        DockPanel.SetDock(showPalette, PanelDock.Right);
+        top.Children.Add(showPalette);
         DockPanel.SetDock(_diagramTotal, PanelDock.Left);
         top.Children.Add(_diagramTotal);
         top.Children.Add(hint);
@@ -174,8 +189,10 @@ internal sealed partial class MessageDefinitionView
             {
                 OpenDetail(field);
             }
-        }, "種類・初期値・長さや回数の決め方、埋め込んだ共通型の中の値を、図の上で開いて変えます（ダブルクリック・Enter でも開きます）。");
-        var remove = Command("削除", "MessageDiagramRemove", RemoveSelectedFromDiagram, "選んだ項目を削除します（Delete）。");
+        }, "種類・初期値・長さや回数の決め方、埋め込んだ共通型の中の値を、図の上で開いて変えます（Enter でも開きます）。");
+        var copy = Command("コピー", "MessageDiagramCopy", CopyDiagramSelection, "選んだ項目をコピーします（Ctrl+C）。Ctrl+クリックで追加、Shift+クリックで範囲を選びます。");
+        var paste = Command("貼り付け", "MessageDiagramPaste", PasteDiagramSelection, "コピーした項目を、選択の後ろ（選択がなければ末尾）へ貼り付けます（Ctrl+V）。");
+        var remove = Command("削除", "MessageDiagramRemove", DeleteDiagramSelection, "選んだ項目をまとめて削除します（Delete）。");
         // 幅が足りずに折り返すときも、見出しと入力欄が離れないように組にする。
         static StackPanel Group(params Control[] parts)
         {
@@ -193,8 +210,9 @@ internal sealed partial class MessageDefinitionView
         _stripPanel.Children.Add(Group(Label("和名"), _stripJapanese));
         _stripPanel.Children.Add(_stripSizeGroup);
         _stripPanel.Children.Add(Group(_stripHeader, _stripLittle));
-        _stripPanel.Children.Add(Group(detail, table, remove));
-        return new StackPanel { Spacing = 2, Children = { _stripHint, _stripPanel, _stripInfo } };
+        _stripPanel.Children.Add(Group(detail, table));
+        var actions = Group(copy, paste, remove);
+        return new StackPanel { Spacing = 2, Children = { _stripHint, _stripPanel, _stripInfo, actions } };
     }
 
     /// @brief 名前から定義を引く表。名前が空や重複の定義は、先に見つかったものだけを使う。
@@ -289,16 +307,13 @@ internal sealed partial class MessageDefinitionView
             _diagramLayout = null;
             _diagramFor = null;
             _diagramDrawn = "";
-            _diagramSelected = null;
+            PruneDiagramSelection();
             _diagramTotal.Text = "";
             BindDiagramStrip();
             return;
         }
-        // 削除された項目を選んだままにしない。
-        if (_diagramSelected is not null && !_current.Fields.Contains(_diagramSelected))
-        {
-            _diagramSelected = null;
-        }
+        // 定義の切り替えや編集で消えた項目を選んだままにしない。
+        PruneDiagramSelection();
         var definitions = DefinitionMap();
         var sizes = _current.Fields.Select(field => MessageDiagramLayout.FixedBits(field, definitions)).ToArray();
         string signature = Fingerprint(_current) + "|" + string.Join(",", sizes) + "|" + _cell.ToString(CultureInfo.InvariantCulture);
@@ -529,7 +544,7 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetName(block, "図の項目 " + name + (piece.First ? "" : "（つづき）"));
         ToolTip.SetTip(block, $"{name}{japanese}\n{detail}\n{PositionText(piece, row)}\n"
             + (foldedRepeat is null ? "" : foldedRepeat + "\n")
-            + "ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック／Enter：中身を開く　F2：名前");
+            + "ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック：共通型／中身　Enter：中身　F2：名前");
         double left = DiagramGutter + piece.Start * _cell;
         double top = _diagramTops[piece.Row] + 2;
         Put(block, left, top);
@@ -644,10 +659,18 @@ internal sealed partial class MessageDefinitionView
         {
             entries.Add(("参照している共通型を開く", () => OpenStructure(field)));
             entries.Add(("参照している共通型を別ウィンドウで開く", () => OpenStructure(field, detached: true)));
+            entries.Add(("参照している共通型を右側に並べる", () => OpenStructureBeside(field)));
+            entries.Add(("この項目専用の共通型に複製", () => ForkReferencedStructure(field)));
         }
         entries.Add(("表で開く", () => ShowInTable(field)));
         entries.Add((null, null));
-        entries.Add(("項目を削除", () => RemoveField(field)));
+        void SelectIfNeeded()
+        {
+            if (!_diagramSelection.Contains(field)) SelectDiagramField(field);
+        }
+        entries.Add(("選択した項目をコピー（Ctrl+C）", () => { SelectIfNeeded(); CopyDiagramSelection(); }));
+        entries.Add(("選択の後ろに貼り付け（Ctrl+V）", () => { SelectIfNeeded(); PasteDiagramSelection(); }));
+        entries.Add(("選択した項目を削除（Delete）", () => { SelectIfNeeded(); DeleteDiagramSelection(); }));
         return RowMenu([.. entries]);
     }
 
@@ -684,10 +707,10 @@ internal sealed partial class MessageDefinitionView
     /// @brief 図で項目を選ぶ。null なら選択を外す。
     private void SelectDiagramField(MessageField? field)
     {
-        _diagramSelected = field;
-        ShowDiagramSelection();
-        BindDiagramStrip();
-        ShowTableSelection();
+        _diagramSelection.Clear();
+        _diagramAnchor = _diagramSelected = field;
+        if (field is not null) _diagramSelection.Add(field);
+        RefreshDiagramSelection();
     }
 
     /// @brief 選んだ項目を青、長さ・回数・分岐でつながっている項目を橙色の枠で示す。
@@ -696,7 +719,7 @@ internal sealed partial class MessageDefinitionView
         var related = _current is null ? [] : MessageFieldLinks.Related(_current.Fields, _diagramSelected);
         foreach (var (field, blocks) in _diagramBlocks)
         {
-            bool selected = ReferenceEquals(field, _diagramSelected);
+            bool selected = _diagramSelection.Contains(field) || ReferenceEquals(field, _diagramSelected);
             bool linked = !selected && related.Contains(field);
             foreach (var block in blocks)
             {
@@ -710,9 +733,15 @@ internal sealed partial class MessageDefinitionView
     private void BindDiagramStrip()
     {
         var field = _diagramSelected;
+        bool multi = _diagramSelection.Count > 1;
         _stripHint.IsVisible = field is null;
-        _stripPanel.IsVisible = field is not null;
+        _stripPanel.IsVisible = field is not null && !multi;
         _stripInfo.IsVisible = field is not null;
+        if (multi)
+        {
+            _stripInfo.Text = $"{_diagramSelection.Count} 件選択中　Ctrl+C：コピー　Ctrl+V：貼り付け　Delete：削除";
+            return;
+        }
         // 選択がないときは、案内だけを出す。
         if (field is null)
         {
@@ -964,22 +993,6 @@ internal sealed partial class MessageDefinitionView
         }
     }
 
-    private void RemoveSelectedFromDiagram()
-    {
-        // 選択がないときは削除する対象がない。
-        if (_current is null || _diagramSelected is not { } field)
-        {
-            return;
-        }
-        int index = _current.Fields.IndexOf(field);
-        RemoveField(field);
-        // 続けて操作できるように、同じ位置（末尾なら 1 つ前）の項目を選ぶ。
-        if (_current.Fields.Count > 0)
-        {
-            SelectDiagramField(_current.Fields[Math.Clamp(index, 0, _current.Fields.Count - 1)]);
-        }
-    }
-
     /// @brief 選んだ項目の大きさを 1 段階変える（数値は 1 ビット、バイト列・文字列は 1 バイト、繰り返しは 1 回）。
     private void ResizeSelected(int steps)
     {
@@ -1049,11 +1062,16 @@ internal sealed partial class MessageDefinitionView
         switch (target)
         {
             case MessageField field:
-                SelectDiagramField(field);
-                // 左のダブルクリックは中身を開く、1 回なら並べ替えのドラッグに備える。
+                // Ctrl/Shift のクリックは選択だけ。右クリックで既存の複数選択を解除しない。
+                if (left && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0)
+                {
+                    ChangeDiagramSelection(field, e.KeyModifiers);
+                    break;
+                }
+                if (left || !_diagramSelection.Contains(field)) SelectDiagramField(field);
                 if (left && e.ClickCount >= 2)
                 {
-                    OpenDetail(field);
+                    if (!OpenReferencedDefinition(field)) OpenDetail(field);
                 }
                 else if (left)
                 {
@@ -1061,6 +1079,11 @@ internal sealed partial class MessageDefinitionView
                 }
                 break;
             case ResizeGrip grip:
+                if (left && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0)
+                {
+                    ChangeDiagramSelection(grip.Field, e.KeyModifiers);
+                    break;
+                }
                 SelectDiagramField(grip.Field);
                 // 左ボタンだけで大きさを変える。
                 if (left)
@@ -1099,10 +1122,16 @@ internal sealed partial class MessageDefinitionView
     private void OnDiagramKey(object? sender, KeyEventArgs e)
     {
         // 名前の入力中のキーは入力欄に任せ、図そのものにフォーカスがあるときだけ扱う。
-        if (!ReferenceEquals(e.Source, _diagram) || _current is null || _current.Fields.Count == 0)
+        if (!ReferenceEquals(e.Source, _diagram) || _current is null)
         {
             return;
         }
+        if (HandleDiagramClipboardKey(e))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (_current.Fields.Count == 0) return;
         var field = _diagramSelected;
         int step = e.Key switch { Key.Left or Key.Up => -1, Key.Right or Key.Down => 1, _ => 0 };
         // 矢印キー：そのままなら選択の移動、Alt なら並べ替え、Shift なら大きさの変更。
@@ -1143,7 +1172,7 @@ internal sealed partial class MessageDefinitionView
         }
         else if (e.Key == Key.Delete)
         {
-            RemoveSelectedFromDiagram();
+            DeleteDiagramSelection();
             e.Handled = true;
         }
     }

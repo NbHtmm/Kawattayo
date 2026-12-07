@@ -179,14 +179,21 @@ internal sealed partial class MessageDefinitionView
             Require(fields[^1] is { Name: "reserved", Bits: 5 } && view._rows.Count == fields.Count, "表のボタンからも予備を入れる");
             SaveDiagramScreenshot(host, fixture, "message-fields.png");
 
-            // 図のブロックのダブルクリックは、名前の入力ではなく中身を開く。共通型では中の値を変えられる。
+            // 共通型のダブルクリックは定義の別ウィンドウ、Enter は埋め込み側の設定を開く。
             view._tabs.SelectedItem = view._diagramTab;
             await Settle();
             view.DoubleClickBlock(host, view.DiagramBlock("header")!);
             await Settle();
+            var reference = view.DetachedViews.Single(open => open._current?.Name == "common1");
+            Require(ReferenceEquals(reference._tabs.SelectedItem, reference._diagramTab) && !view._detailLayer.IsVisible,
+                "ダブルクリックした参照先を別ウィンドウの図で開く");
+            ((Window)TopLevel.GetTopLevel(reference)!).Close();
+            view.PressBlock(host, view.DiagramBlock("header")!);
+            view.PressKey(view._diagram, Key.Enter);
+            await Settle();
             Require(view._detailRow is { } opened && ReferenceEquals(opened.Field, fields[0]) && view._detailLayer.IsVisible && view._inline is null &&
                 opened.InnerHost.IsVisible && opened.Info!.Text!.StartsWith("共通型 common1・5 バイト・値 1 件", StringComparison.Ordinal),
-                "ダブルクリックで中身を開き、共通型の中の項目を出す");
+                "Enter で中身を開き、共通型の中の項目を出す");
             view.FindBox("header の中の値 protocol_id", view._detailCard)!.Text = "5";
             await Settle();
             Require(fields[0].Values!["protocol_id"] == "5" && Equals(view.Row(fields[0]).Inner.Content, "▾ 中の値（2）") &&

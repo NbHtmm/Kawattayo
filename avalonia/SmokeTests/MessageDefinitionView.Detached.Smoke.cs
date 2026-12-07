@@ -181,6 +181,7 @@ internal sealed partial class MessageDefinitionView
             // 読み込み直すと、別ウィンドウは同じ名前の定義を開き直す。親の画面を閉じると、別ウィンドウも閉じる。
             var reopened = view.OpenDetached(view.Definition("hdr"))!;
             var reopenedWindow = (MessageDefinitionWindow)TopLevel.GetTopLevel(reopened)!;
+            reopened._tabs.SelectedItem = reopened._fieldsTab;
             await Settle();
             Click(reopened, "MessageDefinitionAddField");
             await Settle();

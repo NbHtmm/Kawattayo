@@ -21,16 +21,26 @@ internal sealed partial class MessageDefinitionView
     /// @brief タイトルバーに並べる、この画面の部品（表示・設定）。
     internal Button[] TitleCommands() => [DisplayMenu(), SettingsMenu()];
 
-    private Button DisplayMenu() => _owner is not null
-        // 別ウィンドウには一覧がないため、項目の表の表示だけを切り替える。
-        ? WindowCommandBar.DropDown("表示", "MessageDefinitionDisplayMenu",
-            WindowCommandBar.Check("項目の英名の列", "MessageDefinitionShowEnglish", () => _showEnglish, value => { _showEnglish = value; RebuildFields(); }))
-        : WindowCommandBar.DropDown("表示", "MessageDefinitionDisplayMenu",
-        WindowCommandBar.Check("定義の一覧", "MessageDefinitionShowList", () => _showList, value => { _showList = value; ApplySections(); }),
-        WindowCommandBar.Check("項目の英名の列", "MessageDefinitionShowEnglish", () => _showEnglish, value => { _showEnglish = value; RebuildFields(); }),
-        new Separator(),
-        WindowCommandBar.Item("すべてのグループを開く", "MessageDefinitionExpandGroups", () => SetAllCollapsed(false)),
-        WindowCommandBar.Item("すべてのグループを閉じる", "MessageDefinitionCollapseGroups", () => SetAllCollapsed(true)));
+    private Button DisplayMenu()
+    {
+        var items = new List<Control>
+        {
+            WindowCommandBar.Check("参照グラフ", "MessageDefinitionShowReferenceGraph", () => _showReferenceGraph, ToggleReferenceGraph),
+            WindowCommandBar.Item("項目と図を横に並べる", "MessageDefinitionShowBeside", () =>
+            {
+                if (_current is { } item && OpenBeside(item) is { } pane) pane._tabs.SelectedItem = InDiagram ? pane._fieldsTab : pane._diagramTab;
+            }),
+            WindowCommandBar.Check("項目の英名の列", "MessageDefinitionShowEnglish", () => _showEnglish, value => { _showEnglish = value; RebuildFields(); })
+        };
+        if (_owner is null)
+        {
+            items.Add(WindowCommandBar.Check("定義の一覧", "MessageDefinitionShowList", () => _showList, value => { _showList = value; ApplySections(); }));
+            items.Add(new Separator());
+            items.Add(WindowCommandBar.Item("すべてのグループを開く", "MessageDefinitionExpandGroups", () => SetAllCollapsed(false)));
+            items.Add(WindowCommandBar.Item("すべてのグループを閉じる", "MessageDefinitionCollapseGroups", () => SetAllCollapsed(true)));
+        }
+        return WindowCommandBar.DropDown("表示", "MessageDefinitionDisplayMenu", [.. items]);
+    }
 
     private Button SettingsMenu()
     {
