@@ -31,7 +31,7 @@ internal sealed partial class MessageDefinitionView
             Size.Width = 56 * scale;
             Structure.MinWidth = 200 * scale;
             CountMode.MinWidth = 130 * scale;
-            Count.Width = 48 * scale;
+            Count.Width = 64 * scale;
             SizeScope.MinWidth = 150 * scale;
             SizeUnit.MinWidth = 118 * scale;
             SizeLine = Line(ElementLabel, Element, Length, Size, Unit, Structure);
@@ -59,7 +59,8 @@ internal sealed partial class MessageDefinitionView
         internal TextBlock Unit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
         internal ComboBox Structure { get; } = new();
         internal ComboBox CountMode { get; } = new();
-        internal TextBox Count { get; } = new() { MaxLength = 3 };
+        // 桁数で切り詰めず、固定回数・最大回数とも定義全体の検証で範囲を確認する。
+        internal TextBox Count { get; } = new();
         internal TextBlock CountUnit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
         internal ComboBox SizeScope { get; } = new();
         internal ComboBox SizeUnit { get; } = new() { ItemsSource = SizeUnits };
@@ -856,7 +857,7 @@ internal sealed partial class MessageDefinitionView
             + "メッセージサイズ：メッセージの大きさを表す数値です。送信時に自動で入ります。");
         ToolTip.SetTip(row.Little, "数値を下位バイトから送ります（リトルエンディアン）。");
         ToolTip.SetTip(row.Default, "お試し入力や送信で値を指定しないときの値。数値は10進か 0x 付き16進、バイト列は16進、文字列はそのまま入力します。");
-        ToolTip.SetTip(row.Count, "固定回数、または回数を表す数値項目を選んだときは最大回数（1～64）です。");
+        ToolTip.SetTip(row.Count, $"固定回数、または回数を表す数値項目を選んだときは最大回数（1～{FormatSchema.MaxRepeat}）です。");
         ToolTip.SetTip(row.Auto, "メッセージサイズは、送信時に実際の大きさから自動で入ります。受信したときは、実際の大きさと合うかを確かめます。");
         string sizeTip = "メッセージサイズに数える範囲と単位です。「ヘッダを含む全体」は先頭から末尾までを数えます。"
             + "もう一方は、ヘッダ（この項目を含む共通型。共通型に入れていなければこの項目まで）を除いた後ろだけを数えます。\n"

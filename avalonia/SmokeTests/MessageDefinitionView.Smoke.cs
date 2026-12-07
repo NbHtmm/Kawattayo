@@ -71,6 +71,7 @@ internal sealed partial class MessageDefinitionView
             await window.Ready;
             await Settle();
             Require(window._definitions.Count == 0 && window._status.Text?.Contains("まだ定義がありません") == true, "空の定義フォルダーを案内付きで開く");
+            await WaitForDefinitionControl(window, "MessageDefinitionAddStructure");
             Click(window, "MessageDefinitionAddStructure");
             Click(window, "MessageDefinitionAddMessage");
             Require(window._current is { Name: "message1", IsStructure: false } && window._rows.Count == 2, "メッセージと共通型を追加して選択する");

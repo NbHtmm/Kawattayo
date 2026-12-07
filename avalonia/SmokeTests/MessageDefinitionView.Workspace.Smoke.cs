@@ -101,11 +101,16 @@ internal sealed partial class MessageDefinitionView
         primary.RaiseEvent(undo);
         Require(undo.Handled, "外へ出した編集パネルでも Ctrl+Z を受け付ける");
         var graph = view._definitionDock.PaneContent(ReferencePaneId);
+        for (int attempt = 0; attempt < 60 && (!ReferenceEquals(TopLevel.GetTopLevel(graph), host) || graph.Bounds.Width < 20); attempt++)
+            await Task.Delay(25);
         var graphCenter = graph.PointToScreen(new Point(graph.Bounds.Width / 2, graph.Bounds.Height / 2));
+        // 画面の大きさによっては浮いたウィンドウがドロップ先を覆うので、試験では重なりを避けて置く。
+        floated.Position = new PixelPoint(graphCenter.X + 48, graphCenter.Y + 48);
+        await Settle();
         var floatingGrip = await WaitForDefinitionToolGrip(floatingDock, EditorPaneId);
         await DragDefinitionPaneForSmoke(floatingDock, floatingGrip, graphCenter);
         for (int attempt = 0; attempt < 60 && !ReferenceEquals(TopLevel.GetTopLevel(primary), host); attempt++)
-            await Settle();
+            await Task.Delay(25);
         Require(ReferenceEquals(TopLevel.GetTopLevel(primary), host) &&
             !view._definitionDock.IsFloating(EditorPaneId) && view._current?.Name == "要求" && view.InDiagram,
             "元へ戻したあとも表示中の定義とタブを保つ");

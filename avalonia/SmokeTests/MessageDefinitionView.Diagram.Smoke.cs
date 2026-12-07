@@ -24,6 +24,7 @@ internal sealed partial class MessageDefinitionView
         {
             await view.Ready;
             await Settle();
+            await WaitForDefinitionControl(view, "MessageDefinitionAddStructure");
             Click(view, "MessageDefinitionAddStructure");
             Click(view, "MessageDefinitionAddMessage");
             view._tabs.SelectedItem = view._diagramTab;
@@ -237,14 +238,43 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             SaveDiagramScreenshot(host, fixture, "message-diagram-repeat.png");
 
-            view.EditDiagram(() => repeat.Count = 1201);
+            // 設定欄を通して入力する。モデルを直接書き換える試験では 3 桁で切れる問題を検出できない。
+            view._tabs.SelectedItem = view._fieldsTab;
+            await Settle();
+            void EnterRepeatCount(MessageField target)
+            {
+                var count = view._rows.Single(row => ReferenceEquals(row.Field, target)).Count;
+                count.Focus();
+                count.SelectAll();
+                count.RaiseEvent(new TextInputEventArgs { RoutedEvent = TextInputEvent, Text = "1201" });
+                Require(count.Text == "1201", $"回数欄へ4桁の1201を入力できる（実際：{count.Text}）");
+            }
+            EnterRepeatCount(repeat);
+            var counted = fields[^1];
+            // 1201 を通信に載せられるよう、回数を伝えるフィールドも 16 ビットにする。
+            view._rows.Single(row => row.Field.Name == counted.CountFrom).Size.Text = "16";
+            EnterRepeatCount(counted);
+            await Settle();
+            Require(repeat.Count == 1201 && counted.MaxCount == 1201,
+                "固定回数と可変回数の最大値をどちらも1201と設定できる");
+            view._tabs.SelectedItem = view._diagramTab;
+            view.SelectDiagramField(null);
+            view.PartButton("uint16")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+            view._inline!.Text = "tail";
+            view.PressKey(view._inline, Key.Enter);
             await Settle();
             Require(view._diagramBlocks[repeat].Count <= 3 && view._diagramBlocks[repeat].SelectMany(block =>
                 ((StackPanel)block.Child!).Children.OfType<Grid>().SelectMany(grid => grid.Children))
                 .Any(tile => AutomationProperties.GetName(tile) == "[1201] 数値 8 bit"),
                 "長い繰り返しは途中をたたみ、最後の要素番号を表示する");
-            Require(await view.Save() && MessageLibrary.Load(folder).Find("message1").Fields.Single(f => f.Name == repeat.Name).Count == 1201,
-                "1201回の繰り返しを画面から保存し、読み直せる");
+            Require(await view.Save(), "1201回の繰り返しと後続項目を画面から保存できる");
+            var reopened = MessageLibrary.Load(folder).Find("message1");
+            Require(reopened.Fields.Single(f => f.Name == repeat.Name).Count == 1201 &&
+                reopened.Fields.Single(f => f.Name == counted.Name).MaxCount == 1201 &&
+                reopened.Fields.Single(f => f.Name == counted.CountFrom).Bits == 16 &&
+                reopened.Fields[^1] is { Name: "tail", Bits: 16 },
+                "固定・可変の繰り返しと後続項目を全て保存し、読み直せる");
             view._diagramScroll.Offset = new Vector(0, view._diagramScroll.Extent.Height);
             await Settle();
             SaveDiagramScreenshot(host, fixture, "message-diagram-repeat-folded.png");
