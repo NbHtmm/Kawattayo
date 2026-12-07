@@ -29,7 +29,16 @@ internal sealed partial class MessageDefinitionView
             Name = "variable",
             Fields = [new() { Name = "len", Bits = 8 }, new() { Name = "data", Kind = "Hex", LengthFrom = "len", MaxBytes = 4 }]
         };
-        new MessageLibrary([large, sized, variable], []).Save(path);
+        var manyLayouts = new MessageFormat
+        {
+            Name = "manyLayouts", MaxWireBytes = 2408,
+            Fields = [new() { Name = "size", Bits = 16, Role = "Size" },
+                new() { Name = "first", Bits = 16 },
+                new() { Name = "values", Kind = "Repeat", CountFrom = "first", MaxCount = 63 },
+                new() { Name = "second", Bits = 16 },
+                new() { Name = "more", Kind = "Repeat", CountFrom = "second", MaxCount = 63 }]
+        };
+        new MessageLibrary([large, sized, variable, manyLayouts], []).Save(path);
         var host = new MessageDefinitionWindow(path);
         var view = host.View;
         host.Show();
@@ -88,6 +97,15 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             Require(await view.Save() && MessageLibrary.Load(path).Find("variable").Fields[1].MaxBytes == 6,
                 "可変長の上限を入力すると、保存して読み直せる");
+
+            view.SelectDefinition("manyLayouts");
+            view._rows.Single(row => row.Field.Name == "values").Count.Text = "1201";
+            view._rows.Single(row => row.Field.Name == "more").Count.Text = "1201";
+            await Settle();
+            Require(await view.Save(), "可変回数が各1201回の定義も4096通りで保存を拒まない");
+            var reopened = MessageLibrary.Load(path).Find("manyLayouts");
+            Require(reopened?.Fields[2].MaxCount == 1201 && reopened.Fields[4].MaxCount == 1201,
+                "両方の最大回数を変えた定義を読み直せる");
         }
         finally
         {

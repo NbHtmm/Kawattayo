@@ -46,6 +46,89 @@ public sealed class MessageCodecTests
     }
 
     [Fact]
+    public void Layout_TwoVariableRepeatsOver4096Combinations_SaveReloadAndRoundTrip()
+    {
+        var message = new MessageFormat
+        {
+            Name = "two-repeats", MaxWireBytes = 2408,
+            Fields = [Size("size", 16), new() { Name = "n1", Bits = 16 },
+                new() { Name = "a", Kind = "Repeat", CountFrom = "n1", MaxCount = 1201 },
+                new() { Name = "n2", Bits = 16 },
+                new() { Name = "b", Kind = "Repeat", CountFrom = "n2", MaxCount = 1201 }]
+        };
+
+        // 1202 × 1202 通りでも、バイト境界と最大サイズで有効と判定できる。
+        string json = ProtocolDocument.Write([message]);
+        var definitions = ProtocolDocument.Parse(Format.Utf8.GetBytes(json));
+        var codec = new MessageCodec(new FormatSchema(definitions).Expand(definitions.Single()).Format);
+        byte[] empty = codec.Encode(new() { ["n1"] = "0", ["n2"] = "0" });
+        Assert.Equal(6, empty.Length);
+        Assert.Equal("6", Read(codec, empty).Values["size"]);
+        var input = new Dictionary<string, string> { ["n1"] = "1201", ["n2"] = "1201" };
+        for (int i = 0; i < 1201; i++)
+        {
+            input[$"a[{i}]"] = "17";
+            input[$"b[{i}]"] = "34";
+        }
+
+        byte[] full = codec.Encode(input);
+        Assert.Equal(2408, full.Length);
+        Assert.Equal("17", Read(codec, full).Values["a[1200]"]);
+        Assert.Equal("34", Read(codec, full).Values["b[1200]"]);
+
+        message.MaxWireBytes = 2407;
+        Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([message]));
+        message.MaxWireBytes = 2408;
+        message.Fields[0].Bits = 8;
+        Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([message]));
+    }
+
+    [Fact]
+    public void Layout_ManyBitPackedStructures_ValidatesWholeRepeatElement()
+    {
+        var packed = new MessageFormat
+        {
+            Name = "packed", IsStructure = true,
+            Fields = [new() { Name = "left", Bits = 3 }, new() { Name = "right", Bits = 5 }]
+        };
+        var message = new MessageFormat
+        {
+            Name = "packed-repeats", MaxWireBytes = 2408,
+            Fields = [Size("size", 16), new() { Name = "n1", Bits = 16 },
+                new() { Name = "a", Kind = "Repeat", Structure = packed.Name, CountFrom = "n1", MaxCount = 1201 },
+                new() { Name = "n2", Bits = 16 },
+                new() { Name = "b", Kind = "Repeat", Structure = packed.Name, CountFrom = "n2", MaxCount = 1201 }]
+        };
+
+        var definitions = ProtocolDocument.Parse(Format.Utf8.GetBytes(ProtocolDocument.Write([packed, message])));
+        var loaded = definitions.Last();
+        var codec = new MessageCodec(new FormatSchema(definitions).Expand(loaded).Format);
+        byte[] data = codec.Encode(new() { ["n1"] = "1", ["n2"] = "0", ["a[0].left"] = "5", ["a[0].right"] = "17" });
+        Assert.Equal(new byte[] { 0, 7, 0, 1, 0b10110001, 0, 0 }, data);
+
+        packed.Fields[1].Bits = 4;
+        Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([packed, message]));
+    }
+
+    [Fact]
+    public void Layout_ManyIndependentConditions_AcceptsByteAlignedCasesButNotMisalignedCases()
+    {
+        var fields = new List<MessageField>();
+        for (int i = 0; i < 13; i++)
+        {
+            fields.Add(new() { Name = $"flag{i}", Bits = 1 });
+            fields.Add(new() { Name = $"opt{i}", Bits = 8, WhenField = $"flag{i}", WhenEquals = "1" });
+        }
+
+        fields.Add(new() { Name = "pad", Bits = 3 });
+        fields.Add(new() { Name = "tail", Bits = 16, LittleEndian = true });
+        Assert.NotNull(Codec(fields.ToArray()));
+        // いずれかの条件でバイト境界がずれるなら、計算を省いて受け付けない。
+        fields[1].Bits = 7;
+        Assert.Throws<InvalidDataException>(() => Codec(fields.ToArray()));
+    }
+
+    [Fact]
     public void Encode_FillsTheMessageSizeIncludingTheHeaderInBytes()
     {
         var codec = Codec(new() { Name = "id", Bits = 8 }, Size("size", 16), new() { Name = "len", Bits = 8 },
@@ -133,13 +216,15 @@ public sealed class MessageCodecTests
     }
 
     [Fact]
-    public void Constructor_RejectsExcessiveLayoutWorkWithoutRejectingALargeFixedFrame()
+    public void Constructor_RejectsExcessiveLayoutWorkOnlyWhenBoundsCannotProveSafety()
     {
         var fixedRows = Enumerable.Range(0, 17).Select(i =>
             new MessageField { Name = $"fixed_{i}", Kind = "Repeat", Bits = 8, Count = FormatSchema.MaxRepeat }).ToArray();
         Assert.True(Codec(fixedRows).Fields.Count > 8192);
         MessageField[] counted = [.. fixedRows, new() { Name = "n", Bits = 16 },
             new() { Name = "varying", Kind = "Repeat", Bits = 8, CountFrom = "n", MaxCount = 2047 }];
+        Assert.True(Codec(counted).Fields.Count > 32_768);
+        counted[^1].Bits = 1;
         Assert.Contains("2048 通りの条件", Assert.Throws<InvalidDataException>(() => Codec(counted)).Message);
     }
 

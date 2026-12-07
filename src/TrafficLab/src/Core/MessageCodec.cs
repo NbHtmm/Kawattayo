@@ -73,8 +73,7 @@ internal sealed class MessageCodec
         ValidateLayouts(format.Name, allowPartialByteForPreview);
     }
 
-    // Each selector has finitely many relevant values: explicit comparisons and "anything else".
-    // Limit the product to keep imports and the live preview responsive.
+    // 条件値の全通りを検査する。列挙の予算を超えるときは、全レイアウトに共通の上限と境界から判定する。
     private void ValidateLayouts(string name, bool partial)
     {
         Dictionary<string, HashSet<string>> choices = new(StringComparer.Ordinal);
@@ -92,21 +91,42 @@ internal sealed class MessageCodec
             throw new InvalidDataException("繰り返しの回数に使う項目は、長さや分岐の判定に使えません。");
         selectorNames.UnionWith(choices.Keys);
         selectorNames.UnionWith(counters.Select(f => f.Name));
-        var dimensions = choices.Select(pair => (pair.Key, Values:
-            byName[pair.Key].Bits < 31 && (1 << byName[pair.Key].Bits) == pair.Value.Count
-                ? pair.Value.ToArray() : pair.Value.Append("").ToArray()))
-            // 回数は 0～上限のすべての値で、送受信する要素の並びが成り立つかを確かめる。
-            .Concat(counters.Select(f => (f.Name, Values: Enumerable.Range(0, ReachableCounterLimit(f) + 1)
-                .Select(n => n.ToString(CultureInfo.InvariantCulture)).ToArray()))).ToArray();
-        int combinations = 1;
-        foreach (var dimension in dimensions)
+        // 先に候補の個数だけ積算し、総当たりしない場合は候補値の配列を作らない。
+        var dimensionCounts = choices.Select(pair => SelectorValueCount(byName[pair.Key], pair.Value.Count))
+            .Concat(counters.Select(f => ReachableCounterLimit(f) + 1));
+        long combinations = 1;
+        foreach (int dimensionCount in dimensionCounts)
         {
-            combinations *= dimension.Values.Length;
-            if (combinations > 4096) throw new InvalidDataException("条件の組み合わせは最大4096通りです。");
+            combinations *= dimensionCount;
+            // 上限だけでは判定できない並びは、全通りの確認にかかる時間を制限する。
+            if (combinations > 4096)
+            {
+                if (TryValidateLayoutBounds(partial))
+                {
+                    return;
+                }
+
+                throw new InvalidDataException($"形式「{name}」は、条件によって変わる配置を検証しきれません（総当たりは最大4096通り）。"
+                    + "分岐・可変回数を減らすか、条件付きの項目をバイト単位にそろえてください。");
+            }
         }
-        if ((long)combinations * fields.Length > MaxLayoutChecks)
+        // 組み合わせが少なくても、項目が大きい定義は安全性を上限からまとめて確認する。
+        if (combinations * fields.Length > MaxLayoutChecks)
+        {
+            if (TryValidateLayoutBounds(partial))
+            {
+                return;
+            }
+
             throw new InvalidDataException($"形式「{name}」は展開後 {fields.Length} 項目 × {combinations} 通りの条件で、"
                 + "検証できる量を超えました。固定回数にするか、分岐・可変回数を減らしてください。");
+        }
+        var dimensions = choices.Select(pair => (pair.Key, Values:
+            SelectorValueCount(byName[pair.Key], pair.Value.Count) == pair.Value.Count
+                ? pair.Value.ToArray() : pair.Value.Append("").ToArray()))
+            // 回数は 0～上限のすべての値を候補にする。
+            .Concat(counters.Select(f => (f.Name, Values: Enumerable.Range(0, ReachableCounterLimit(f) + 1)
+                .Select(n => n.ToString(CultureInfo.InvariantCulture)).ToArray()))).ToArray();
         var selected = new Dictionary<string, string>(StringComparer.Ordinal);
         // サイズ欄が数え始める位置を各レイアウトで再利用する。回数が多い場合も1欄ごとに全項目を走査しない。
         var fixedBefore = sizeFields.Length == 0 ? null : new long[fields.Length + 1];
@@ -164,6 +184,104 @@ internal sealed class MessageCodec
         }
         Check(0);
     }
+
+    /// @brief 条件が付く項目の有無にかかわらず、境界とサイズが有効なら総当たりを省く。
+    private bool TryValidateLayoutBounds(bool partial)
+    {
+        long possibleBits = 0, requiredBits = 0;
+        bool unaligned = false;
+        for (int start = 0; start < fields.Length;)
+        {
+            var first = fields[start];
+            bool optional = first.Conditions.Length != 0 || (first.Repeats?.Length ?? 0) != 0;
+            // 同じ条件で出入りする連続項目を一組にする。3 + 5 ビットなどの構造体も組全体が1バイトなら扱える。
+            var group = MeasureBoundsGroup(start, requiredBits);
+            // 条件の有無で後続のビット位置がずれるか、LEが途中から始まる疑いがあれば正確な列挙に任せる。
+            if (group.InvalidLittleEndian || (optional && (group.Bits & 7) != 0))
+            {
+                return false;
+            }
+
+            unaligned |= group.UnalignedBytes;
+            possibleBits += group.Bits;
+            requiredBits += optional ? 0 : group.Bits;
+            start = group.Next;
+        }
+
+        // 固定部分が空の並び、末尾の端数、またはサイズ超過の可能性が残る場合は省かない。
+        if (requiredBits == 0 || (!partial && (requiredBits & 7) != 0) ||
+            possibleBits > maxWireBytes * 8 || !SizeFieldsFitUpperBounds())
+        {
+            return false;
+        }
+
+        UnalignedBytes = unaligned;
+        return true;
+    }
+
+    /// @brief 同時に送る連続区間の幅と、その区間が現れたときの境界を確かめる。
+    private (int Next, long Bits, bool InvalidLittleEndian, bool UnalignedBytes) MeasureBoundsGroup(int start, long requiredBits)
+    {
+        var first = fields[start];
+        long bits = 0;
+        bool invalidLittleEndian = false, unalignedBytes = false;
+        int next = start;
+        do
+        {
+            var field = fields[next++];
+            bool midByte = ((requiredBits + bits) & 7) != 0;
+            invalidLittleEndian |= midByte && field.LittleEndian;
+            unalignedBytes |= midByte && field.Kind != "UInt";
+            bits += FixedWidth(field);
+        }
+        while (next < fields.Length && first.Conditions.AsSpan().SequenceEqual(fields[next].Conditions) &&
+            (first.Repeats ?? []).AsSpan().SequenceEqual(fields[next].Repeats ?? []));
+
+        return (next, bits, invalidLittleEndian, unalignedBytes);
+    }
+
+    /// @brief 条件付きの項目も含めた上界で、サイズ欄の幅が足りるかを確かめる。
+    private bool SizeFieldsFitUpperBounds()
+    {
+        // サイズ欄がなければ、数える範囲ごとの集計は不要。
+        if (sizeFields.Length == 0)
+        {
+            return true;
+        }
+
+        var suffixBytes = new long[fields.Length + 1];
+        long fixedBits = 0, variableBytes = 0;
+        for (int i = fields.Length - 1; i >= 0; i--)
+        {
+            var field = fields[i];
+            fixedBits += FixedWidth(field);
+            // 上限を指定した定義では、固定部分だけでなく実際に収まる可変長部分も含める。
+            if (explicitWireLimit && !string.IsNullOrEmpty(field.LengthFrom))
+            {
+                variableBytes += field.MaxBytes ?? FormatSchema.VariableMaxBytes(field, byName[field.LengthFrom], field.Name);
+            }
+
+            suffixBytes[i] = Math.Min(maxWireBytes, (fixedBits + 7) / 8 + variableBytes);
+        }
+
+        foreach (var size in sizeFields)
+        {
+            // 上界でも幅に収まることを確認する。収まらない場合も、列挙すれば有効と分かることがある。
+            if (RequiredSizeBits(size, suffixBytes[size.SizeStart]) > size.Bits)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static long FixedWidth(MessageField field) =>
+        field.Kind == "UInt" ? field.Bits : field.Bytes * 8L;
+
+    // 明示された選択値だけで型の範囲を使い切らない場合は「どれにも当てはまらない」を足す。
+    private static int SelectorValueCount(MessageField selector, int count) =>
+        selector.Bits < 31 && (1 << selector.Bits) == count ? count : count + 1;
 
     private static int ReachableCounterLimit(MessageField counter) =>
         counter.Bits < 31 ? Math.Min(counter.RepeatLimit, (1 << counter.Bits) - 1) : counter.RepeatLimit;
@@ -270,11 +388,16 @@ internal sealed class MessageCodec
     /// <summary>数える範囲のバイト数を格納するには最低何ビット必要かを調べる。</summary>
     private static void CheckSizeWidth(MessageField size, long bytes)
     {
-        ulong units = (ulong)((bytes + size.SizeUnit - 1) / size.SizeUnit);
-        int requiredBits = units == 0 ? 0 : BitOperations.Log2(units) + 1;
+        int requiredBits = RequiredSizeBits(size, bytes);
         if (requiredBits > size.Bits)
             throw new InvalidDataException($"メッセージサイズ「{size.Name}」の範囲は {bytes} バイトです。"
                 + $"{size.SizeUnit} バイト単位で表すには {requiredBits} ビット以上が必要ですが、{size.Bits} ビットしかありません。");
+    }
+
+    private static int RequiredSizeBits(MessageField size, long bytes)
+    {
+        ulong units = (ulong)((bytes + size.SizeUnit - 1) / size.SizeUnit);
+        return units == 0 ? 0 : BitOperations.Log2(units) + 1;
     }
 
     /// <summary>項目ごとのビット数を、その項目から末尾までのビット数に置き換える。</summary>
