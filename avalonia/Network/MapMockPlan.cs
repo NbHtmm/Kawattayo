@@ -15,7 +15,7 @@ internal sealed partial class MapMockJson : JsonSerializerContext;
 /// @brief ループバック用受信口と応答規則を検証し、受信口・相手・状態で照合する。
 internal sealed class MapMockRules
 {
-    internal const int MaxFrame = 1200;
+    internal const int MaxFrame = TrafficLab.Format.MaxData;
     internal const int MaxPorts = 16;
     internal const int MaxRules = 64;
     internal const string Initial = "初期";
@@ -46,7 +46,7 @@ internal sealed class MapMockRules
             port.Port is < 1 or > 65535 || port.Protocol is not ("TCP" or "UDP") ||
             port.Protocol == "TCP" && port.FrameSize is < 1 or > MaxFrame)
         {
-            throw new InvalidDataException("受信口にはループバック IP と有効なポートを指定してください。TCP は固定フレーム長（1～1200）も必要です。");
+            throw new InvalidDataException($"受信口にはループバック IP と有効なポートを指定してください。TCP は固定フレーム長（1～{MaxFrame}）も必要です。");
         }
         return new IPEndPoint(address, port.Port);
     }
@@ -82,7 +82,7 @@ internal sealed class MapMockRules
         string compact = string.Concat((hex ?? "").Where(c => !char.IsWhiteSpace(c)));
         if (compact.Length is < 2 or > MaxFrame * 2 || compact.Length % 2 != 0)
         {
-            throw new InvalidDataException("メッセージは1～1200バイトの16進表記で指定してください。");
+            throw new InvalidDataException($"メッセージは1～{MaxFrame}バイトの16進表記で指定してください。");
         }
         var result = new byte?[compact.Length / 2];
         for (int i = 0; i < result.Length; i++)

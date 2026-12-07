@@ -10,7 +10,7 @@ namespace TrafficLab;
 
 internal sealed class MessageCodec
 {
-    internal const int MaxIntegerBits = Format.MaxData * 8;
+    internal const int MaxIntegerBits = 1200 * 8;
     private readonly MessageField[] fields;
     private readonly Dictionary<string, MessageField> byName = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MessageField> lengthTargets = new(StringComparer.Ordinal);
@@ -229,7 +229,7 @@ internal sealed class MessageCodec
         foreach (var f in active)
             sizes[order[f.Name]] = f.Kind == "UInt" ? f.Bits : prepared[f.Name].Length * 8;
         var data = new byte[Format.MaxData];
-        Span<byte> magnitude = stackalloc byte[Format.MaxData];
+        Span<byte> magnitude = stackalloc byte[MaxIntegerBits / 8];
         int bits = 0;
         foreach (var f in active)
         {
@@ -295,7 +295,7 @@ internal sealed class MessageCodec
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var sizes = new int[fields.Length];
-        Span<byte> magnitude = stackalloc byte[Format.MaxData];
+        Span<byte> magnitude = stackalloc byte[MaxIntegerBits / 8];
         for (int index = 0; index < fields.Length; index++)
         {
             var f = fields[index];

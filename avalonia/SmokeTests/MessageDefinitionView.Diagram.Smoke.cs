@@ -235,6 +235,26 @@ internal sealed partial class MessageDefinitionView
             view._diagramScroll.Offset = new Vector(0, view._diagramScroll.Extent.Height);
             await Settle();
             SaveDiagramScreenshot(host, fixture, "message-diagram-repeat.png");
+
+            view.EditDiagram(() => repeat.Count = 1201);
+            await Settle();
+            Require(view._diagramBlocks[repeat].Count <= 3 && view._diagramBlocks[repeat].SelectMany(block =>
+                ((StackPanel)block.Child!).Children.OfType<Grid>().SelectMany(grid => grid.Children))
+                .Any(tile => AutomationProperties.GetName(tile) == "[1201] 数値 8 bit"),
+                "長い繰り返しは途中をたたみ、最後の要素番号を表示する");
+            Require(await view.Save() && MessageLibrary.Load(folder).Find("message1").Fields.Single(f => f.Name == repeat.Name).Count == 1201,
+                "1201回の繰り返しを画面から保存し、読み直せる");
+            view._diagramScroll.Offset = new Vector(0, view._diagramScroll.Extent.Height);
+            await Settle();
+            SaveDiagramScreenshot(host, fixture, "message-diagram-repeat-folded.png");
+            view.DiagramMenuItem(repeat.Name, "省略した要素をお試し入力で見る")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+            Require(ReferenceEquals(view._tabs.SelectedItem, view._trialTab),
+                "図のメニューから折りたたんだ要素を入力する画面に切り替える");
+            for (int i = 0; i < 12; i++) view.ChangeTrialPage(1);
+            await Settle();
+            Require(view._trialPaging.IsVisible && view._trialBoxes.ContainsKey(repeat.Name + "[1200]") && view._trialBoxes.Count <= TrialPageSize,
+                "1201個目もお試し入力で選べ、一度に全入力欄を描かない");
         }
         finally
         {

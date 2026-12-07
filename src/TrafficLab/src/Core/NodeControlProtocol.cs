@@ -67,7 +67,7 @@ internal interface INodeControl
 
 internal static class NodeControlProtocol
 {
-    internal const int MaxLineLength = 16384;
+    internal const int MaxLineLength = Format.MaxData * 6 + 1024;
 
     internal static bool Handle(string line, INodeControl node, out string reply)
     {

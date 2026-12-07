@@ -90,7 +90,7 @@ internal static partial class Worker
                 throw new InvalidDataException("その接続先番号は設定されていません。");
             byte[] bytes = PrepareMessage(request, profile?.Scenario);
             if (bytes.Length is < 1 or > Format.MaxData)
-                throw new InvalidDataException("手動送信データは 1～1200 バイトです。");
+                throw new InvalidDataException($"手動送信データは 1～{Format.MaxData} バイトです。");
             var target = new IPEndPoint(NodeConfiguration.Address(route.Address), route.Port);
             if (request.Operation == "sendStep")
             {

@@ -14,7 +14,11 @@ namespace ShareFileWatch;
 /// 回数や分岐の値を変えると、送る項目に合わせて入力欄が増減する。入力した値は保存しない。
 internal sealed partial class MessageDefinitionView
 {
-    private const int PreviewBytes = 512;
+    private const int PreviewBytes = 512, TrialPageSize = 96;
+    private int _trialPage;
+    private readonly TextBlock _trialPageLabel = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel _trialPaging = new() { Orientation = Orientation.Horizontal, Spacing = 6, IsVisible = false };
+    private Button? _trialPrevious, _trialNext;
     private readonly StackPanel _trialRows = new() { Spacing = 3 };
     private readonly TextBlock _trialProblem = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.IndianRed, IsVisible = false };
     private readonly SelectableTextBlock _hex = new() { FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.NoWrap };
@@ -34,6 +38,11 @@ internal sealed partial class MessageDefinitionView
             _trialLayout = "";
             ShowPreview();
         }, "入力したお試しの値を消し、初期値で組み立て直します。");
+        _trialPrevious = Command("前の項目", "MessageDefinitionTrialPrevious", () => ChangeTrialPage(-1), "前の 96 項目を表示します。");
+        _trialNext = Command("次の項目", "MessageDefinitionTrialNext", () => ChangeTrialPage(1), "次の 96 項目を表示します。");
+        _trialPaging.Children.Add(_trialPrevious);
+        _trialPaging.Children.Add(_trialPageLabel);
+        _trialPaging.Children.Add(_trialNext);
         return new StackPanel
         {
             Margin = new Thickness(4, 8, 8, 12),
@@ -41,10 +50,16 @@ internal sealed partial class MessageDefinitionView
             Children =
             {
                 Hint("値を入れると、下のバイト列に反映します（保存はしません）。空欄の項目は初期値を使います。繰り返しの回数や分岐の値を変えると、入力欄が増減します。"),
-                _trialRows, reset, _trialProblem,
+                _trialPaging, _trialRows, reset, _trialProblem,
                 _hex, _legend
             }
         };
+    }
+
+    private void ChangeTrialPage(int direction)
+    {
+        _trialPage += direction;
+        ShowPreview();
     }
 
     /// @brief 固定長の文字列・バイト列は、お試しでは短い値を埋めて試せるようにする。
@@ -77,10 +92,12 @@ internal sealed partial class MessageDefinitionView
         _hex.Inlines?.Clear();
         _legend.Children.Clear();
         _trialProblem.IsVisible = false;
+        _trialPaging.IsVisible = false;
         // 別の定義に切り替えたら、前の定義のお試しの値は使わない。
         if (!ReferenceEquals(_trialFor, _current))
         {
             _trialFor = _current;
+            _trialPage = 0;
             _trialValues.Clear();
             _trialLayout = "";
         }
@@ -114,11 +131,19 @@ internal sealed partial class MessageDefinitionView
         // 長さを表す数値と、メッセージサイズは、組み立てた結果から自動で入る。
         var automatic = expanded.Fields.Select(field => field.LengthFrom).Where(name => !string.IsNullOrEmpty(name))
             .Concat(expanded.Fields.Where(field => field.Role == "Size").Select(field => field.Name)).ToHashSet(StringComparer.Ordinal);
-        string layout = string.Join("\n", active.Select(field => field.Name));
+        int lastPage = Math.Max(0, (active.Length - 1) / TrialPageSize);
+        _trialPage = Math.Clamp(_trialPage, 0, lastPage);
+        int first = _trialPage * TrialPageSize;
+        var page = active.Skip(first).Take(TrialPageSize).ToArray();
+        _trialPaging.IsVisible = lastPage > 0;
+        _trialPrevious!.IsEnabled = _trialPage > 0;
+        _trialNext!.IsEnabled = _trialPage < lastPage;
+        _trialPageLabel.Text = $"{first + 1}～{first + page.Length} / {active.Length} 項目";
+        string layout = string.Join("\n", page.Select(field => field.Name));
         // 送る項目の並びが変わったときだけ入力欄を作り直し、入力中の欄のフォーカスを保つ。
         if (layout != _trialLayout)
         {
-            RebuildTrialRows(active, automatic);
+            RebuildTrialRows(page, automatic);
             _trialLayout = layout;
         }
         FormatSample sample;
@@ -160,7 +185,7 @@ internal sealed partial class MessageDefinitionView
             var box = new TextBox
             {
                 Text = isAutomatic ? "" : _trialValues.GetValueOrDefault(field.Name) ?? FormatSample.InitialValue(field).TrimEnd(),
-                IsReadOnly = isAutomatic, MaxLength = 2400, Width = 260, HorizontalAlignment = HorizontalAlignment.Left
+                IsReadOnly = isAutomatic, MaxLength = Format.MaxData * 2, Width = 260, HorizontalAlignment = HorizontalAlignment.Left
             };
             AutomationProperties.SetName(box, "お試し " + field.Name);
             // お試しの値は定義に含めないため、欄の中の取り消しに任せる。
@@ -257,9 +282,10 @@ internal sealed partial class MessageDefinitionView
         {
             _hex.Inlines!.Add(new Run("（0 バイト）"));
         }
-        for (int i = 0; i < sample.Fields.Length; i++)
+        var fieldsByName = expanded.Fields.ToDictionary(field => field.Name, StringComparer.Ordinal);
+        for (int i = _trialPage * TrialPageSize; i < Math.Min(sample.Fields.Length, (_trialPage + 1) * TrialPageSize); i++)
         {
-            _legend.Children.Add(LegendRow(sample.Fields[i], expanded.Fields.FirstOrDefault(field => field.Name == sample.Fields[i].Name), i));
+            _legend.Children.Add(LegendRow(sample.Fields[i], fieldsByName.GetValueOrDefault(sample.Fields[i].Name), i));
         }
         _legend.Children.Add(Hint($"合計 {sample.Bytes.Length} バイト"));
     }

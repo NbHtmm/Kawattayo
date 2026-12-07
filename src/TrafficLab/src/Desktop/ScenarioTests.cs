@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,6 +28,7 @@ internal static class ScenarioTests
         CodecCases();
         VerifyWire(workerPath).GetAwaiter().GetResult();
         WideWire(workerPath).GetAwaiter().GetResult();
+        LargeRepeatWire(workerPath).GetAwaiter().GetResult();
     }
 
     private static void CodecCases()
@@ -111,11 +112,43 @@ internal static class ScenarioTests
             new() { Name = "value", Bits = MessageCodec.MaxIntegerBits }
         ] };
         var maxCodec = new MessageCodec(maxField);
-        var full = Enumerable.Repeat((byte)255, Format.MaxData).ToArray();
+        var full = Enumerable.Repeat((byte)255, MessageCodec.MaxIntegerBits / 8).ToArray();
         Check(maxCodec.Encode(maxCodec.Read(new MemoryStream(full), true).Values).SequenceEqual(full),
             "full message width and maximal value");
         maxField.Fields[0].Bits++;
         Reject(() => new MessageCodec(maxField), "field exceeds message limit");
+    }
+
+    private static async Task LargeRepeatWire(string workerPath)
+    {
+        var topology = new Topology();
+        var node = topology.NewNode("Scenario");
+        node.Scenario = new ProtocolScenario
+        {
+            Formats = [new() { Name = "large", Fields = [new() { Name = "items", Kind = "Repeat", Bits = 8, Count = 1201 }] }],
+            States = [new() { Name = "start", RequestFormat = "large", Rules = [
+                new() { Name = "last value", Match = new() { ["items[1200]"] = "253" },
+                    ReplyFormat = "large", Reply = Enumerable.Range(0, 1201).ToDictionary(i => $"items[{i}]", i => i == 1200 ? "254" : "0") }
+            ] }]
+        };
+        node.Scenario = ProtocolScenario.FromJson(node.Scenario.ToJson());
+        await using var simulation = await TrafficSimulation.StartAsync(topology, workerPath);
+        var endpoint = simulation.GetNodes().Single();
+        byte[] request = new byte[1201], expected = new byte[1201];
+        request[^1] = 253;
+        expected[^1] = 254;
+        using var time = new CancellationTokenSource(5000);
+        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        udp.Connect(IPAddress.Loopback, endpoint.UdpPort);
+        await udp.SendAsync(request);
+        Check((await udp.ReceiveAsync(time.Token)).Buffer.SequenceEqual(expected), "1201 repeat UDP worker round trip");
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, endpoint.TcpPort, time.Token);
+        using var stream = tcp.GetStream();
+        await stream.WriteAsync(request, time.Token);
+        var reply = new byte[expected.Length];
+        await stream.ReadExactlyAsync(reply, time.Token);
+        Check(reply.SequenceEqual(expected), "1201 repeat TCP worker round trip");
     }
 
     private static async Task WideWire(string workerPath)

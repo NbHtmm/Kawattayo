@@ -74,7 +74,7 @@ internal sealed class PortableNodeView : UserControl
     private NodeConfiguration config;
     private Node runningSettings;
     private Peer peer;
-    private readonly TextBox data = new() { Width = 460, MaxLength = 1200 };
+    private readonly TextBox data = new() { Width = 460, MaxLength = Format.MaxData * 2 };
     private readonly NumericUpDown interval = new() { Minimum = 100, Maximum = 60000, Width = 90 };
     private readonly Label status = new() { AutoSize = true };
     private readonly NodeHistoryPanel history = new();

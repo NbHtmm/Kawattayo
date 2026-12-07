@@ -20,6 +20,31 @@ public sealed class MessageCodecTests
         return codec.Read(stream, datagram: true);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Repeat1201_SurvivesDefinitionRoundTripAndPreservesLastValue(bool counted)
+    {
+        var repeat = new MessageField { Name = "items", Kind = "Repeat", Bits = 16, Count = counted ? 0 : 1201,
+            CountFrom = counted ? "n" : null, MaxCount = counted ? 1201 : 0 };
+        var message = new MessageFormat { Name = "m", Fields = counted ? [new() { Name = "n", Bits = 16 }, repeat] : [repeat] };
+        var definitions = ProtocolDocument.Parse(Format.Utf8.GetBytes(ProtocolDocument.Write([message])));
+        var codec = new MessageCodec(new FormatSchema(definitions).Expand(definitions[0]).Format);
+        var values = Enumerable.Range(0, 1201).ToDictionary(i => $"items[{i}]", i => (i + 1).ToString());
+        if (counted) values.Add("n", "1201");
+        var data = codec.Encode(values);
+        Assert.Equal(1201 * 2 + (counted ? 2 : 0), data.Length);
+        Assert.Equal(new byte[] { 0x04, 0xB1 }, data[^2..]);
+        Assert.Equal("1201", Read(codec, data).Values["items[1200]"]);
+        Assert.Equal(data, codec.Encode(Read(codec, data).Values));
+        Assert.ThrowsAny<IOException>(() => Read(codec, data[..^1]));
+        if (counted)
+        {
+            data[1]++;
+            Assert.Throws<InvalidDataException>(() => Read(codec, data));
+        }
+    }
+
     [Fact]
     public void Encode_FillsTheMessageSizeIncludingTheHeaderInBytes()
     {
@@ -92,7 +117,7 @@ public sealed class MessageCodecTests
 
         Assert.Contains("バイトの区切りで終わっていません（あと 7 ビット）", error.Message);
         // 大きさが範囲を外れる形は、別の理由として伝える。
-        Assert.Contains("固定部分が1～", Assert.Throws<InvalidDataException>(() => Codec(new() { Name = "a", Kind = "Hex", Bytes = 700 }, new() { Name = "b", Kind = "Hex", Bytes = 700 })).Message);
+        Assert.Contains("固定部分が1～", Assert.Throws<InvalidDataException>(() => Codec(new() { Name = "a", Kind = "Hex", Bytes = Format.MaxData }, new() { Name = "b", Kind = "Hex", Bytes = 1 })).Message);
     }
 
     [Fact]

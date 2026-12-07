@@ -197,7 +197,7 @@ public sealed class MessageDiagramLayoutTests
         // 入力の途中の値（0 や範囲外）も、大きさを決めない。
         Assert.Null(MessageDiagramLayout.FixedBits(Number("x", 0), definitions));
         Assert.Null(MessageDiagramLayout.FixedBits(new() { Name = "x", Kind = "Hex", Bytes = 0 }, definitions));
-        Assert.Null(MessageDiagramLayout.FixedBits(new() { Name = "x", Kind = "Repeat", Bits = 8, Count = 65 }, definitions));
+        Assert.Null(MessageDiagramLayout.FixedBits(new() { Name = "x", Kind = "Repeat", Bits = 8, Count = FormatSchema.MaxRepeat + 1 }, definitions));
     }
 
     [Fact]

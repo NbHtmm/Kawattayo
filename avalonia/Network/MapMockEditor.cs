@@ -33,8 +33,8 @@ internal sealed class MapMockEditor
     private readonly ComboBox _receivePort = new() { PlaceholderText = "対象の受信口" };
     private readonly TextBox _peerAddress = new() { PlaceholderText = "送信元 IP", MinWidth = 120, MaxLength = 64 };
     private readonly TextBox _peerPort = new() { PlaceholderText = "送信元ポート", MinWidth = 100, MaxLength = 5 };
-    private readonly TextBox _pattern = new() { PlaceholderText = "例: 12 34 ??", MaxLength = 3600 };
-    private readonly TextBox _reply = new() { PlaceholderText = "16進の応答データ", MaxLength = 3600 };
+    private readonly TextBox _pattern = new() { PlaceholderText = "例: 12 34 ??", MaxLength = MapMockRules.MaxFrame * 3 };
+    private readonly TextBox _reply = new() { PlaceholderText = "16進の応答データ", MaxLength = MapMockRules.MaxFrame * 3 };
     private readonly TextBox _state = new() { Text = MapMockRules.Initial, MaxLength = 40 };
     private readonly TextBox _next = new() { Text = MapMockRules.Initial, MaxLength = 40 };
     private readonly ListBox _rules = new() { MinHeight = 82, MaxHeight = 145 };
@@ -249,7 +249,7 @@ internal sealed class MapMockEditor
         var port = new TextBox { PlaceholderText = "試験ポート", MinWidth = 88, MaxLength = 5 };
         int size = groups.SelectMany(group => group.Records).FirstOrDefault(example =>
             example.Row.Packet.Protocol == pin.Protocol && Equals(example.Row.Packet.Destination, pin.Endpoint))?.Hex.Length / 2 ?? 0;
-        var frame = new TextBox { PlaceholderText = "TCP 固定長", MinWidth = 90, MaxLength = 4, IsVisible = pin.Protocol == "TCP" };
+        var frame = new TextBox { PlaceholderText = "TCP 固定長", MinWidth = 90, MaxLength = 5, IsVisible = pin.Protocol == "TCP" };
         if (size > 0)
         {
             frame.Text = size.ToString(CultureInfo.InvariantCulture);

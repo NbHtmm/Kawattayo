@@ -11,7 +11,7 @@ namespace TrafficLab
 {
     internal static class Format
     {
-        public const int MaxNodes = 24, MaxLinks = 48, MaxData = 1200;
+        public const int MaxNodes = 24, MaxLinks = 48, MaxData = 16 * 1024;
         public static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         public static string Encode(string value) { return Convert.ToBase64String(Utf8.GetBytes(value)); }
         public static string Decode(string value) { return Utf8.GetString(Convert.FromBase64String(value)); }
@@ -50,7 +50,7 @@ namespace TrafficLab
         public static void CheckTransmission(int interval, string data)
         {
             if (interval < 100 || interval > 60000 || data == null || Utf8.GetByteCount(data) < 1 || Utf8.GetByteCount(data) > MaxData)
-                throw new ArgumentException("送信周期は100～60000 ms、データはUTF-8で1～1200バイトにしてください。");
+                throw new ArgumentException($"送信周期は100～60000 ms、データはUTF-8で1～{MaxData}バイトにしてください。");
         }
     }
 

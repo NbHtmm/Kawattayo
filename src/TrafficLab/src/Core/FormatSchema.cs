@@ -12,7 +12,7 @@ internal sealed record ExpandedFormat(MessageFormat Format, int[] RootRows);
 // A relative length reference belongs to this particular occurrence, not to all copies of a type.
 internal sealed class FormatSchema
 {
-    internal const int MaxDepth = 8, MaxLeaves = 192, MaxRepeat = 64, MaxPathLength = (MaxDepth + 1) * 45 - 1;
+    internal const int MaxDepth = 8, MaxLeaves = 8192, MaxRepeat = 2048, MaxPathLength = (MaxDepth + 1) * (40 + 6 + 1) - 1;
     private readonly Dictionary<string, MessageFormat> definitions = new(StringComparer.Ordinal);
 
     internal FormatSchema(IEnumerable<MessageFormat> items)

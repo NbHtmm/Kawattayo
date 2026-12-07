@@ -483,6 +483,15 @@ internal sealed partial class MessageDefinitionView
             detail += "・バイトの途中から（ビットを詰めて送る）";
         }
         string titleText = piece.Folded > 0 ? $"⋮ {name}：途中の {piece.Folded} 行（{piece.Folded * 4} バイト）を省略" : piece.First ? name : "… " + name;
+        string? foldedRepeat = null;
+        if (field.Kind == "Repeat" && piece.Folded > 0 && bits is > 0)
+        {
+            int elementBits = bits.Value / field.Count;
+            int first = fieldOffset / elementBits + 1;
+            int last = (fieldOffset + piece.Folded * MessageDiagramLayout.RowBits - 1) / elementBits + 1;
+            titleText = $"⋮ {name}（全 {field.Count} 個）";
+            foldedRepeat = $"要素 {first}～{last} の区間を省略（{piece.Folded * 4} バイト）";
+        }
         var content = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(narrow ? 1 : 6, 0, narrow ? 1 : 4, 0),
@@ -505,9 +514,9 @@ internal sealed partial class MessageDefinitionView
             }
             content.Children.Add(DrawRepeatElements(field, piece, fieldOffset, bits, resizable));
         }
-        else if (piece.First && !narrow)
+        else if ((piece.First || foldedRepeat is not null) && !narrow)
         {
-            content.Children.Add(new TextBlock { Text = detail, FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis });
+            content.Children.Add(new TextBlock { Text = foldedRepeat ?? detail, FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis });
         }
         int index = piece.Field;
         var block = new Border
@@ -519,6 +528,7 @@ internal sealed partial class MessageDefinitionView
         string japanese = string.IsNullOrWhiteSpace(field.Names?.Japanese) ? "" : $"（{field.Names.Japanese}）";
         AutomationProperties.SetName(block, "図の項目 " + name + (piece.First ? "" : "（つづき）"));
         ToolTip.SetTip(block, $"{name}{japanese}\n{detail}\n{PositionText(piece, row)}\n"
+            + (foldedRepeat is null ? "" : foldedRepeat + "\n")
             + "ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック／Enter：中身を開く　F2：名前");
         double left = DiagramGutter + piece.Start * _cell;
         double top = _diagramTops[piece.Row] + 2;
@@ -619,6 +629,15 @@ internal sealed partial class MessageDefinitionView
         if (string.IsNullOrEmpty(field.WhenField) && field.Kind == "UInt" && field.Role != "Size")
         {
             entries.Add(("この値で分岐する（値ごとに送る項目を変える）", () => AddBranch(field)));
+        }
+        if (field.Kind == "Repeat" && _diagramLayout!.Pieces.Any(piece => piece.Folded > 0 &&
+            ReferenceEquals(_current!.Fields[piece.Field], field)))
+        {
+            entries.Add(("省略した要素をお試し入力で見る", () =>
+            {
+                _tabs.SelectedItem = _trialTab;
+                ShowPreview();
+            }));
         }
         // 共通型を埋め込む・並べる項目からは、その共通型の定義へ移れるようにする。
         if (field.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(field.Structure))

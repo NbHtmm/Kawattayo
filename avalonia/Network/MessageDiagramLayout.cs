@@ -28,6 +28,7 @@ internal static class MessageDiagramLayout
     internal const int RowBits = 32;
     // 途中の行がこれより多い項目は、途中をまとめて 1 行で表す。
     internal const int FoldAbove = 2;
+    internal const int RepeatFoldCount = 12;
 
     /// @brief 項目の大きさをビット数で返す。可変長・未設定・参照先が不明のときは null。
     internal static int? FixedBits(MessageField field, IReadOnlyDictionary<string, MessageFormat> definitions, int depth = 0)
@@ -50,7 +51,7 @@ internal static class MessageDiagramLayout
                 int? element = string.IsNullOrEmpty(field.Structure)
                     ? (validBits ? field.Bits : null)
                     : StructureBits(field.Structure, definitions, depth);
-                return element * field.Count;
+                return element is > 0 && element <= Format.MaxData * 8 / field.Count ? element * field.Count : null;
             default:
                 return null;
         }
@@ -72,6 +73,7 @@ internal static class MessageDiagramLayout
                 return null;
             }
             total += bits;
+            if (total > Format.MaxData * 8) return null;
         }
         return total;
     }
@@ -229,7 +231,8 @@ internal static class MessageDiagramLayout
             _pieces.Add(new(index, row, column, head, First: true, Last: single));
             _position += head;
             // 途中の行が多い項目は、1 行にたたむ。
-            if (middle > FoldAbove)
+            bool longRepeat = fields[index].Kind == "Repeat" && fields[index].Count >= RepeatFoldCount;
+            if (middle > FoldAbove || (longRepeat && middle > 0))
             {
                 _rows.Add(new(DiagramRowKind.Folded, _position, _relative));
                 _pieces.Add(new(index, _rows.Count - 1, 0, RowBits, First: false, Last: false, Folded: middle));

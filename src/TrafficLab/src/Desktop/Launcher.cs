@@ -396,11 +396,11 @@ namespace TrafficLab
             var interval = new NumericUpDown { Width = 155, Minimum = 100, Maximum = 60000, Value = node.Interval, Increment = 100,
                 AccessibleName = "送信周期 ミリ秒", Enabled = !busy };
             pane.Controls.Add(LabelOf("送信周期 (ms)", 10)); pane.Controls.Add(interval);
-            var data = TextBoxOf(node.Data); data.Multiline = true; data.Height = 70; data.MaxLength = 1200;
+            var data = TextBoxOf(node.Data); data.Multiline = true; data.Height = 70; data.MaxLength = Format.MaxData;
             data.AcceptsReturn = true; data.ScrollBars = ScrollBars.Vertical; data.AccessibleName = "送信データ"; data.ReadOnly = busy;
             pane.Controls.Add(LabelOf("送信データ（UTF-8）", 10)); pane.Controls.Add(data);
             var bytes = LabelOf("", 9); bytes.ForeColor = Graph.Muted;
-            Action count = () => { try { bytes.Text = Format.Utf8.GetByteCount(data.Text) + " / 1200 バイト"; }
+            Action count = () => { try { bytes.Text = $"{Format.Utf8.GetByteCount(data.Text)} / {Format.MaxData} バイト"; }
                                     catch (ArgumentException) { bytes.Text = "入力途中"; } };
             count(); data.TextChanged += (s,e) => count();
             pane.Controls.Add(bytes);
