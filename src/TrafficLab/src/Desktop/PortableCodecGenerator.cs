@@ -28,14 +28,14 @@ internal static class PortableCodecGenerator
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
         {
             Add(zip, "c/protocol_codec.h", (names.HasNames ? "﻿" : "") + Template("protocol_codec.h")
-                .Replace("@MAX_DATA@", Format.Num(Format.MaxData))
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxMessageBytes))
                 .Replace("@MAX_FIELDS@", Format.Num(FormatSchema.MaxLeaves))
                 .Replace("@FORMAT_CONSTANTS@", CConstants(messages))
                 .Replace("@NAMED_TYPES@", names.C()));
             Add(zip, "c/protocol_codec.c", Template("protocol_codec.c").Replace("@FORMAT_TABLE@", CTable(messages)));
             Add(zip, "c/build-windows.cmd", Template("build-windows.cmd").Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Add(zip, "python/protocol_codec.py", Template("protocol_codec.py")
-                .Replace("@MAX_DATA@", Format.Num(Format.MaxData)).Replace("@FORMAT_TABLE@", PythonTable(messages)).Replace("@LIMIT_TABLE@", PythonLimits(messages))
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxMessageBytes)).Replace("@FORMAT_TABLE@", PythonTable(messages)).Replace("@LIMIT_TABLE@", PythonLimits(messages))
                 + names.Python());
             Add(zip, "csharp/ProtocolCodec.g.cs", CodecSourceGenerator.Emit(messages, names));
             Add(zip, "protocol.tlproto.json", ProtocolDocument.Write(definitions));

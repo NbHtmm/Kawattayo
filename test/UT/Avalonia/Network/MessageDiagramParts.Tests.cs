@@ -295,7 +295,7 @@ public sealed class MessageDiagramPartsTests
         Assert.True(MessageDiagramParts.Resize(bytes, 0, None));
         Assert.Equal(1, bytes.Bytes);
         Assert.True(MessageDiagramParts.Resize(bytes, int.MaxValue, None));
-        Assert.Equal(Format.MaxData, bytes.Bytes);
+        Assert.Equal(Format.MaxMessageBytes, bytes.Bytes);
 
         // 繰り返しは、1 回分の大きさで割った回数にする。
         var repeat = new MessageField { Name = "r", Kind = "Repeat", Bits = 12, Count = 2 };

@@ -442,9 +442,11 @@ internal static partial class MessageDesignCheck
                     }
                 }
                 // 長さの項目：1 メッセージの上限より大きな値は使わない。
-                if (lengths.Contains(leaf.Name) && leaf.Bits > 16)
+                int lengthBits = (int)BigInteger.Log2(Format.MaxMessageBytes) + 1;
+                int lengthWidth = (lengthBits + 7) / 8 * 8;
+                if (lengths.Contains(leaf.Name) && leaf.Bits > lengthWidth)
                 {
-                    Add(WideCounter, root, $"長さ{Quote(leaf.Name)}は {leaf.Bits} ビットありますが、1 メッセージは最大 {Format.MaxData} バイトなので、16 ビットで足ります。");
+                    Add(WideCounter, root, $"長さ{Quote(leaf.Name)}は {leaf.Bits} ビットありますが、1 メッセージは最大 {Format.MaxMessageBytes} バイトなので、{lengthWidth} ビットで足ります。");
                 }
                 // 見分けるための値が決まっていない ID。
                 if (!_definition.IsStructure && leaf.Role is "ProtocolId" or "MessageId" && string.IsNullOrWhiteSpace(leaf.Default))

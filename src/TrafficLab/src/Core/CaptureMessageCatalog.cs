@@ -31,7 +31,7 @@ internal sealed partial class CaptureRegistrationJson : JsonSerializerContext;
 public sealed class CaptureMessageCatalog
 {
     public const string Pattern = "*.tlcapture.json";
-    public const int MaxPayloadBytes = Format.MaxData;
+    public const int MaxPayloadBytes = Format.MaxMessageBytes;
     private const int MaxRules = 24;
     private const int MaxFiles = 16;
     private const int MaxBytes = 768 * 1024;

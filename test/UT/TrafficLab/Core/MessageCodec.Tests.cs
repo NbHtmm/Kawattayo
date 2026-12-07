@@ -74,17 +74,91 @@ public sealed class MessageCodecTests
     }
 
     [Fact]
-    public void Encode_IgnoresAValueGivenForTheSizeAndRejectsOneThatDoesNotFit()
+    public void Encode_IgnoresAValueGivenForTheSizeAndRejectsVariableDataThatDoesNotFit()
     {
-        var codec = Codec(Size("size", 2), new() { Name = "pad", Bits = 6 }, new() { Name = "data", Kind = "Hex", Bytes = 4 });
+        var error = Assert.Throws<InvalidDataException>(() =>
+            Codec(Size("size", 2), new() { Name = "pad", Bits = 6 }, new() { Name = "data", Kind = "Hex", Bytes = 4 }));
+        Assert.Contains("5 バイト", error.Message);
+        Assert.Contains("3 ビット以上", error.Message);
+        Assert.Contains("「size」", error.Message);
 
-        // 5 バイトは 2 ビットに入らない。
-        Assert.Throws<InvalidDataException>(() => codec.Encode(new() { ["pad"] = "0", ["data"] = "00000000" }));
+        // 実際に可変データを与えるまでは範囲が決まらない。登録はできるが、全体256バイトは8ビットに入らない。
+        var variable = Codec(Size("size", 8), new() { Name = "len", Bits = 8 }, new() { Name = "data", Kind = "Hex", LengthFrom = "len" });
+        Assert.Equal(255, variable.Encode(new() { ["data"] = new string('0', 253 * 2) }).Length);
+        Assert.Contains("9 ビット以上", Assert.Throws<InvalidDataException>(() =>
+            variable.Encode(new() { ["data"] = new string('0', 254 * 2) })).Message);
+        var tooLong = new byte[256];
+        tooLong[1] = 254;
+        Assert.Contains("9 ビット以上", Assert.Throws<InvalidDataException>(() => Read(variable, tooLong)).Message);
         var small = Codec(Size("size", 8), new() { Name = "x", Bits = 8 });
         Assert.Equal([2, 9], small.Encode(new() { ["size"] = "200", ["x"] = "9" }));
         // 送信値として指定することはできない（照合では指定できる）。
         Assert.Throws<InvalidDataException>(() => small.Normalize(new() { ["size"] = "2" }));
         small.Normalize(new() { ["size"] = "0x02" }, allowLength: true);
+    }
+
+    [Fact]
+    public void Constructor_VerifiesTheWidthUsingBodyScopeAndWordUnits()
+    {
+        var largeBody = new MessageField { Name = "body", Kind = "Hex", Bytes = 510 };
+        var codec = Codec(new() { Name = "prefix", Bits = 8 }, Size("words", 8, body: true, unit: 2), largeBody);
+        byte[] data = codec.Encode(new() { ["prefix"] = "0", ["body"] = new string('0', 1020) });
+        Assert.Equal(512, data.Length);
+        Assert.Equal(255, data[1]);
+        Assert.Throws<InvalidDataException>(() =>
+            Codec(new() { Name = "prefix", Bits = 8 }, Size("words", 8, unit: 2), largeBody));
+        largeBody.Bytes = 512;
+        Assert.Contains("9 ビット以上", Assert.Throws<InvalidDataException>(() =>
+            Codec(Size("words", 8, body: true, unit: 2), largeBody)).Message);
+    }
+
+    [Fact]
+    public void Constructor_FindsOverflowInAReachableBranchAndVariableRepeat()
+    {
+        var kind = new MessageField { Name = "kind", Bits = 8 };
+        var branchSize = Size("size", 8);
+        branchSize.WhenField = "kind";
+        branchSize.WhenEquals = "1";
+        var branch = new MessageField { Name = "body", Kind = "Hex", Bytes = 254, WhenField = "kind", WhenEquals = "2" };
+        // 大きい分岐でサイズ欄を送らないなら幅を調べない。
+        _ = Codec(kind, branchSize, branch);
+        branch.WhenEquals = "1";
+        Assert.Throws<InvalidDataException>(() => Codec(kind, branchSize, branch));
+
+        var repeat = new MessageField { Name = "items", Kind = "Repeat", Bits = 8, CountFrom = "n", MaxCount = 254 };
+        var counter = new MessageField { Name = "n", Bits = 8 };
+        Assert.Contains("256 バイト", Assert.Throws<InvalidDataException>(() => Codec(Size("size", 8), counter, repeat)).Message);
+        repeat.MaxCount = 253;
+        _ = Codec(Size("size", 8), counter, repeat);
+    }
+
+    [Fact]
+    public void Constructor_RejectsExcessiveLayoutWorkWithoutRejectingALargeFixedFrame()
+    {
+        var fixedRows = Enumerable.Range(0, 17).Select(i =>
+            new MessageField { Name = $"fixed_{i}", Kind = "Repeat", Bits = 8, Count = FormatSchema.MaxRepeat }).ToArray();
+        Assert.True(Codec(fixedRows).Fields.Count > 8192);
+        MessageField[] counted = [.. fixedRows, new() { Name = "n", Bits = 16 },
+            new() { Name = "varying", Kind = "Repeat", Bits = 8, CountFrom = "n", MaxCount = 2047 }];
+        Assert.Contains("2048 通りの条件", Assert.Throws<InvalidDataException>(() => Codec(counted)).Message);
+    }
+
+    [Fact]
+    public void Codec_UsesTheLargeCeilingAndWorksWithoutASizeField()
+    {
+        int length = Format.MaxMessageBytes;
+        var codec = Codec(new MessageField { Name = "payload", Kind = "Hex", Bytes = length });
+        var data = new byte[length];
+        data[^1] = 0xA5;
+        var decoded = Read(codec, data);
+        Assert.EndsWith("A5", decoded.Values["payload"]);
+        Assert.Equal(data, codec.Encode(decoded.Values));
+        Assert.Throws<EndOfStreamException>(() => Read(codec, data[..^1]));
+
+        var variable = Codec(new() { Name = "len", Bits = 24 }, new() { Name = "payload", Kind = "Hex", LengthFrom = "len" });
+        Assert.Throws<InvalidDataException>(() => variable.Encode(decoded.Values));
+        byte[] lengthPrefix = [(byte)(length >> 16), (byte)(length >> 8), (byte)length];
+        Assert.Throws<InvalidDataException>(() => Read(variable, lengthPrefix));
     }
 
     [Fact]
@@ -117,7 +191,7 @@ public sealed class MessageCodecTests
 
         Assert.Contains("バイトの区切りで終わっていません（あと 7 ビット）", error.Message);
         // 大きさが範囲を外れる形は、別の理由として伝える。
-        Assert.Contains("固定部分が1～", Assert.Throws<InvalidDataException>(() => Codec(new() { Name = "a", Kind = "Hex", Bytes = Format.MaxData }, new() { Name = "b", Kind = "Hex", Bytes = 1 })).Message);
+        Assert.Contains("固定部分が1～", Assert.Throws<InvalidDataException>(() => Codec(new() { Name = "a", Kind = "Hex", Bytes = Format.MaxMessageBytes }, new() { Name = "b", Kind = "Hex", Bytes = 1 })).Message);
     }
 
     [Fact]

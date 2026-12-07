@@ -17,7 +17,7 @@ internal sealed class MessageBuilder : Form
     private readonly ComboBox formatList = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, AccessibleName = "形式" };
     private readonly DataGridView grid = ScenarioEditor.Grid();
     private readonly TextBox hex = new() { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical,
-        MaxLength = Format.MaxData * 4, Font = new Font("Consolas", 11), AccessibleName = "16進データ" };
+        MaxLength = Format.MaxMessageBytes * 4, Font = new Font("Consolas", 11), AccessibleName = "16進データ" };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Button use = new() { AutoSize = true, Text = "反映する" };
     private readonly Button copy = new() { AutoSize = true, Text = "16進をコピー" };
@@ -241,8 +241,8 @@ internal sealed class MessageBuilder : Form
         {
             string compact = new(hex.Text.Where(c => !char.IsWhiteSpace(c)).ToArray());
             var data = Convert.FromHexString(compact);
-            if (data.Length == 0 || data.Length > Format.MaxData)
-                throw new InvalidDataException($"1～{Format.MaxData} バイトの16進データを入力してください。");
+            if (data.Length == 0 || data.Length > Format.MaxMessageBytes)
+                throw new InvalidDataException($"1～{Format.MaxMessageBytes} バイトの16進データを入力してください。");
             var decoded = codec.Read(new MemoryStream(data, writable: false), datagram: true);
             applying = true;
             try

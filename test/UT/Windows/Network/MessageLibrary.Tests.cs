@@ -29,12 +29,14 @@ public sealed class MessageLibraryTests
     [Fact]
     public void Validate_ReportsDefinitionForExpansionLimitAndOtherIndependentErrors()
     {
-        var tooMany = new MessageFormat { Name = "tooMany", Fields = Enumerable.Range(0, 5)
-            .Select(i => new MessageField { Name = "r" + i, Kind = "Repeat", Bits = 8, Count = 2048 }).ToList() };
+        var largeBlock = new MessageFormat { Name = "largeBlock", IsStructure = true, Fields =
+            [new() { Name = "items", Kind = "Repeat", Bits = 8, Count = FormatSchema.MaxRepeat }] };
+        var tooMany = new MessageFormat { Name = "tooMany", Fields =
+            [new() { Name = "blocks", Kind = "Repeat", Structure = largeBlock.Name, Count = FormatSchema.MaxLeaves / FormatSchema.MaxRepeat + 1 }] };
         var other = new MessageFormat { Name = "other", Fields = [new() { Name = "value", Bits = 3 }] };
         var wrongRule = Message("wrongRule");
         var good = Message("good");
-        var library = new MessageLibrary([Header(), tooMany, other, wrongRule, good],
+        var library = new MessageLibrary([Header(), largeBlock, tooMany, other, wrongRule, good],
             [new("wrongRule", "UDP", 7000, "GG")]);
         var issues = new Dictionary<MessageFormat, string>();
         library.Validate((item, reason) => issues.Add(item, reason));

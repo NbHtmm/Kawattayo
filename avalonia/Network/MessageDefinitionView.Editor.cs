@@ -28,7 +28,7 @@ internal sealed partial class MessageDefinitionView
             Detail = detail;
             // 幅を決めている入力欄は、文字サイズの設定に合わせて広げる（文字が欄からはみ出さないように）。
             Element.MinWidth = Length.MinWidth = 110 * scale;
-            Size.Width = 56 * scale;
+            Size.Width = 80 * scale;
             Structure.MinWidth = 200 * scale;
             CountMode.MinWidth = 130 * scale;
             Count.Width = 64 * scale;
@@ -55,7 +55,7 @@ internal sealed partial class MessageDefinitionView
         internal TextBlock ElementLabel { get; } = Label("1 回分");
         internal ComboBox Element { get; } = new();
         internal ComboBox Length { get; } = new();
-        internal TextBox Size { get; } = new() { MaxLength = 5 };
+        internal TextBox Size { get; } = new();
         internal TextBlock Unit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
         internal ComboBox Structure { get; } = new();
         internal ComboBox CountMode { get; } = new();

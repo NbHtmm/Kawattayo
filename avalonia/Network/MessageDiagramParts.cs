@@ -347,7 +347,7 @@ internal static class MessageDiagramParts
             }
             default:
             {
-                int next = Math.Clamp((int)Math.Round(bits / 8.0, MidpointRounding.AwayFromZero), 1, Format.MaxData);
+                int next = Math.Clamp((int)Math.Round(bits / 8.0, MidpointRounding.AwayFromZero), 1, Format.MaxMessageBytes);
                 bool changed = field.Bytes != next;
                 field.Bytes = next;
                 return changed;

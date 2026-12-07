@@ -60,7 +60,7 @@ internal sealed partial class MessageDefinitionView
     private readonly TextBlock _stripInfo = new() { Opacity = 0.8, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox _stripName = new() { Width = 150, MaxLength = 40 };
     private readonly TextBox _stripJapanese = new() { Width = 150, MaxLength = 120, PlaceholderText = "任意" };
-    private readonly TextBox _stripSize = new() { Width = 64, MaxLength = 5 };
+    private readonly TextBox _stripSize = new() { Width = 80 };
     private readonly TextBlock _stripSizeLabel = Label("大きさ"), _stripUnit = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly CheckBox _stripHeader = new() { Content = "ヘッダ" }, _stripLittle = new() { Content = "LE" };
     private readonly Dictionary<MessageField, List<Border>> _diagramBlocks = [];

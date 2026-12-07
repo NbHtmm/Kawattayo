@@ -65,7 +65,7 @@ internal static class CodecSourceGenerator
     public static IReadOnlyDictionary<string, string> Decode(string format, byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        if (bytes.Length < 1 || bytes.Length > Format.MaxData)
+        if (bytes.Length < 1 || bytes.Length > Format.MaxMessageBytes)
             throw new InvalidDataException("Invalid message length.");
         using var stream = new MemoryStream(bytes, writable: false);
         return Get(format).Read(stream, datagram: true).Values;
@@ -116,7 +116,7 @@ internal static class CodecSourceGenerator
 
     private static class Format
     {
-        internal const int MaxData = {{Format.Num(Format.MaxData)}};
+        internal const int MaxMessageBytes = {{Format.Num(Format.MaxMessageBytes)}};
         internal static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     }
 

@@ -15,6 +15,7 @@ For TCP use ReadFrame, read_frame, or buffer data with tl_decode_prefix until on
   little-endian magnitude bytes for UInt regardless of wire endianness; Text is UTF-8, Hex is raw bytes.
   tl_u64_bytes and tl_bytes_u64 handle small integers. tl_format provides field metadata.
   Keep the header and library from the same export: integer IDs are assigned by declaration order.
+  Allocate large wire buffers, decoded storage, and field or message arrays on the heap (or in static storage), not on a thread stack.
 
 With named metadata, the export also contains nested named structs/classes and encode/decode helpers.
 Example: C/C++ tl_msg_StatusReport, C# ProtocolMessages.StatusReport, Python StatusReport.

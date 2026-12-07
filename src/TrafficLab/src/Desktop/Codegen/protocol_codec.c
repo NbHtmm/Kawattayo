@@ -1,4 +1,5 @@
 #include "protocol_codec.h"
+#include <stdlib.h>
 #include <string.h>
 
 @FORMAT_TABLE@
@@ -99,14 +100,10 @@ static int enabled(const tl_field_info *field, const tl_bytes *values)
     return 1;
 }
 
-tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
-                    uint8_t *wire, size_t capacity, size_t *written)
+static tl_status encode_frame(const tl_format_info *format, const tl_bytes *values, size_t count,
+                              uint8_t *frame, size_t capacity, size_t *written)
 {
-    const tl_format_info *format = tl_format(id);
-    uint8_t frame[TL_MAX_WIRE_BYTES] = {0};
     size_t i, j, pos = 0;
-    if (!format || !values || !wire || !written || count != format->field_count) return TL_ARGUMENT;
-    *written = 0;
     for (i = 0; i < count; ++i) {
         const tl_field_info *f = &format->fields[i];
         uint8_t automatic[8];
@@ -123,6 +120,7 @@ tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
         if (f->kind == TL_UINT) {
             if (f->width > TL_MAX_WIRE_BYTES * 8u - pos || !fits_unsigned(v, f->width) ||
                 !within_limit(v, f->repeat_limit)) return TL_VALUE;
+            if (f->width > capacity * 8u - pos) return TL_CAPACITY;
             for (j = 0; j < f->width; ++j, ++pos) {
                 size_t k = magnitude_bit(f, j);
                 if (k / 8 < v.size && (v.data[k / 8] & (1u << (k % 8))))
@@ -131,14 +129,30 @@ tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
         } else {
             if ((f->length_from < 0 && v.size != f->width) || v.size > TL_MAX_WIRE_BYTES - pos / 8 ||
                 (f->kind == TL_TEXT && !valid_utf8(v.data, v.size))) return TL_VALUE;
+            if (v.size > capacity - pos / 8) return TL_CAPACITY;
             if (v.size) memcpy(frame + pos / 8, v.data, v.size);
             pos += v.size * 8;
         }
     }
-    if (pos / 8 > capacity) return TL_CAPACITY;
-    memcpy(wire, frame, pos / 8);
     *written = pos / 8;
     return TL_OK;
+}
+
+tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
+                    uint8_t *wire, size_t capacity, size_t *written)
+{
+    const tl_format_info *format = tl_format(id);
+    if (!format || !values || !wire || !written || count != format->field_count) return TL_ARGUMENT;
+    *written = 0;
+    size_t limit = capacity < TL_MAX_WIRE_BYTES ? capacity : TL_MAX_WIRE_BYTES;
+    if (limit == 0) return TL_CAPACITY;
+    /* Keep large messages off the stack and publish output only on success. */
+    uint8_t *frame = calloc(limit, 1);
+    if (!frame) return TL_CAPACITY;
+    tl_status status = encode_frame(format, values, count, frame, limit, written);
+    if (status == TL_OK) memcpy(wire, frame, *written);
+    free(frame);
+    return status;
 }
 
 tl_status tl_decode_prefix(size_t id, const uint8_t *wire, size_t size,

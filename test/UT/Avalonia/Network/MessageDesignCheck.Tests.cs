@@ -155,7 +155,7 @@ public sealed class MessageDesignCheckTests
         var tooWide = Check(wide).Where(finding => finding.Code == "MD205").ToArray();
         Assert.Equal(["count", "len"], tooWide.Select(finding => finding.Field));
         Assert.Contains("8 ビットで足ります", tooWide[0].Text);
-        Assert.Contains("16 ビットで足ります", tooWide[1].Text);
+        Assert.Contains("24 ビットで足ります", tooWide[1].Text);
     }
 
     [Fact]

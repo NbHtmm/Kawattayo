@@ -12,7 +12,9 @@ internal sealed record ExpandedFormat(MessageFormat Format, int[] RootRows);
 // A relative length reference belongs to this particular occurrence, not to all copies of a type.
 internal sealed class FormatSchema
 {
-    internal const int MaxDepth = 8, MaxLeaves = 8192, MaxRepeat = 2048, MaxPathLength = (MaxDepth + 1) * (40 + 6 + 1) - 1;
+    internal const int MaxDepth = 8, MaxLeaves = 128 * 1024, MaxRepeat = 2048, MaxPathLength = (MaxDepth + 1) * (40 + 6 + 1) - 1;
+    // 一括読み込み・生成で保持する展開済みの定義は、1定義あたりとは別の予算で抑える。
+    internal const int MaxRetainedLeaves = 4 * MaxLeaves;
     private readonly Dictionary<string, MessageFormat> definitions = new(StringComparer.Ordinal);
 
     internal FormatSchema(IEnumerable<MessageFormat> items)
@@ -29,6 +31,7 @@ internal sealed class FormatSchema
         ProtocolNames.Validate(format.Names, format.Name);
         var result = new MessageFormat { Name = format.Name, Names = format.Names };
         var rows = new List<int>();
+        var leavesByPath = new Dictionary<string, MessageField>(StringComparer.Ordinal);
         var active = new HashSet<string>(StringComparer.Ordinal);
         // 埋め込み先で決めた値。キーは展開後の項目名。外側の定義で決めた値を優先する。
         var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -107,7 +110,7 @@ internal sealed class FormatSchema
                             selectors.Contains(field.LengthFrom) || counters.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
                             (length.WhenField ?? "") != (field.WhenField ?? "") ||
                             (length.WhenEquals ?? "") != (field.WhenEquals ?? "")
-                        : field.Bytes is < 1 or > Format.MaxData),
+                        : field.Bytes is < 1 or > Format.MaxMessageBytes),
                     _ => true
                 }) throw new InvalidDataException($"フィールド「{path}」の型・幅・長さ参照を確認してください。");
                 bool size = field.Role == "Size";
@@ -139,6 +142,8 @@ internal sealed class FormatSchema
         {
             if (result.Fields.Count >= MaxLeaves)
                 throw new InvalidDataException($"展開後の項目は最大 {MaxLeaves} 件です。");
+            if (!leavesByPath.TryAdd(leaf.Name, leaf))
+                throw new InvalidDataException($"「{format.Name}」の展開後に同じ名前「{leaf.Name}」の項目があります。");
             result.Fields.Add(leaf);
             rows.Add(row);
         }
@@ -153,7 +158,7 @@ internal sealed class FormatSchema
                 (counted ? field.Count != 0 || field.MaxCount is < 1 or > MaxRepeat : field.Count is < 1 or > MaxRepeat || field.MaxCount != 0))
                 throw new InvalidDataException($"「{path}」の回数は 1～{MaxRepeat} 回の固定値か、先行する数値項目と最大回数で指定してください。");
             MessageField counter = null;
-            if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || selectors.Contains(field.CountFrom) ||
+            if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || counter.Kind != "UInt" || selectors.Contains(field.CountFrom) ||
                 usedLengths.Contains(field.CountFrom) || !counters.Add(field.CountFrom) ||
                 (counter.WhenField ?? "") != (field.WhenField ?? "") || (counter.WhenEquals ?? "") != (field.WhenEquals ?? "")))
                 throw new InvalidDataException($"「{path}」の回数には、同じ構造内の先行する数値項目を1つの繰り返しにだけ指定してください。");
@@ -167,7 +172,7 @@ internal sealed class FormatSchema
             // 回数の項目には上限を持たせ、範囲外の値で要素の位置がずれないようにする。
             if (counted)
             {
-                result.Fields.First(leaf => leaf.Name == countPath).RepeatLimit = count;
+                leavesByPath[countPath].RepeatLimit = count;
             }
             var nested = embedded ? Nested(field, path) : null;
             for (int index = 0; index < count; index++)
@@ -189,17 +194,13 @@ internal sealed class FormatSchema
         if (unused != null)
             throw new InvalidDataException($"メッセージごとの値「{unused}」に当たる項目が、埋め込んだ共通型にありません。");
         // メッセージサイズが数え始める位置を決める。ヘッダを含めないときは、その項目を含む最上位の項目より後ろから数える。
-        for (int i = 0; i < result.Fields.Count; i++)
+        int rowEnd = rows.Count;
+        for (int i = rowEnd - 1; i >= 0; i--)
         {
+            if (i + 1 < rows.Count && rows[i + 1] != rows[i]) rowEnd = i + 1;
             var leaf = result.Fields[i];
-            if (leaf.Role != "Size") continue;
-            int start = 0;
-            if (leaf.SizeBody)
-                for (start = i + 1; start < rows.Count && rows[start] == rows[i]; start++) { }
-            leaf.SizeStart = start;
+            if (leaf.Role == "Size") leaf.SizeStart = leaf.SizeBody ? rowEnd : 0;
         }
-        if (result.Fields.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() != result.Fields.Count)
-            throw new InvalidDataException($"「{format.Name}」の展開後に同じ名前の項目があります。");
         return new(result, rows.ToArray());
     }
 
@@ -220,9 +221,9 @@ internal sealed class FormatSchema
         bool valid = field.Kind switch {
             "UInt" => TryInteger(field, value),
             "Hex" => value.Length % 2 == 0 && value.All(Uri.IsHexDigit) &&
-                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxData),
+                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxMessageBytes),
             "Text" => !value.Any(char.IsControl) &&
-                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxData),
+                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxMessageBytes),
             _ => false
         };
         if (!valid) throw new InvalidDataException($"「{path}」の初期値が項目の種類・大きさに合いません。");

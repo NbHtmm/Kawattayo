@@ -39,7 +39,7 @@ internal static class MessageDiagramLayout
             case "UInt":
                 return validBits ? field.Bits : null;
             case "Hex" or "Text":
-                return string.IsNullOrEmpty(field.LengthFrom) && field.Bytes is >= 1 and <= Format.MaxData ? field.Bytes * 8 : null;
+                return string.IsNullOrEmpty(field.LengthFrom) && field.Bytes is >= 1 and <= Format.MaxMessageBytes ? field.Bytes * 8 : null;
             case "Struct":
                 return StructureBits(field.Structure, definitions, depth);
             case "Repeat":
@@ -51,7 +51,7 @@ internal static class MessageDiagramLayout
                 int? element = string.IsNullOrEmpty(field.Structure)
                     ? (validBits ? field.Bits : null)
                     : StructureBits(field.Structure, definitions, depth);
-                return element is > 0 && element <= Format.MaxData * 8 / field.Count ? element * field.Count : null;
+                return element is > 0 && element <= Format.MaxMessageBytes * 8 / field.Count ? element * field.Count : null;
             default:
                 return null;
         }
@@ -73,7 +73,7 @@ internal static class MessageDiagramLayout
                 return null;
             }
             total += bits;
-            if (total > Format.MaxData * 8) return null;
+            if (total > Format.MaxMessageBytes * 8) return null;
         }
         return total;
     }

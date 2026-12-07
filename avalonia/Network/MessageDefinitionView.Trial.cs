@@ -185,7 +185,7 @@ internal sealed partial class MessageDefinitionView
             var box = new TextBox
             {
                 Text = isAutomatic ? "" : _trialValues.GetValueOrDefault(field.Name) ?? FormatSample.InitialValue(field).TrimEnd(),
-                IsReadOnly = isAutomatic, MaxLength = Format.MaxData * 2, Width = 260, HorizontalAlignment = HorizontalAlignment.Left
+                IsReadOnly = isAutomatic, MaxLength = Format.MaxMessageBytes * 2, Width = 260, HorizontalAlignment = HorizontalAlignment.Left
             };
             AutomationProperties.SetName(box, "お試し " + field.Name);
             // お試しの値は定義に含めないため、欄の中の取り消しに任せる。

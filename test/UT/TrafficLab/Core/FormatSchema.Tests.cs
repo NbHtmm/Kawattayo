@@ -23,6 +23,35 @@ public sealed class FormatSchemaTests
     };
 
     [Fact]
+    public void Expand_LargeFixedRepeatUsesTheNewPerMessageBudget()
+    {
+        var block = new MessageFormat
+        {
+            Name = "block", IsStructure = true,
+            Fields = [new() { Name = "samples", Kind = "Repeat", Count = FormatSchema.MaxRepeat, Bits = 8 }]
+        };
+        var message = new MessageFormat
+        {
+            Name = "large",
+            Fields = [new() { Name = "blocks", Kind = "Repeat", Count = 64, Structure = block.Name }]
+        };
+        var schema = new FormatSchema([block, message]);
+
+        var expanded = schema.Expand(message).Format;
+        Assert.Equal(131_072, expanded.Fields.Count);
+        Assert.Equal("blocks[63].samples[2047]", expanded.Fields[^1].Name);
+        var codec = new MessageCodec(expanded);
+        var input = expanded.Fields.ToDictionary(field => field.Name, field => "0");
+        input[expanded.Fields[^1].Name] = "255";
+        byte[] data = codec.Encode(input);
+        Assert.Equal(131_072, data.Length);
+        Assert.Equal("255", codec.Read(new MemoryStream(data), datagram: true).Values[expanded.Fields[^1].Name]);
+
+        message.Fields.Add(Number("extra"));
+        Assert.Contains("131072", Assert.Throws<InvalidDataException>(() => schema.Expand(message)).Message);
+    }
+
+    [Fact]
     public void Expand_UsesTheValuesOfEachMessageForTheSharedHeader()
     {
         var header = Header();

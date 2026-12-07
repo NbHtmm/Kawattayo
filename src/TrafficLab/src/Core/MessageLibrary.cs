@@ -128,13 +128,21 @@ public sealed class MessageLibrary
 
         var schema = new FormatSchema(byName.Values);
         var messages = new Dictionary<string, MessageFormat>(StringComparer.Ordinal);
+        var ruleTargets = Rules.Take(MaxRules).Select(rule => rule?.Message).ToHashSet(StringComparer.Ordinal);
+        int retainedLeaves = 0;
         foreach (var item in byName.Values)
         {
             if (duplicate.Contains(item.Name)) continue;
             try
             {
                 var expanded = ProtocolDocument.ResolveDefinition(schema, item, out _);
-                if (!item.IsStructure) messages.Add(item.Name, expanded);
+                if (!item.IsStructure && ruleTargets.Contains(item.Name))
+                {
+                    if (expanded.Fields.Count > FormatSchema.MaxRetainedLeaves - retainedLeaves)
+                        throw new InvalidDataException($"照合対象の展開後の項目は合計 {FormatSchema.MaxRetainedLeaves} 件までです。");
+                    messages.Add(item.Name, expanded);
+                    retainedLeaves += expanded.Fields.Count;
+                }
             }
             catch (Exception error) when (error is InvalidDataException or ArgumentException or FormatException or OverflowException)
             {

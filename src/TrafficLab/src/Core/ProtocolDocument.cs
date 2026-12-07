@@ -108,11 +108,18 @@ internal sealed class ProtocolDocument
             throw new InvalidDataException($"メッセージと共通型の合計は 1～{maxDefinitions} 件です。");
         var schema = new FormatSchema(definitions);
         var messages = new List<MessageFormat>();
+        int retainedLeaves = 0;
         foreach (var item in definitions)
         {
             var expanded = ResolveDefinition(schema, item, out bool usesUnalignedBytes);
             unaligned |= usesUnalignedBytes;
-            if (!item.IsStructure) messages.Add(expanded);
+            if (!item.IsStructure)
+            {
+                retainedLeaves += expanded.Fields.Count;
+                if (retainedLeaves > FormatSchema.MaxRetainedLeaves)
+                    throw new InvalidDataException($"一括処理するメッセージの展開後の項目は合計 {FormatSchema.MaxRetainedLeaves} 件までです。");
+                messages.Add(expanded);
+            }
         }
         if (messages.Count == 0) throw new InvalidDataException("メッセージ形式が1件以上必要です。");
         return messages.ToArray();
