@@ -17,6 +17,9 @@ public sealed class MessageField
     public int Bits { get; set; } = 8;
     public int Bytes { get; set; }
     public string LengthFrom { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? MinBytes { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string TerminatorHex { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AlignmentBytes { get; set; }
     // バイト列・文字列の長さを先行項目で決めるときの、1項目あたりの上限。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? MaxBytes { get; set; }
     public bool LittleEndian { get; set; }

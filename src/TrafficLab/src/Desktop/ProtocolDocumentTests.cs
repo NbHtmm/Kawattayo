@@ -55,6 +55,17 @@ internal static class ProtocolDocumentTests
         sample.First(item => !item.IsStructure).Fields[0].IsHeader = true;
         editor.LoadFormats(sample);
         Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(sample), "editor round trip with header");
+
+        var layoutOptions = new List<MessageFormat> { new() { Name = "layout", Fields = [
+            new() { Name = "tag" },
+            new() { Name = "align", Kind = "Padding", AlignmentBytes = 2 },
+            new() { Name = "text", Kind = "Text", TerminatorHex = "00", MinBytes = 1, MaxBytes = 6 },
+            new() { Name = "length" },
+            new() { Name = "data", Kind = "Hex", LengthFrom = "length", MinBytes = 1, MaxBytes = 8 }
+        ] } };
+        editor.LoadFormats(layoutOptions);
+        Expect(ProtocolDocument.Write(editor.Snapshot()) == ProtocolDocument.Write(layoutOptions),
+            "editor round trip retains padding, terminator and byte constraints");
     }
 
     private static void Reject(string json)

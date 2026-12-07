@@ -15,6 +15,7 @@ internal sealed class FormatDesigner : UserControl
         LengthColumn = 5, EndianColumn = 6, PositionColumn = 7, SampleColumn = 8, SharedColumn = 9, WhenFieldColumn = 10, WhenEqualsColumn = 11, ReviewColumn = 12, HeaderColumn = 13;
     private readonly DataGridView fields = ScenarioEditor.Grid();
     private readonly FormatPreviewPanel preview = new();
+    private readonly Label layoutHelp = new() { Dock = DockStyle.Fill, ForeColor = Graph.Ink };
     private readonly TranslationReview translationReview = new();
     private readonly Dictionary<string, ProtocolNames> typeNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> wireLimits = new(StringComparer.Ordinal);
@@ -45,8 +46,8 @@ internal sealed class FormatDesigner : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(previewHeight);
         Controls.Add(layout);
-        layout.Controls.Add(new Label { Dock = DockStyle.Fill, ForeColor = Graph.Ink,
-            Text = (readOnly ? "表示のみです（編集はできません）。" : "セルを直接編集できます。") + "同じ形式名の行を上から順に送受信します。\nStruct の参照先には「共通型」にチェックした形式名を指定します。可変長には先行する UInt の項目名を指定します。" }, 0, 0);
+        SetLayoutHelp(hasLayoutOptions: false);
+        layout.Controls.Add(layoutHelp, 0, 0);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         void AddAction(string label, Action action, bool availableWhenRunning = false)
@@ -71,7 +72,7 @@ internal sealed class FormatDesigner : UserControl
         AddColumn("形式名", 102);
         AddColumn("フィールド名", 115);
         fields.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "型", Width = 64,
-            DataSource = new[] { "UInt", "Hex", "Text", "Struct", "Repeat" }, DisplayStyle = DataGridViewComboBoxDisplayStyle.Nothing });
+            DataSource = new[] { "UInt", "Hex", "Text", "Struct", "Repeat", "Padding" }, DisplayStyle = DataGridViewComboBoxDisplayStyle.Nothing });
         AddColumn("幅 (bit)", 64);
         AddColumn("固定長 (B)", 76);
         AddColumn("参照先", 89);
@@ -185,6 +186,15 @@ internal sealed class FormatDesigner : UserControl
         };
     }
 
+    private void SetLayoutHelp(bool hasLayoutOptions)
+    {
+        string state = readOnly ? "表示のみです（編集はできません）。" : "セルを直接編集できます。";
+        layoutHelp.Text = state + "同じ形式名の行を上から順に送受信します。\n" +
+            (hasLayoutOptions
+                ? "パディング・終端・最小長の設定値は保持します。設定の変更は「かわったよ」のメッセージ定義で行ってください。"
+                : "Struct の参照先には「共通型」にチェックした形式名を指定します。可変長には先行する UInt の項目名を指定します。");
+    }
+
     private void AddColumn(string title, int width, bool locked = false) =>
         fields.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = title, Width = width,
             ReadOnly = locked, SortMode = DataGridViewColumnSortMode.NotSortable });
@@ -198,7 +208,7 @@ internal sealed class FormatDesigner : UserControl
         throw new InvalidDataException($"{row.Index + 1} 行目の「{row.Cells[column].OwningColumn.HeaderText}」には整数を指定してください。");
     }
 
-    // この表に列のない値（繰り返しの回数・初期値・可変長上限）は読み込み時の値を引き継ぐ。
+    // この表に列のない値（繰り返し・初期値・可変長制約・終端・パディング）は読み込み時の値を引き継ぐ。
     // 編集はメッセージ定義の画面で行う。
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridViewRow, MessageField> loadedFields = new();
 
@@ -208,8 +218,16 @@ internal sealed class FormatDesigner : UserControl
         if (loadedFields.TryGetValue(row, out var loaded))
         {
             field.Default = loaded.Default;
-            if (field.Kind is "Hex" or "Text" && !string.IsNullOrEmpty(field.LengthFrom))
-                field.MaxBytes = loaded.MaxBytes;
+            if (field.Kind is "Hex" or "Text")
+            {
+                field.TerminatorHex = loaded.TerminatorHex;
+                if (!string.IsNullOrEmpty(field.LengthFrom) || field.TerminatorHex is not null)
+                {
+                    field.MinBytes = loaded.MinBytes;
+                    field.MaxBytes = loaded.MaxBytes;
+                }
+            }
+            if (field.Kind == "Padding") field.AlignmentBytes = loaded.AlignmentBytes;
             if (field.Kind == "Repeat") { field.Count = loaded.Count; field.CountFrom = loaded.CountFrom; field.MaxCount = loaded.MaxCount; }
         }
         return field;
@@ -259,6 +277,9 @@ internal sealed class FormatDesigner : UserControl
 
     internal void LoadFormats(IEnumerable<MessageFormat> formats)
     {
+        var definitions = formats.ToList();
+        SetLayoutHelp(definitions.SelectMany(format => format.Fields)
+            .Any(field => field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue));
         updating = true;
         try
         {
@@ -267,7 +288,7 @@ internal sealed class FormatDesigner : UserControl
             fields.Rows.Clear();
             typeNames.Clear();
             wireLimits.Clear();
-            foreach (var format in formats)
+            foreach (var format in definitions)
             {
                 if (format.Names != null) typeNames[format.Name] = format.Names;
                 if (format.MaxWireBytes.HasValue) wireLimits[format.Name] = format.MaxWireBytes.Value;
@@ -278,6 +299,13 @@ internal sealed class FormatDesigner : UserControl
                         null, null, format.IsStructure, field.WhenField, field.WhenEquals, null, field.IsHeader);
                     fields.Rows[index].Tag = field.Names;
                     loadedFields.AddOrUpdate(fields.Rows[index], field);
+                    // The grid cannot set these extra parameters; keep their source kind and length mode intact.
+                    if (field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue)
+                    {
+                        var cells = fields.Rows[index].Cells;
+                        foreach (int column in new[] { KindColumn, BitsColumn, BytesColumn, LengthColumn, EndianColumn })
+                            cells[column].ReadOnly = true;
+                    }
                 }
             }
             if (fields.Rows.Count > 0) fields.CurrentCell = fields.Rows[0].Cells[NameColumn];
@@ -387,6 +415,13 @@ internal sealed class FormatDesigner : UserControl
             for (int i = 0; i < fields.Columns.Count; i++)
                 (selected.Cells[i].Value, other.Cells[i].Value) = (other.Cells[i].Value, selected.Cells[i].Value);
             (selected.Tag, other.Tag) = (other.Tag, selected.Tag);
+            // Metadata and edit restrictions belong to the logical field, not to its row index.
+            loadedFields.TryGetValue(selected, out var selectedField);
+            loadedFields.TryGetValue(other, out var otherField);
+            if (otherField is null) loadedFields.Remove(selected); else loadedFields.AddOrUpdate(selected, otherField);
+            if (selectedField is null) loadedFields.Remove(other); else loadedFields.AddOrUpdate(other, selectedField);
+            foreach (int i in new[] { KindColumn, BitsColumn, BytesColumn, LengthColumn, EndianColumn })
+                (selected.Cells[i].ReadOnly, other.Cells[i].ReadOnly) = (other.Cells[i].ReadOnly, selected.Cells[i].ReadOnly);
             (selected.Cells[NameColumn].Tag, other.Cells[NameColumn].Tag) =
                 (other.Cells[NameColumn].Tag, selected.Cells[NameColumn].Tag);
             fields.CurrentCell = other.Cells[column];

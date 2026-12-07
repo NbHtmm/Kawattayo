@@ -32,7 +32,9 @@ internal sealed partial class MessageDefinitionView
             Structure.MinWidth = 200 * scale;
             CountMode.MinWidth = 130 * scale;
             Count.Width = 64 * scale;
-            MaxByteCount.Width = 126 * scale;
+            MaxByteCount.Width = MinByteCount.Width = 120 * scale;
+            Terminator.Width = 120 * scale;
+            Alignment.MinWidth = 112 * scale;
             SizeScope.MinWidth = 150 * scale;
             SizeUnit.MinWidth = 118 * scale;
             SizeLine = Line(ElementLabel, Element, Length, Size, Unit, Structure);
@@ -41,10 +43,12 @@ internal sealed partial class MessageDefinitionView
             ElementLabel.Width = countLabel.Width = 44 * scale;
             CountLine = Line(countLabel, CountMode, Count, CountUnit);
             ScopeLine = Line(Label("範囲"), SizeScope, SizeUnit);
-            MaxByteLine = Line(Label("最大"), MaxByteCount, Label("バイト"));
-            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine, CountLine, ScopeLine, MaxByteLine } };
+            MaxByteLine = Line(Label("最小"), MinByteCount, Label("最大"), MaxByteCount, Label("バイト"));
+            TerminatorLine = Line(Label("終端 (16進)"), Terminator);
+            AlignmentLine = Line(Label("境界"), Alignment, AlignmentCount, Label("バイト"));
+            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine, CountLine, ScopeLine, MaxByteLine, TerminatorLine, AlignmentLine } };
             DefaultCell = new Panel { Children = { Default, Auto, Inner } };
-            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MaxByteCount, SizeScope, SizeUnit, Default, Little, Header];
+            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
         }
 
         internal MessageField Field { get; }
@@ -64,6 +68,10 @@ internal sealed partial class MessageDefinitionView
         // 桁数で切り詰めず、固定回数・最大回数とも定義全体の検証で範囲を確認する。
         internal TextBox Count { get; } = new();
         internal TextBox MaxByteCount { get; } = new() { PlaceholderText = "必須" };
+        internal TextBox MinByteCount { get; } = new() { PlaceholderText = "必須" };
+        internal TextBox Terminator { get; } = new() { PlaceholderText = "00" };
+        internal ComboBox Alignment { get; } = new() { ItemsSource = AlignmentChoices };
+        internal TextBox AlignmentCount { get; } = new() { Width = 85 };
         internal TextBlock CountUnit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
         internal ComboBox SizeScope { get; } = new();
         internal ComboBox SizeUnit { get; } = new() { ItemsSource = SizeUnits };
@@ -77,6 +85,8 @@ internal sealed partial class MessageDefinitionView
         internal StackPanel CountLine { get; }
         internal StackPanel ScopeLine { get; }
         internal StackPanel MaxByteLine { get; }
+        internal StackPanel TerminatorLine { get; }
+        internal StackPanel AlignmentLine { get; }
         internal StackPanel SizePanel { get; }
         internal Panel DefaultCell { get; }
         // 埋め込んだ共通型の中の項目と、メッセージごとの値。
@@ -169,9 +179,13 @@ internal sealed partial class MessageDefinitionView
     private static readonly Choice[] Kinds =
     [
         new("UInt", "数値"), new("Hex", "バイト列"), new("Text", "文字列"),
-        new("Struct", "共通型"), new("Repeat", "繰り返し"),
+        new("Struct", "共通型"), new("Repeat", "繰り返し"), new("Padding", "自動予備（境界合わせ）"),
         new("UInt:ProtocolId", "プロトコルID"), new("UInt:MessageId", "メッセージID"), new("UInt:Size", "メッセージサイズ")
     ];
+    // 項目名として使えない値で、長さ参照と終端方式を区別する。
+    private const string TerminatedLength = "\u0001";
+    private static readonly Choice[] AlignmentChoices =
+        [new("1", "1 バイト"), new("2", "2 バイト"), new("4", "4 バイト"), new(null, "指定バイト")];
     private static readonly Choice[] SizeUnits = [new("1", "バイト単位"), new("2", "2 バイト単位"), new("4", "4 バイト単位")];
     private static readonly Choice[] Protocols = [new(null, "TCP・UDP どちらも"), new("TCP", "TCP"), new("UDP", "UDP")];
     private static readonly IBrush[] FieldColors =
@@ -905,9 +919,18 @@ internal sealed partial class MessageDefinitionView
         Required(row.Name);
         Required(row.Size);
         Required(row.Count);
+        Required(row.MinByteCount);
         Required(row.MaxByteCount);
+        Required(row.Terminator);
+        Required(row.AlignmentCount);
+        AutomationProperties.SetName(row.MinByteCount, "可変長項目の最小バイト数");
         AutomationProperties.SetName(row.MaxByteCount, "可変長項目の最大バイト数");
-        ToolTip.SetTip(row.MaxByteCount, $"可変長の項目に入るバイト数の上限です。長さ項目で表せる値の範囲で、1～{Format.MaxConfiguredMessageBytes:N0} バイトを設定してください。");
+        AutomationProperties.SetName(row.Terminator, "終端記号（16進）");
+        AutomationProperties.SetName(row.Alignment, "自動予備の境界");
+        AutomationProperties.SetName(row.AlignmentCount, "自動予備の指定バイト数");
+        ToolTip.SetTip(row.MaxByteCount, $"データ本体の上限です。参照先の数値で表せる範囲かつ、最大 {Format.MaxConfiguredMessageBytes:N0} バイトです。終端記号は数えません。");
+        ToolTip.SetTip(row.Terminator, "終端を16進バイト列で入力します。例：ヌル文字は 00、改行は 0D0A。");
+        ToolTip.SetTip(row.Alignment, "メッセージ先頭を基準に、次の指定バイト境界まで0ビットを入れます。すでにそろっていれば何も入りません。");
         Required(row.Structure);
 
         row.Name.GotFocus += (_, _) => row.NameBeforeEdit = field.Name;
@@ -928,30 +951,7 @@ internal sealed partial class MessageDefinitionView
             text = field.Kind == "Hex" ? string.Concat(text.Where(c => !char.IsWhiteSpace(c))) : field.Kind == "UInt" ? text.Trim() : text;
             field.Default = text.Length == 0 ? null : text;
         });
-        row.Length.SelectionChanged += (_, _) => OnFieldEdited(row, () =>
-        {
-            field.LengthFrom = (row.Length.SelectedItem as Choice)?.Value;
-            // 長さを参照するときは固定長の値を持たない。
-            if (field.LengthFrom is not null)
-            {
-                field.Bytes = 0;
-                // 固定長から切り替えたときは長さ欄で表せる範囲の初期値を表示する。
-                var length = _current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
-                field.MaxBytes ??= length is null ? 0 : FormatSchema.LegacyMaxBytes(length);
-            }
-            else
-            {
-                field.MaxBytes = null;
-                if (field.Bytes == 0) field.Bytes = 4;
-            }
-            UpdateRowVisibility(row);
-        });
-        row.MaxByteCount.TextChanged += (_, _) => OnFieldEdited(row, () =>
-        {
-            if (field.LengthFrom is not null)
-                field.MaxBytes = long.TryParse(row.MaxByteCount.Text?.Trim(), NumberStyles.None,
-                    CultureInfo.InvariantCulture, out long value) ? value : 0;
-        });
+        WireLengthEditor(row);
         row.Structure.SelectionChanged += (_, _) => OnFieldEdited(row, () =>
         {
             field.Structure = (row.Structure.SelectedItem as Choice)?.Value;
@@ -1139,6 +1139,99 @@ internal sealed partial class MessageDefinitionView
     private static string Fingerprint(MessageFormat format) =>
         System.Text.Json.JsonSerializer.Serialize(format, ScenarioJsonContext.Default.MessageFormat);
 
+    private static bool HasVariableBytes(MessageField field) =>
+        field.LengthFrom is not null || field.TerminatorHex is not null;
+
+    /// @brief 参照先が表せる範囲を採用する。定義の上限を超えるビット幅ではアプリの上限を使う。
+    private static long MaxForLengthField(MessageField? length)
+    {
+        int bits = length?.Bits ?? 0;
+        if (bits <= 0)
+        {
+            return 0;
+        }
+        return bits >= 35 ? Format.MaxConfiguredMessageBytes : (1L << bits) - 1;
+    }
+
+    private static long ReadByteBound(TextBox box) =>
+        long.TryParse(box.Text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long value) ? value : -1;
+
+    /// @brief 固定長・長さ参照・終端、範囲と自動予備の編集をモデルにつなぐ。
+    private void WireLengthEditor(FieldRow row)
+    {
+        var field = row.Field;
+        row.Length.SelectionChanged += (_, _) => OnFieldEdited(row, () => ChangeLengthMode(row));
+        row.MinByteCount.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (HasVariableBytes(field))
+            {
+                field.MinBytes = ReadByteBound(row.MinByteCount);
+            }
+        });
+        row.MaxByteCount.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (HasVariableBytes(field))
+            {
+                field.MaxBytes = ReadByteBound(row.MaxByteCount);
+            }
+        });
+        row.Terminator.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (field.TerminatorHex is not null)
+            {
+                field.TerminatorHex = string.Concat((row.Terminator.Text ?? "").Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
+            }
+        });
+        row.Alignment.SelectionChanged += (_, _) => OnFieldEdited(row, () => ChangeAlignment(row));
+        row.AlignmentCount.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (field.Kind == "Padding" && row.Alignment.SelectedItem is Choice { Value: null })
+            {
+                long value = ReadByteBound(row.AlignmentCount);
+                field.AlignmentBytes = value is > 0 and <= int.MaxValue ? (int)value : 0;
+            }
+        });
+    }
+
+    private void ChangeAlignment(FieldRow row)
+    {
+        // 表示対象が予備でない場合や選択肢を更新している間は、モデルを書き換えない。
+        if (row.Field.Kind != "Padding" || row.Alignment.SelectedItem is not Choice alignment)
+        {
+            return;
+        }
+        row.Field.AlignmentBytes = alignment.Value is null ? 8 : int.Parse(alignment.Value, CultureInfo.InvariantCulture);
+        row.AlignmentCount.IsVisible = alignment.Value is null;
+        row.AlignmentCount.Text = row.Field.AlignmentBytes.Value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void ChangeLengthMode(FieldRow row)
+    {
+        // 値を入れ替える途中の通知は無視する。
+        if (row.Length.SelectedItem is not Choice choice)
+        {
+            return;
+        }
+
+        var field = row.Field;
+        bool terminated = choice.Value == TerminatedLength;
+        field.LengthFrom = terminated ? null : choice.Value;
+        field.TerminatorHex = terminated ? field.TerminatorHex ?? "00" : null;
+        if (HasVariableBytes(field))
+        {
+            // モードを切り替えたら、新しい長さ欄で表せる範囲を初期値とする。
+            field.Bytes = 0;
+            field.MinBytes = 0;
+            field.MaxBytes = terminated ? Format.MaxMessageBytes : MaxForLengthField(_current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom));
+        }
+        else
+        {
+            field.MinBytes = field.MaxBytes = null;
+            field.Bytes = Math.Max(4, field.Bytes);
+        }
+        UpdateRowVisibility(row);
+    }
+
     private static void ApplySize(FieldRow row)
     {
         var field = row.Field;
@@ -1149,7 +1242,7 @@ internal sealed partial class MessageDefinitionView
         {
             field.Bits = value;
         }
-        else if (field.Kind is "Hex" or "Text" && field.LengthFrom is null)
+        else if (field.Kind is "Hex" or "Text" && !HasVariableBytes(field))
         {
             field.Bytes = value;
         }
@@ -1228,8 +1321,11 @@ internal sealed partial class MessageDefinitionView
         field.Role = role;
         field.Bits = kind is "UInt" or "Repeat" ? Math.Max(field.Bits, 1) : 8;
         field.LengthFrom = kind is "Hex" or "Text" ? field.LengthFrom : null;
-        field.MaxBytes = field.LengthFrom is not null ? field.MaxBytes : null;
-        field.Bytes = kind is "Hex" or "Text" && field.LengthFrom is null ? (field.Bytes > 0 ? field.Bytes : 4) : 0;
+        field.TerminatorHex = kind is "Hex" or "Text" ? field.TerminatorHex : null;
+        field.MinBytes = HasVariableBytes(field) ? field.MinBytes : null;
+        field.MaxBytes = HasVariableBytes(field) ? field.MaxBytes : null;
+        field.AlignmentBytes = kind == "Padding" ? 1 : null;
+        field.Bytes = kind is "Hex" or "Text" && !HasVariableBytes(field) ? (field.Bytes > 0 ? field.Bytes : 4) : 0;
         field.LittleEndian = kind is "UInt" or "Repeat" && field.LittleEndian;
         field.Structure = kind == "Struct"
             ? field.Structure ?? _definitions.FirstOrDefault(item => item.IsStructure && !ReferenceEquals(item, _current))?.Name
@@ -1345,14 +1441,17 @@ internal sealed partial class MessageDefinitionView
         var prior = _current!.Fields.TakeWhile(item => !ReferenceEquals(item, field)).Where(item => item.Kind == "UInt" && item.Role != "Size")
             .Select(item => item.Name).ToArray();
         var lengths = new List<Choice> { new(null, "固定長") };
-        lengths.AddRange(prior.Select(name => new Choice(name, $"「{name}」の値")));
+        lengths.AddRange(prior.Select(name => new Choice(name, $"長さ：{name}")));
+        lengths.Add(new(TerminatedLength, "終端記号"));
         // 参照先が消えた・並べ替えで後ろに回ったときも、いまの値を見えるように残して検証で知らせる。
         if (field.LengthFrom is { } length && lengths.All(item => item.Value != length))
         {
             lengths.Add(new(length, $"「{length}」（前にありません）"));
         }
         row.Length.ItemsSource = lengths;
-        row.Length.SelectedItem = lengths.First(item => item.Value == field.LengthFrom);
+        row.Length.SelectedItem = lengths.First(item => item.Value == (field.TerminatorHex is null ? field.LengthFrom : TerminatedLength));
+        string? alignment = field.AlignmentBytes is 1 or 2 or 4 ? field.AlignmentBytes.Value.ToString(CultureInfo.InvariantCulture) : null;
+        row.Alignment.SelectedItem = AlignmentChoices.First(item => item.Value == alignment);
 
         var structures = _definitions.Where(item => item.IsStructure && !ReferenceEquals(item, _current)).Select(item => new Choice(item.Name, DisplayName(item))).ToList();
         // 参照先の共通型が見つからないときも、値を残して検証で知らせる。
@@ -1395,27 +1494,36 @@ internal sealed partial class MessageDefinitionView
         bool integer = field.Kind == "UInt" || (repeat && field.Structure is null);
         bool bytes = field.Kind is "Hex" or "Text";
         bool size = field.Role == "Size";
+        bool padding = field.Kind == "Padding";
+        bool variable = bytes && HasVariableBytes(field);
         row.ElementLabel.IsVisible = repeat;
         row.Element.IsVisible = repeat;
         row.Length.IsVisible = bytes;
-        row.Size.IsVisible = integer || (bytes && field.LengthFrom is null);
+        row.Size.IsVisible = integer || (bytes && !variable);
+        row.SizeLine.IsVisible = !padding;
         row.Unit.IsVisible = row.Size.IsVisible;
         row.Size.Text = (integer ? field.Bits : field.Bytes).ToString(CultureInfo.InvariantCulture);
         row.Structure.IsVisible = field.Kind == "Struct";
         row.CountLine.IsVisible = repeat;
         row.ScopeLine.IsVisible = size;
-        row.MaxByteLine.IsVisible = bytes && field.LengthFrom is not null;
-        if (row.MaxByteLine.IsVisible)
+        row.MaxByteLine.IsVisible = variable;
+        row.TerminatorLine.IsVisible = bytes && field.TerminatorHex is not null;
+        row.Terminator.Text = field.TerminatorHex ?? "";
+        row.AlignmentLine.IsVisible = padding;
+        row.AlignmentCount.IsVisible = padding && row.Alignment.SelectedItem is Choice { Value: null };
+        row.AlignmentCount.Text = field.AlignmentBytes?.ToString(CultureInfo.InvariantCulture) ?? "";
+        if (variable)
         {
-            // 旧定義・既存の部品の初期値は、長さ欄に入る上限で表示する。
             var length = _current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
-            long? max = field.MaxBytes ?? (length is null ? null : FormatSchema.LegacyMaxBytes(length));
-            row.MaxByteCount.Text = max is > 0 ? max.Value.ToString(CultureInfo.InvariantCulture) : "";
+            long max = field.MaxBytes ?? MaxForLengthField(length);
+            long min = field.MinBytes ?? 0;
+            row.MinByteCount.Text = min >= 0 ? min.ToString(CultureInfo.InvariantCulture) : "";
+            row.MaxByteCount.Text = max >= 0 ? max.ToString(CultureInfo.InvariantCulture) : "";
         }
         row.Count.Text = Math.Max(field.Count, field.MaxCount).ToString(CultureInfo.InvariantCulture);
         // メッセージサイズは自動で入るため初期値を出さず、共通型は中の項目ごとの値を開くボタンを出す。
         row.Default.IsVisible = field.Kind is "UInt" or "Hex" or "Text" && !size;
-        row.Auto.IsVisible = size;
+        row.Auto.IsVisible = size || padding;
         row.Inner.IsVisible = field.Kind == "Struct" && !row.Detail;
         row.Default.PlaceholderText = field.Kind switch { "UInt" => "0", "Hex" => "00 で埋める", _ => "空白で埋める" };
         row.Little.IsVisible = integer;

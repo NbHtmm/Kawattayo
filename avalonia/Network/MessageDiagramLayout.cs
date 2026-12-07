@@ -9,7 +9,11 @@ internal enum DiagramRowKind { Cells, Band, Folded, Branch }
 internal sealed record DiagramRow(DiagramRowKind Kind, int OffsetBits, bool Relative);
 
 /// @brief 項目のうち 1 行に載る部分。Field は定義内の項目の番号。Folded はたたんだ行数（たたんでいなければ 0）。
-internal sealed record DiagramPiece(int Field, int Row, int Start, int Bits, bool First, bool Last, int Folded = 0);
+internal sealed record DiagramPiece(int Field, int Row, int Start, int Bits, bool First, bool Last, int Folded = 0, DiagramVariableSpan? Variable = null);
+
+/// @brief 可変長の推定範囲。OmittedBits が正なら、その数の途中のビットを行にまとめて描く。
+internal sealed record DiagramVariableExtent(long MinBits, long MaxBits, bool Estimated = false);
+internal sealed record DiagramVariableSpan(DiagramVariableExtent? Extent, long OffsetBits, long OmittedBits = 0);
 
 /// @brief 部品を入れられる場所。Index は定義内の挿入位置。分岐の中なら、その分岐の選択項目と値を持つ。
 internal sealed record DiagramGap(int Row, int Bit, int Index, string? WhenField = null, string? WhenEquals = null);
@@ -39,7 +43,7 @@ internal static class MessageDiagramLayout
             case "UInt":
                 return validBits ? field.Bits : null;
             case "Hex" or "Text":
-                return string.IsNullOrEmpty(field.LengthFrom) && field.Bytes is >= 1 and <= Format.MaxMessageBytes ? field.Bytes * 8 : null;
+                return string.IsNullOrEmpty(field.LengthFrom) && string.IsNullOrEmpty(field.TerminatorHex) && field.Bytes is >= 1 and <= Format.MaxMessageBytes ? field.Bytes * 8 : null;
             case "Struct":
                 return StructureBits(field.Structure, definitions, depth);
             case "Repeat":
@@ -118,13 +122,15 @@ internal static class MessageDiagramLayout
     };
 
     /// @brief 項目を上から順に図へ割り付ける。
-    internal static MessageDiagram Arrange(IReadOnlyList<MessageField> fields, IReadOnlyDictionary<string, MessageFormat> definitions)
+    internal static MessageDiagram Arrange(IReadOnlyList<MessageField> fields, IReadOnlyDictionary<string, MessageFormat> definitions,
+        IReadOnlyList<DiagramVariableExtent?>? variableExtents = null)
     {
-        var builder = new Builder(fields, definitions);
+        var builder = new Builder(fields, definitions, variableExtents);
         return builder.Run();
     }
 
-    private sealed class Builder(IReadOnlyList<MessageField> fields, IReadOnlyDictionary<string, MessageFormat> definitions)
+    private sealed class Builder(IReadOnlyList<MessageField> fields, IReadOnlyDictionary<string, MessageFormat> definitions,
+        IReadOnlyList<DiagramVariableExtent?>? variableExtents)
     {
         private readonly List<DiagramRow> _rows = [];
         private readonly List<DiagramPiece> _pieces = [];
@@ -280,11 +286,53 @@ internal static class MessageDiagramLayout
             }
             _open = -1;
             _gaps.Add(new(row, column, index, whenField, whenEquals));
-            _pieces.Add(new(index, row, column, RowBits - column, First: true, Last: true));
-            _gaps.Add(new(row, RowBits, index + 1, whenField, whenEquals));
-            // 帯の後ろは、どこから始まるかが決まらない。大きさはバイト単位なので、バイトの中の位置（何ビット目か）だけは変わらない。
+            int end;
+            if (variableExtents?[index] is { MaxBits: > 0 } extent)
+            {
+                (row, end) = PlaceVariableMaximum(index, row, column, extent);
+            }
+            else
+            {
+                end = RowBits;
+                _pieces.Add(new(index, row, column, RowBits - column, First: true, Last: true,
+                    Variable: variableExtents is null ? null : new DiagramVariableSpan(variableExtents[index], 0)));
+            }
+            _gaps.Add(new(row, end, index + 1, whenField, whenEquals));
+            // 最大幅は表示用で実際の位置に足さない。可変長の後ろは相対位置で数え直す。
             _relative = true;
-            _position = phase;
+            _position = fields[index].Kind == "Padding" ? 0 : phase;
+        }
+
+        /// @brief 上限まではビットの目盛りに合わせ、長ければ途中を 1 行にまとめる。後続項目の実オフセットは変えない。
+        private (int Row, int End) PlaceVariableMaximum(int index, int row, int column, DiagramVariableExtent extent)
+        {
+            int first = (int)Math.Min(extent.MaxBits, RowBits - column);
+            long remaining = extent.MaxBits - first;
+            _pieces.Add(new(index, row, column, first, First: true, Last: remaining == 0, Variable: new(extent, 0)));
+            if (remaining == 0) return (row, column + first);
+
+            long offset = first;
+            long middle = (remaining - 1) / RowBits;
+            if (middle > FoldAbove)
+            {
+                long omitted = middle * RowBits;
+                _rows.Add(new(DiagramRowKind.Folded, 0, true));
+                _pieces.Add(new(index, _rows.Count - 1, 0, RowBits, First: false, Last: false, Variable: new(extent, offset, omitted)));
+                offset += omitted;
+                remaining -= omitted;
+            }
+            // 先頭と末尾に加え、途中の行が 2 行以下の場合だけ、そのまま見せる。
+            while (remaining > 0)
+            {
+                int width = (int)Math.Min(remaining, RowBits);
+                _rows.Add(new(DiagramRowKind.Band, 0, true));
+                row = _rows.Count - 1;
+                remaining -= width;
+                _pieces.Add(new(index, row, 0, width, First: false, Last: remaining == 0, Variable: new(extent, offset)));
+                offset += width;
+                if (remaining == 0) return (row, width);
+            }
+            return (row, RowBits);
         }
     }
 }

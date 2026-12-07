@@ -77,6 +77,11 @@ internal sealed partial class MessageDefinitionView
                 view._inline is not null, $"部品のドラッグで長さ付きのバイト列を追加する（{string.Join(", ", fields.Select(f => f.Name + ":" + f.LengthFrom))}／図の挿入位置 {end.Index}／編集中 {view._inline is not null}）");
             view.PressKey(view._inline!, Key.Escape);
             await Settle();
+            var variable = view._diagramLayout!.Pieces.Where(piece => piece.Field == 4).ToArray();
+            Require(variable is [_, { Variable.OmittedBits: > 0 }, _] &&
+                variable[0].Variable?.Extent?.MaxBits == ushort.MaxValue * 8L &&
+                ((Panel)view._diagramBlocks[fields[4]][0].Child!).Children.OfType<DiagramHatch>().Any(),
+                "長さを指定した項目は上限を斜線で描き、広い途中を省略する");
             Require(view._inline is null && fields[4].Name == "data2" && view._diagramTotal.Text!.StartsWith("先頭の固定部分 10 バイト", StringComparison.Ordinal),
                 "名前の入力を取り消しても項目は残し、可変長を含む大きさを示す");
 
@@ -176,6 +181,15 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             Require(view._cell == MinCell && view.DiagramBlock("data") is not null && view._diagram.Width > view._diagramScroll.Viewport.Width,
                 "狭いウィンドウでは升目を細くして横スクロールで見せる");
+            var lastBit = view._diagramScale.Children.OfType<TextBlock>().Single(label => label.Text == "31");
+            Point scaleOrigin = lastBit.TranslatePoint(default, host)!.Value;
+            view._diagramScroll.Offset = new Vector(24, view._diagramScroll.Offset.Y);
+            await Settle();
+            Point scaleMoved = lastBit.TranslatePoint(default, host)!.Value;
+            Require(Math.Abs(scaleOrigin.X - scaleMoved.X - view._diagramScroll.Offset.X) < 1 && Math.Abs(scaleOrigin.Y - scaleMoved.Y) < 1,
+                "ビット目盛りは横方向だけ図と同じ量だけ動く");
+            view._diagramScroll.Offset = default;
+            await Settle();
             SaveDiagramScreenshot(host, fixture, "message-diagram-narrow.png");
             // 高さが足りないときは、ドラッグ中に表示領域の下端で図を自動で送る。
             host.Height = 560;
@@ -192,6 +206,11 @@ internal sealed partial class MessageDefinitionView
                 await Settle();
             }
             Require(view._diagramScroll.Offset.Y >= 20 && view._diagramDrag is { Active: true }, "ドラッグ中に下端で図を自動で送る");
+            var scaleBefore = view._diagramScale.TranslatePoint(default, host)!.Value;
+            view._diagramScroll.Offset = default;
+            await Settle();
+            var scaleAfter = view._diagramScale.TranslatePoint(default, host)!.Value;
+            Require(Math.Abs(scaleBefore.Y - scaleAfter.Y) < 1, "縦にスクロールしてもビット目盛りは上端から動かない");
             view.PressKey(view._diagramRoot, Key.Escape);
             Require(view._diagramDrag is null && fields[0].Name == "type", "自動で送ったあとも Esc で取り消せる");
             host.Width = 1180;
@@ -265,7 +284,7 @@ internal sealed partial class MessageDefinitionView
             view.PressKey(view._inline, Key.Enter);
             await Settle();
             Require(view._diagramBlocks[repeat].Count <= 3 && view._diagramBlocks[repeat].SelectMany(block =>
-                ((StackPanel)block.Child!).Children.OfType<Grid>().SelectMany(grid => grid.Children))
+                DiagramTextContent(block).Children.OfType<Grid>().SelectMany(grid => grid.Children))
                 .Any(tile => AutomationProperties.GetName(tile) == "[1201] 数値 8 bit"),
                 "長い繰り返しは途中をたたみ、最後の要素番号を表示する");
             Require(await view.Save(), "1201回の繰り返しと後続項目を画面から保存できる");
@@ -294,8 +313,11 @@ internal sealed partial class MessageDefinitionView
         }
     }
 
+    private static StackPanel DiagramTextContent(Border block) =>
+        block.Child as StackPanel ?? ((Panel)block.Child!).Children.OfType<StackPanel>().Single();
+
     private static IEnumerable<string?> RepeatTiles(Border block) =>
-        ((StackPanel)block.Child!).Children.OfType<Grid>().Single().Children.Select(AutomationProperties.GetName);
+        DiagramTextContent(block).Children.OfType<Grid>().Single().Children.Select(AutomationProperties.GetName);
 
     private Border? DiagramBlock(string name) =>
         _diagram.Children.OfType<Border>().FirstOrDefault(item => AutomationProperties.GetName(item) == "図の項目 " + name);

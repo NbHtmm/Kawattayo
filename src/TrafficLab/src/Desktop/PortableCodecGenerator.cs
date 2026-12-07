@@ -17,6 +17,10 @@ internal static class PortableCodecGenerator
     {
         // All backends use the same validated layouts with local, fully qualified length references.
         var messages = ProtocolDocument.Resolve(definitions, out bool unaligned);
+        // This bundle always includes C/C++ and Python; its codecs must agree with the C# codec.
+        if (messages.SelectMany(message => message.Fields).Any(field =>
+            field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes is > 0))
+            throw new InvalidDataException("パディング・終端付き項目・1バイト以上の最小長を含む定義は C/C++・Python の一括書き出しに対応していません。C#（.cs）を指定してください。");
         // C と Python の実行部は、自動で入るメッセージサイズをまだ計算できない。誤った値を送るコードは書き出さない。
         if (messages.Any(message => message.Fields.Any(field => field.SizeStart >= 0)))
             throw new InvalidDataException("自動で入るメッセージサイズを使う定義は、C・Python を含む一括の書き出しにまだ対応していません。");

@@ -86,7 +86,7 @@ internal sealed partial class MessageDefinitionView
                 "長さの直後から文字列をビット単位で詰めて組み立てる");
             view._tabs.SelectedItem = view._diagramTab;
             await Settle();
-            var band = view._diagramLayout!.Pieces.Single(piece => piece.Field == message.Fields.IndexOf(text));
+            var band = view._diagramLayout!.Pieces.Single(piece => piece.Field == message.Fields.IndexOf(text) && piece.First);
             Require(band.Start == 12 && band.Bits == MessageDiagramLayout.RowBits - 12 && ((string)ToolTip.GetTip(view.DiagramBlock("text")!)!).Contains("バイトの途中から"),
                 "バイトの途中から始まる可変長の項目を、長さのすぐ後ろ（同じ行）から間を空けずに描く");
             SaveDiagramScreenshot(host, fixture, "message-diagram-packed.png");

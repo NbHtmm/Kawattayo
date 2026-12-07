@@ -16,7 +16,7 @@ namespace ShareFileWatch;
 /// 表（「項目」のタブ）と同じ項目を書き換えるため、どちらで編集しても、もう一方に反映する。
 internal sealed partial class MessageDefinitionView
 {
-    private const double DiagramGutter = 56, DiagramRuler = 24, DiagramRowHeight = 42, DiagramBranchHeight = 26, DiagramBranchGap = 8;
+    private const double DiagramGutter = 56, DiagramRuler = 38, DiagramRowHeight = 42, DiagramBranchHeight = 26, DiagramBranchGap = 8;
     private const double MinCell = 14, MaxCell = 26, DefaultCell = 18;
     private static readonly IBrush DiagramSelectedBrush = Brushes.DodgerBlue;
     private static readonly IBrush RowBrush = new SolidColorBrush(Color.FromArgb(0x16, 0x80, 0x80, 0x80));
@@ -38,6 +38,8 @@ internal sealed partial class MessageDefinitionView
     {
         HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
+    private readonly Canvas _diagramScale = new() { Height = DiagramRuler };
+    private readonly TranslateTransform _diagramScaleOffset = new();
     private readonly Panel _diagramRoot = new();
     private readonly Canvas _diagramOverlay = new() { IsHitTestVisible = false };
     private readonly StackPanel _palette = new() { Spacing = 4 };
@@ -81,6 +83,9 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetAutomationId(_palette, "MessageDiagramParts");
         AutomationProperties.SetAutomationId(_diagramTotal, "MessageDiagramTotal");
         _diagramScroll.Content = _diagram;
+        _diagramScale.RenderTransform = _diagramScaleOffset;
+        AutomationProperties.SetAutomationId(_diagramScale, "MessageDiagramBitScale");
+        _diagramScroll.ScrollChanged += (_, _) => _diagramScaleOffset.X = -_diagramScroll.Offset.X;
         _diagramScroll.SizeChanged += (_, e) => FitDiagram(e.NewSize.Width);
         _diagram.PointerPressed += OnDiagramPressed;
         _diagram.KeyDown += OnDiagramKey;
@@ -121,10 +126,17 @@ internal sealed partial class MessageDefinitionView
         top.Children.Add(_diagramTotal);
         top.Children.Add(hint);
         var strip = BuildDiagramStrip();
+        // バイト・ビットの目盛りは縦スクロールの外に置く。横スクロールだけ図と足並みをそろえる。
+        var scaleFrame = new Border
+        {
+            ClipToBounds = true, Child = _diagramScale, BorderBrush = RowLineBrush, BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        DockPanel.SetDock(scaleFrame, PanelDock.Top);
+        var diagramFrame = new DockPanel { Children = { scaleFrame, _diagramScroll } };
         var frame = new Border
         {
             BorderBrush = RowLineBrush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
-            Margin = new Thickness(0, 6), Child = _diagramScroll
+            Margin = new Thickness(0, 6), Child = diagramFrame
         };
         var area = new DockPanel { Margin = new Thickness(0, 8, 8, 8) };
         DockPanel.SetDock(top, PanelDock.Top);
@@ -303,6 +315,7 @@ internal sealed partial class MessageDefinitionView
         {
             EndInlineEdit(commit: false);
             _diagram.Children.Clear();
+            _diagramScale.Children.Clear();
             _diagramBlocks.Clear();
             _diagramLayout = null;
             _diagramFor = null;
@@ -316,7 +329,9 @@ internal sealed partial class MessageDefinitionView
         PruneDiagramSelection();
         var definitions = DefinitionMap();
         var sizes = _current.Fields.Select(field => MessageDiagramLayout.FixedBits(field, definitions)).ToArray();
-        string signature = Fingerprint(_current) + "|" + string.Join(",", sizes) + "|" + _cell.ToString(CultureInfo.InvariantCulture);
+        var variableExtents = DiagramVariableExtents(definitions);
+        string signature = Fingerprint(_current) + "|" + string.Join(",", sizes) + "|" + string.Join(",", variableExtents)
+            + "|" + _cell.ToString(CultureInfo.InvariantCulture);
         // 同じ定義で内容も幅も同じなら、描き直さない（入力中の欄やドラッグ中の表示を保つ）。
         if (ReferenceEquals(_diagramFor, _current) && signature == _diagramDrawn)
         {
@@ -325,7 +340,7 @@ internal sealed partial class MessageDefinitionView
         _diagramFor = _current;
         _diagramDrawn = signature;
         EndInlineEdit(commit: false);
-        DrawDiagram(MessageDiagramLayout.Arrange(_current.Fields, definitions), sizes, definitions);
+        DrawDiagram(MessageDiagramLayout.Arrange(_current.Fields, definitions, variableExtents), sizes, definitions);
         ShowDiagramSelection();
         BindDiagramStrip();
     }
@@ -338,7 +353,7 @@ internal sealed partial class MessageDefinitionView
         var branchEnds = layout.Branches.Select(branch => branch.LastRow).ToHashSet();
         _diagramTops = new double[layout.Rows.Count];
         _diagramHeights = new double[layout.Rows.Count];
-        double y = DiagramRuler;
+        double y = 0;
         for (int i = 0; i < layout.Rows.Count; i++)
         {
             _diagramTops[i] = y;
@@ -350,9 +365,11 @@ internal sealed partial class MessageDefinitionView
         _diagram.Width = DiagramGutter + rowWidth + 16;
         _diagram.Height = y + 10;
         DrawRuler();
+        var upperBoundRows = layout.Pieces.Where(piece => piece.Variable is { OffsetBits: > 0, OmittedBits: 0 })
+            .Select(piece => piece.Row).ToHashSet();
         for (int i = 0; i < layout.Rows.Count; i++)
         {
-            DrawRow(layout.Rows[i], i, rowWidth);
+            DrawRow(layout.Rows[i], i, rowWidth, upperBoundRows.Contains(i));
         }
         foreach (var branch in layout.Branches)
         {
@@ -397,25 +414,44 @@ internal sealed partial class MessageDefinitionView
         _diagram.Children.Add(control);
     }
 
-    /// @brief 図の上端に、行の中のバイト位置（+0～+3）を示す。
+    /// @brief 各行の相対バイト位置とビット位置を、固定の見出しに描く。
     private void DrawRuler()
     {
-        var corner = new TextBlock { Text = "位置", FontSize = 11, Opacity = 0.6, Width = DiagramGutter - 8, TextAlignment = TextAlignment.Right };
-        ToolTip.SetTip(corner, "左の数字は行の先頭のバイト位置、上の数字は行の中での位置です。");
-        Put(corner, 0, 5);
-        for (int i = 0; i < MessageDiagramLayout.RowBits / 8; i++)
+        _diagramScale.Children.Clear();
+        void Item(Control control, double x, double y)
         {
-            var label = new TextBlock
+            Canvas.SetLeft(control, x);
+            Canvas.SetTop(control, y);
+            _diagramScale.Children.Add(control);
+        }
+        var corner = new TextBlock { Text = "バイト", FontSize = 11, Opacity = 0.7, Width = DiagramGutter - 8, TextAlignment = TextAlignment.Right };
+        ToolTip.SetTip(corner, "下の左端は行の先頭のバイト位置、上の目盛りは各行の中のバイト・ビット位置です。");
+        Item(corner, 0, 3);
+        Item(new TextBlock { Text = "ビット", FontSize = 11, Opacity = 0.75, Width = DiagramGutter - 8, TextAlignment = TextAlignment.Right }, 0, 19);
+        for (int bit = 0; bit < MessageDiagramLayout.RowBits; bit++)
+        {
+            double x = DiagramGutter + bit * _cell;
+            if (bit % 8 == 0)
             {
-                Text = "+" + i.ToString(CultureInfo.InvariantCulture), FontSize = 11, Opacity = 0.6,
-                Width = 8 * _cell, TextAlignment = TextAlignment.Center, IsHitTestVisible = false
-            };
-            Put(label, DiagramGutter + i * 8 * _cell, 5);
+                Item(new Border { Width = 1, Height = DiagramRuler - 1, Background = RowLineBrush, IsHitTestVisible = false }, x, 0);
+                Item(new TextBlock
+                {
+                    Text = "+" + (bit / 8).ToString(CultureInfo.InvariantCulture), FontSize = 11, Opacity = 0.75,
+                    Width = 8 * _cell, TextAlignment = TextAlignment.Center, IsHitTestVisible = false
+                }, x, 3);
+            }
+            // 枠線は 1 ビットごと、下から数ビット分の高さだけにして文字と重ねない。
+            Item(new Border { Width = 1, Height = 3, Background = RowLineBrush, IsHitTestVisible = false }, x, DiagramRuler - 4);
+            Item(new TextBlock
+            {
+                Text = bit.ToString(CultureInfo.InvariantCulture), FontSize = 10, Width = _cell,
+                FontFamily = new FontFamily("Consolas"), TextAlignment = TextAlignment.Center, IsHitTestVisible = false
+            }, x, 19);
         }
     }
 
     /// @brief 行の左にバイト位置を、升目の行には下地とバイトの区切りを描く。
-    private void DrawRow(DiagramRow row, int index, double rowWidth)
+    private void DrawRow(DiagramRow row, int index, double rowWidth, bool upperBoundOnly)
     {
         double top = _diagramTops[index];
         string position = row.Kind switch
@@ -424,6 +460,10 @@ internal sealed partial class MessageDefinitionView
             DiagramRowKind.Folded => "⋮",
             _ => (row.Relative ? "…+" : "") + (row.OffsetBits / 8).ToString(CultureInfo.InvariantCulture)
         };
+        if (upperBoundOnly)
+        {
+            position = "";
+        }
         var label = new TextBlock
         {
             Text = position, FontSize = 12, Opacity = 0.7, Width = DiagramGutter - 8, TextAlignment = TextAlignment.Right,
@@ -507,6 +547,11 @@ internal sealed partial class MessageDefinitionView
             titleText = $"⋮ {name}（全 {field.Count} 個）";
             foldedRepeat = $"要素 {first}～{last} の区間を省略（{piece.Folded * 4} バイト）";
         }
+        string? variableText = VariableDiagramLabel(piece);
+        if (piece.Variable is { OmittedBits: > 0 })
+        {
+            titleText = $"⋮ {name}：上限までの途中を省略";
+        }
         var content = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(narrow ? 1 : 6, 0, narrow ? 1 : 4, 0),
@@ -520,30 +565,42 @@ internal sealed partial class MessageDefinitionView
             }
         };
         // 繰り返しは、説明の代わりに枠の中へ要素を並べる。省略行には従来どおり省略した量を表示する。
-        if (field.Kind == "Repeat" && piece.Folded == 0)
+        if (field.Kind == "Repeat" && piece.Folded == 0 && (piece.Variable is null || piece.First))
         {
             if (piece.First && !narrow)
             {
                 var title = (TextBlock)content.Children[0];
-                title.Text = string.IsNullOrEmpty(field.CountFrom) ? $"×{field.Count}  {name}" : $"回数可変  {name}";
+                title.Text = string.IsNullOrEmpty(field.CountFrom) ? $"×{field.Count}  {name}" :
+                    $"回数可変  {name}" + (variableText is null ? "" : $"　{variableText}");
             }
             content.Children.Add(DrawRepeatElements(field, piece, fieldOffset, bits, resizable));
         }
-        else if ((piece.First || foldedRepeat is not null) && !narrow)
+        else if ((piece.First || foldedRepeat is not null || variableText is not null) && !narrow)
         {
-            content.Children.Add(new TextBlock { Text = foldedRepeat ?? detail, FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis });
+            content.Children.Add(new TextBlock { Text = foldedRepeat ?? variableText ?? detail, FontSize = 11, Opacity = 0.85, TextTrimming = TextTrimming.CharacterEllipsis });
         }
         int index = piece.Field;
-        var block = new Border
-        {
-            Width = width, Height = height, Background = FieldColors[index % FieldColors.Length], BorderBrush = Brushes.Gray,
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), ClipToBounds = true, Child = content, Tag = field,
-            ContextFlyout = DiagramMenu(field)
-        };
+        var block = new Border();
+        block.Width = width;
+        block.Height = height;
+        block.Background = FieldColors[index % FieldColors.Length];
+        block.BorderBrush = Brushes.Gray;
+        block.BorderThickness = new Thickness(1);
+        block.CornerRadius = new CornerRadius(3);
+        block.ClipToBounds = true;
+        block.Child = piece.Variable is { } span
+            ? new Panel { Children = { new DiagramHatch(VariableHatchStart(piece, span)) { IsHitTestVisible = false }, content } }
+            : content;
+        block.Tag = field;
+        block.ContextFlyout = DiagramMenu(field);
         string japanese = string.IsNullOrWhiteSpace(field.Names?.Japanese) ? "" : $"（{field.Names.Japanese}）";
         AutomationProperties.SetName(block, "図の項目 " + name + (piece.First ? "" : "（つづき）"));
-        ToolTip.SetTip(block, $"{name}{japanese}\n{detail}\n{PositionText(piece, row)}\n"
+        string position = piece.Variable is { OffsetBits: > 0 } continued
+            ? $"「{name}」の上限を図示したときの +{continued.OffsetBits:N0} ビット位置"
+            : PositionText(piece, row);
+        ToolTip.SetTip(block, $"{name}{japanese}\n{detail}\n{position}\n"
             + (foldedRepeat is null ? "" : foldedRepeat + "\n")
+            + (variableText is null ? "" : variableText + "。斜線は長さが変わる部分です。\n")
             + "ドラッグ：並べ替え　右端をドラッグ：大きさ　ダブルクリック：共通型／中身　Enter：中身　F2：名前");
         double left = DiagramGutter + piece.Start * _cell;
         double top = _diagramTops[piece.Row] + 2;
@@ -563,6 +620,48 @@ internal sealed partial class MessageDefinitionView
             AutomationProperties.SetName(grip, "図の項目 " + name + " の大きさ");
             ToolTip.SetTip(grip, "ドラッグして大きさを変えます（Shift+←／→ でも変えられます）。");
             Put(grip, left + width - gripWidth + 2, top);
+        }
+    }
+
+    private static string? VariableDiagramLabel(DiagramPiece piece)
+    {
+        if (piece.Variable is not { } span) return null;
+        if (span.OmittedBits > 0) return $"{span.OmittedBits:N0} ビット分を省略（斜線は可変部分）";
+        if (!piece.First) return piece.Last ? "上限の端（実際の終端は長さで変動）" : "上限までの表示";
+        if (span.Extent is not { } extent) return "上限未確定（幅は目安）";
+        string maximum = extent.Estimated ? "上限目安" : "最大";
+        if (extent.MaxBits == 0) return "最大 0 ビット（表示枠のみ）";
+        return extent.MinBits > 0 ? $"{extent.MinBits:N0}～{extent.MaxBits:N0} ビット（斜線は可変部分）"
+            : $"{maximum} {extent.MaxBits:N0} ビット（斜線は可変部分）";
+    }
+
+    private static double VariableHatchStart(DiagramPiece piece, DiagramVariableSpan span)
+    {
+        if (span.Extent is not { } extent) return 0;
+        if (extent.MaxBits == 0) return 1;
+        long represented = span.OmittedBits > 0 ? span.OmittedBits : piece.Bits;
+        return Math.Clamp((double)(extent.MinBits - span.OffsetBits) / represented, 0, 1);
+    }
+
+    /// @brief 子の文字や枠線を上に保ったまま、可変部分だけ斜線を描く。1本ずつのコントロールは作らない。
+    private sealed class DiagramHatch(double start) : Control
+    {
+        private static readonly Pen DarkHatch = new(new SolidColorBrush(Color.FromArgb(0x62, 0xDC, 0xE8, 0xF2)), 1);
+        private static readonly Pen LightHatch = new(new SolidColorBrush(Color.FromArgb(0x58, 0x21, 0x2B, 0x39)), 1);
+
+        public override void Render(DrawingContext context)
+        {
+            double inset = 1;
+            double width = Bounds.Width - 2 * inset;
+            double height = Bounds.Height - 2 * inset;
+            if (width <= 0 || height <= 0 || start >= 1) return;
+            var area = new Rect(inset + width * start, inset, width * (1 - start), height);
+            var pen = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? DarkHatch : LightHatch;
+            using (context.PushClip(area))
+            {
+                for (double x = area.Left - area.Height; x < area.Right; x += 9)
+                    context.DrawLine(pen, new Point(x, area.Bottom), new Point(x + area.Height, area.Top));
+            }
         }
     }
 
@@ -918,6 +1017,13 @@ internal sealed partial class MessageDefinitionView
         Put(box, bounds.X, bounds.Y);
         box.Focus();
         box.SelectAll();
+        Dispatcher.UIThread.Post(() =>
+        {
+            // ドラッグで足した行は、レイアウトを計算してから表示に入れる。
+            if (!ReferenceEquals(_inline, box)) return;
+            box.BringIntoView();
+            if (!box.IsFocused) box.Focus();
+        }, DispatcherPriority.Loaded);
     }
 
     private void EndInlineEdit(bool commit)
@@ -985,7 +1091,12 @@ internal sealed partial class MessageDefinitionView
         // 条件分岐では種別（先頭）に、ほかの部品では本体（最後）に、すぐ名前を付けられるようにする。
         var named = branch ? added[0] : added[^1];
         SelectDiagramField(named);
-        BeginDiagramRename(named);
+        Dispatcher.UIThread.Post(() =>
+        {
+            // ドラッグ終了後のフォーカス移動・再配置が済んでから、追加した項目名を編集する。
+            if (ReferenceEquals(_diagramSelected, named) && _current?.Fields.Contains(named) == true)
+                BeginDiagramRename(named);
+        }, DispatcherPriority.Background);
         // 分岐の中へ入れようとしたときは、外へ入れたことを伝える。
         if (branch)
         {

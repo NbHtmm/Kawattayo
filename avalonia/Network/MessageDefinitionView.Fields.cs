@@ -169,11 +169,13 @@ internal sealed partial class MessageDefinitionView
     private Control InnerValueCell(FieldRow row, MessageField leaf, bool isLength)
     {
         // 自動で入る項目には、値を入れる欄を出さない。
-        if (leaf.Role == "Size" || isLength)
+        if (leaf.Role == "Size" || isLength || leaf.Kind == "Padding")
         {
             return new TextBlock
             {
-                Text = leaf.Role == "Size" ? "自動（メッセージの大きさ）" : "自動（後ろの項目の長さ）", Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center
+                Text = leaf.Kind == "Padding" ? $"自動（{leaf.AlignmentBytes} バイト境界まで0）"
+                    : leaf.Role == "Size" ? "自動（メッセージの大きさ）" : "自動（後ろの項目の長さ）",
+                Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center
             };
         }
         var field = row.Field;

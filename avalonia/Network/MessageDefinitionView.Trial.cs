@@ -70,9 +70,9 @@ internal sealed partial class MessageDefinitionView
         {
             return null;
         }
-        bool fixedSize = string.IsNullOrEmpty(field.LengthFrom);
+        bool fixedSize = !HasVariableBytes(field);
         // 数値と可変長は、入力をそのまま使う。
-        if (field.Kind == "UInt" || !fixedSize)
+        if (field.Kind is "UInt" or "Padding" || !fixedSize)
         {
             return field.Kind == "Hex" ? string.Concat(raw.Where(c => !char.IsWhiteSpace(c))) : raw;
         }
@@ -112,10 +112,11 @@ internal sealed partial class MessageDefinitionView
         _hex.Inlines ??= new InlineCollection();
         MessageFormat expanded;
         MessageField[] active;
+        MessageCodec codec;
         try
         {
             expanded = new FormatSchema(_definitions).Expand(_current).Format;
-            var codec = new MessageCodec(expanded, allowPartialByteForPreview: _current.IsStructure);
+            codec = new MessageCodec(expanded, allowPartialByteForPreview: _current.IsStructure);
             var selectorValues = expanded.Fields.Where(field => field.Kind == "UInt").ToDictionary(field => field.Name,
                 field => TrialInput(field, _trialValues.GetValueOrDefault(field.Name)) ?? FormatSample.InitialValue(field), StringComparer.Ordinal);
             active = codec.ActiveFields(selectorValues, tolerant: true);
@@ -131,8 +132,8 @@ internal sealed partial class MessageDefinitionView
         }
         var activeNames = active.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
         // 長さを表す数値と、メッセージサイズは、組み立てた結果から自動で入る。
-        var automatic = expanded.Fields.Select(field => field.LengthFrom).Where(name => !string.IsNullOrEmpty(name))
-            .Concat(expanded.Fields.Where(field => field.Role == "Size").Select(field => field.Name)).ToHashSet(StringComparer.Ordinal);
+        var automatic = expanded.Fields.Where(field => codec.IsAutomatic(field.Name))
+            .Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
         int lastPage = Math.Max(0, (active.Length - 1) / TrialPageSize);
         _trialPage = Math.Clamp(_trialPage, 0, lastPage);
         int first = _trialPage * TrialPageSize;
@@ -175,6 +176,33 @@ internal sealed partial class MessageDefinitionView
         RenderHex(sample, expanded);
     }
 
+    private static string TrialFieldNote(MessageField field, bool automatic)
+    {
+        // 自動項目は、何を数えて入れるかを区別して表示する。
+        if (automatic)
+        {
+            return field.Kind == "Padding" ? $"自動（{field.AlignmentBytes} バイト境界まで0）"
+                : field.Role == "Size" ? $"自動（メッセージの大きさ。{MessageDiagramLayout.SizeRule(field)}）"
+                : "自動（後ろの項目のバイト数）";
+        }
+
+        // 数値の回数や終端は、利用者が直接入力する値ではない設定を添える。
+        if (field.RepeatLimit > 0)
+        {
+            return $"繰り返しの回数（0～{field.RepeatLimit}）";
+        }
+        if (field.Kind == "UInt")
+        {
+            return RangeText(field).Replace("ビット", $"{field.Bits} ビット", StringComparison.Ordinal);
+        }
+        if (field.TerminatorHex is { } terminator)
+        {
+            return $"終端 {terminator}（自動付加）";
+        }
+        return HasVariableBytes(field) ? "可変長"
+            : field.Kind == "Hex" ? $"16進 {field.Bytes * 2} 桁" : $"文字列 {field.Bytes} バイトまで";
+    }
+
     private void RebuildTrialRows(MessageField[] active, HashSet<string> automatic)
     {
         string? focused = _trialBoxes.FirstOrDefault(pair => pair.Value.IsFocused).Key;
@@ -210,11 +238,7 @@ internal sealed partial class MessageDefinitionView
                 _trialValues[name] = text;
                 ShowPreview();
             };
-            string note = isAutomatic ? (field.Role == "Size" ? $"自動（メッセージの大きさ。{MessageDiagramLayout.SizeRule(field)}）" : "自動（後ろの項目のバイト数）")
-                : field.RepeatLimit > 0 ? $"繰り返しの回数（0～{field.RepeatLimit}）"
-                : field.Kind == "UInt" ? RangeText(field).Replace("ビット", $"{field.Bits} ビット", StringComparison.Ordinal)
-                : field.Kind == "Hex" ? (string.IsNullOrEmpty(field.LengthFrom) ? $"16進 {field.Bytes * 2} 桁" : "16進（可変長）")
-                : string.IsNullOrEmpty(field.LengthFrom) ? $"文字列 {field.Bytes} バイトまで" : "文字列（可変長）";
+            string note = TrialFieldNote(field, isAutomatic);
             var line = new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(depth * 14, 0, 0, 0),

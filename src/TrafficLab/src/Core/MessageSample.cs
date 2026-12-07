@@ -30,7 +30,7 @@ internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
         for (int i = 0; i < format.Fields.Count; i++)
         {
             var f = format.Fields[i];
-            if (f.Kind == "UInt" || !activeNames.Contains(f.Name)) continue;
+            if (codec.IsAutomatic(f.Name) || f.Kind == "UInt" || !activeNames.Contains(f.Name)) continue;
             string input = inputs[i] ?? InitialValue(f);
             values.Add(f.Name, f.Kind == "Hex" ? string.Concat(input.Where(c => !char.IsWhiteSpace(c))) : input);
         }
@@ -41,9 +41,18 @@ internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
         int bit = 0;
         foreach (var f in format.Fields)
         {
+            if (!activeNames.Contains(f.Name)) continue;
+            if (f.Kind == "Padding")
+            {
+                int padding = MessageCodec.PaddingBits(f, bit);
+                if (padding != 0) ranges.Add(new(f.Name, bit, padding, "0", true));
+                bit += padding;
+                continue;
+            }
             if (!actual.TryGetValue(f.Name, out string value)) continue;
             int size = f.Kind == "UInt" ? f.Bits :
-                (f.Kind == "Hex" ? value.Length / 2 : Format.Utf8.GetByteCount(value)) * 8;
+                ((f.Kind == "Hex" ? value.Length / 2 : Format.Utf8.GetByteCount(value)) +
+                    (f.TerminatorHex?.Length ?? 0) / 2) * 8;
             ranges.Add(new(f.Name, bit, size, value, codec.IsAutomatic(f.Name)));
             bit += size;
         }
@@ -56,10 +65,22 @@ internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
     /// </summary>
     public static string InitialValue(MessageField f)
     {
-        bool fixedSize = string.IsNullOrEmpty(f.LengthFrom);
+        bool fixedSize = string.IsNullOrEmpty(f.LengthFrom) && f.TerminatorHex is null;
+        if (f.Kind == "Padding") return "";
         string value = f.Default ?? (f.Kind == "UInt" && f.RepeatLimit > 0 ? "1" : f.Kind == "UInt" ? "0" : "");
         // 可変長や数値は、初期値をそのまま使う。
-        if (f.Kind == "UInt" || !fixedSize) return value;
+        if (f.Kind == "UInt") return value;
+        if (!fixedSize)
+        {
+            if (f.Default is not null || f.MinBytes is not > 0) return value;
+            if (f.MinBytes.Value > Format.MaxMessageBytes)
+                throw new InvalidDataException($"「{f.Name}」の最小バイト数がプレビュー上限を超えます。");
+            byte first = f.TerminatorHex is null ? (byte)0 : FormatSchema.Terminator(f)[0];
+            // Make the generated sample distinguishable from the delimiter, even at its boundary.
+            return f.Kind == "Hex"
+                ? new string(first == 255 ? '0' : 'F', (int)f.MinBytes.Value * 2)
+                : new string(first == (byte)' ' ? '_' : ' ', (int)f.MinBytes.Value);
+        }
         return f.Kind == "Hex" ? value.PadRight(f.Bytes * 2, '0')
             : value + new string(' ', Math.Max(0, f.Bytes - Format.Utf8.GetByteCount(value)));
     }

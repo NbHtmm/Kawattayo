@@ -38,7 +38,19 @@ internal sealed partial class MessageDefinitionView
                 new() { Name = "second", Bits = 16 },
                 new() { Name = "more", Kind = "Repeat", CountFrom = "second", MaxCount = 63 }]
         };
-        new MessageLibrary([large, sized, variable, manyLayouts], []).Save(path);
+        var alignment = new MessageFormat
+        {
+            Name = "alignment",
+            Fields = [new() { Name = "flag", Bits = 3 }, new() { Name = "pad", Kind = "Padding", AlignmentBytes = 1 },
+                new() { Name = "tail", Bits = 8 }]
+        };
+        var lengthMode = new MessageFormat
+        {
+            Name = "lengthMode",
+            Fields = [new() { Name = "len", Bits = 16 }, new() { Name = "payload", Kind = "Hex", Bytes = 4 },
+                new() { Name = "tail", Bits = 8 }]
+        };
+        new MessageLibrary([large, sized, variable, manyLayouts, alignment, lengthMode], []).Save(path);
         var host = new MessageDefinitionWindow(path);
         var view = host.View;
         host.Show();
@@ -106,6 +118,8 @@ internal sealed partial class MessageDefinitionView
             var reopened = MessageLibrary.Load(path).Find("manyLayouts");
             Require(reopened?.Fields[2].MaxCount == 1201 && reopened.Fields[4].MaxCount == 1201,
                 "両方の最大回数を変えた定義を読み直せる");
+
+            await VerifyLengthAndPaddingEditor(view, path);
         }
         finally
         {

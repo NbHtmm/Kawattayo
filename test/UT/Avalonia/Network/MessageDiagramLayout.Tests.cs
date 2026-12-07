@@ -88,6 +88,39 @@ public sealed class MessageDiagramLayoutTests
     }
 
     [Fact]
+    public void Arrange_MaximumBandFillsTheCorrectNumberOfBitsButDoesNotShiftActualOffsets()
+    {
+        MessageField[] fields = [Number("len", 12), new() { Name = "body", Kind = "Hex", LengthFrom = "len" }, Number("tail", 4)];
+        var diagram = MessageDiagramLayout.Arrange(fields, None, [null, new(8, 40), null]);
+
+        var parts = diagram.Pieces.Where(piece => piece.Field == 1).ToArray();
+        Assert.Equal([20, 20], parts.Select(piece => piece.Bits));
+        Assert.Equal([0L, 20L], parts.Select(piece => piece.Variable!.OffsetBits));
+        Assert.Equal(8, parts[0].Variable!.Extent!.MinBits);
+        Assert.Contains(new DiagramGap(0, 12, 1), diagram.Gaps);
+        Assert.Contains(new DiagramGap(1, 20, 2), diagram.Gaps);
+        var tail = diagram.Pieces.Single(piece => piece.Field == 2);
+        Assert.Equal(4, tail.Start);
+        Assert.Equal(new DiagramRow(DiagramRowKind.Cells, 0, true), diagram.Rows[tail.Row]);
+        Assert.Null(diagram.TotalBits);
+    }
+
+    [Fact]
+    public void Arrange_CompressesAVariableSpanOfMoreThanIntMaxBitsToThreePieces()
+    {
+        long bound = Format.MaxConfiguredMessageBytes * 8;
+        MessageField[] fields = [Number("size", 64), new() { Name = "body", Kind = "Hex", LengthFrom = "size" }];
+        var diagram = MessageDiagramLayout.Arrange(fields, None, [null, new(0, bound)]);
+        var parts = diagram.Pieces.Where(piece => piece.Field == 1).ToArray();
+
+        Assert.Equal(3, parts.Length);
+        Assert.Equal(bound - 64, parts[1].Variable!.OmittedBits);
+        Assert.Equal(bound - 32, parts[^1].Variable!.OffsetBits);
+        Assert.Equal(DiagramRowKind.Folded, diagram.Rows[parts[1].Row].Kind);
+        Assert.Contains(new DiagramGap(parts[^1].Row, 32, 2), diagram.Gaps);
+    }
+
+    [Fact]
     public void Arrange_StartsABandOnItsOwnRowOnlyWhenTheRowBeforeItIsFull()
     {
         var diagram = MessageDiagramLayout.Arrange(

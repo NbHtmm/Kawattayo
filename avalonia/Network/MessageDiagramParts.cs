@@ -40,6 +40,7 @@ internal static class MessageDiagramParts
     /// @brief 区切りにそろえるための予備の部品。入れる場所から区切りまでの大きさで作る。
     internal static readonly IReadOnlyList<DiagramPart> Padding =
     [
+        new("autopad", "自動予備　バイト境界まで", "実際の送受信位置から、次のバイト境界までの予備ビットを自動で決めます。境界にそろっていれば 0 ビットです。"),
         new("pad8", "予備　バイト境界まで", "バイトの区切りまでの残りのビットを、予備の項目で埋めます。クリックすると、区切りがずれている場所に入ります。", Align: 8),
         new("pad16", "予備　2 バイト境界まで", "2 バイト（ワード）の区切りまでを、予備の項目で埋めます。", Align: 16),
         new("pad32", "予備　4 バイト境界まで", "4 バイトの区切りまでを、予備の項目で埋めます。", Align: 32)
@@ -79,6 +80,9 @@ internal static class MessageDiagramParts
         }
         switch (part.Id)
         {
+            case "autopad":
+                return [new() { Name = Name("padding"), Kind = "Padding", AlignmentBytes = 1,
+                    Names = ProtocolNames.Create("自動予備", "Padding", null, null) }];
             case "uint16":
                 return [new() { Name = Name("field", numbered: true), Bits = 16 }];
             case "uint32":

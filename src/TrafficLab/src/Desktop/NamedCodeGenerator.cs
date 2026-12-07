@@ -54,8 +54,14 @@ internal sealed class NamedCodeGenerator
         {
             if (visited.TryGetValue(format.Name, out var known)) return known;
             string symbol = names[format.Name];
-            var members = format.Fields.Select((f, i) => new Member(f, Symbol(f.Names, f.Name, "Field", i, symbol),
-                f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? Visit(byName[f.Structure]) : null)).ToArray();
+            // Padding occupies the wire but has no value in a named data object.
+            var members = format.Fields.Select((Field, Index) => (Field, Index))
+                .Where(entry => entry.Field.Kind != "Padding")
+                .Select(entry => {
+                    var f = entry.Field;
+                    return new Member(f, Symbol(f.Names, f.Name, "Field", entry.Index, symbol),
+                        f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? Visit(byName[f.Structure]) : null);
+                }).ToArray();
             CheckUnique(members.Select(m => (format.Name + "." + m.Field.Name, m.Symbol)), "フィールド");
             var type = new NamedType(format, symbol, members);
             visited.Add(format.Name, type);
@@ -88,7 +94,7 @@ internal sealed class NamedCodeGenerator
                 }
             }
             Flatten(type, "", []);
-            if (!leaves.Select(x => x.Key).SequenceEqual(layout.Fields.Select(x => x.Name)))
+            if (!leaves.Select(x => x.Key).SequenceEqual(layout.Fields.Where(x => x.Kind != "Padding").Select(x => x.Name)))
                 throw new InvalidDataException($"「{layout.Name}」の名前付き構造と通信上の項目が一致しません。");
             return (type, leaves.ToArray(), i);
         }).ToArray();

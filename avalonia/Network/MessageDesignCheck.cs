@@ -275,8 +275,15 @@ internal static partial class MessageDesignCheck
                     placement.Phases |= 1 << (int)(bits & 7);
                     // 手前に可変長があるか、組み合わせによって位置が違う項目は、先頭からの位置が決まらない。
                     placement.Start = variable || (placement.Start != Unset && placement.Start != bits) ? -1 : bits;
-                    bits += leaf.Kind == "UInt" ? Math.Max(0, leaf.Bits) : Math.Max(0, leaf.Bytes) * 8L;
-                    variable |= leaf.Kind != "UInt" && !string.IsNullOrEmpty(leaf.LengthFrom);
+                    // 自動予備はデータの開始位置ではなく、次の項目の開始位置を境界にそろえる。
+                    if (leaf.Kind == "Padding")
+                    {
+                        bits += MessageCodec.PaddingBits(leaf, bits);
+                        continue;
+                    }
+                    bits += leaf.Kind == "UInt" ? Math.Max(0, leaf.Bits) :
+                        (Math.Max(0, leaf.Bytes) + (leaf.MinBytes ?? 0) + (leaf.TerminatorHex?.Length ?? 0) / 2) * 8L;
+                    variable |= leaf.Kind != "UInt" && (leaf.LengthFrom is not null || leaf.TerminatorHex is not null);
                 }
                 endPhases |= 1 << (int)(bits & 7);
                 anyVariable |= variable;
@@ -351,7 +358,7 @@ internal static partial class MessageDesignCheck
                 var leaf = leaves[i];
                 var placement = layout.Leaves[i];
                 string? root = Root(expanded, i);
-                bool byteUnit = leaf.Kind != "UInt" || (leaf.Bits >= 8 && leaf.Bits % 8 == 0);
+                bool byteUnit = leaf.Kind != "Padding" && (leaf.Kind != "UInt" || (leaf.Bits >= 8 && leaf.Bits % 8 == 0));
                 // バイト単位の項目が、バイトの途中から始まることがあるか（LE の数値はエラーとして別に知らせる）。
                 if (byteUnit && (placement.Phases & ~1) != 0 && !leaf.LittleEndian && reported.Add((MidByte.Code, root)))
                 {
@@ -543,7 +550,7 @@ internal static partial class MessageDesignCheck
             return field.Kind switch
             {
                 "UInt" when field.Bits >= 8 => $"U{field.Bits}{(field.LittleEndian ? "L" : "")}",
-                "Hex" or "Text" when string.IsNullOrEmpty(field.LengthFrom) => $"{field.Kind}{field.Bytes}",
+                "Hex" or "Text" when string.IsNullOrEmpty(field.LengthFrom) && field.TerminatorHex is null => $"{field.Kind}{field.Bytes}",
                 "Struct" when !string.IsNullOrEmpty(field.Structure) && field.Values is not { Count: > 0 } => "S" + field.Structure,
                 _ => null
             };
@@ -572,7 +579,8 @@ internal static partial class MessageDesignCheck
 
         private void CheckFixedAfterVariable(List<MessageField> fields)
         {
-            int variable = fields.FindIndex(field => field.Kind is "Hex" or "Text" && !string.IsNullOrEmpty(field.LengthFrom) && string.IsNullOrEmpty(field.WhenField));
+            int variable = fields.FindIndex(field => field.Kind is "Hex" or "Text" &&
+                (field.LengthFrom is not null || field.TerminatorHex is not null) && string.IsNullOrEmpty(field.WhenField));
             // 可変長の項目がなければ対象外。
             if (variable < 0)
             {
@@ -633,7 +641,7 @@ internal static partial class MessageDesignCheck
         }
 
         private static string Signature(MessageField field) =>
-            $"{field.Name}|{field.Kind}|{field.Bits}|{field.Bytes}|{field.LengthFrom}|{field.Structure}|{field.Role}|{field.LittleEndian}|{field.Count}|{field.CountFrom}|{field.MaxCount}";
+            $"{field.Name}|{field.Kind}|{field.Bits}|{field.Bytes}|{field.LengthFrom}|{field.Structure}|{field.Role}|{field.LittleEndian}|{field.Count}|{field.CountFrom}|{field.MaxCount}|{field.MinBytes}|{field.MaxBytes}|{field.TerminatorHex}|{field.AlignmentBytes}";
 
         private static int SharedLength(MessageFormat a, MessageFormat b)
         {

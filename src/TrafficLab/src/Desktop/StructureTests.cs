@@ -87,6 +87,7 @@ internal static class StructureTests
         Reject(() => new FormatSchema([wrong, notShared]).Expand(wrong), "normal message is not a shared type");
 
         RepeatAndDefault();
+        CodegenLayoutOptions();
 
         var bitScenario = BitExample();
         var bitCodec = bitScenario.Compile(false).Codec("byte-frame");
@@ -190,6 +191,36 @@ internal static class StructureTests
             "named C code exposes repeats as fixed arrays");
         Assert(python.Contains("Items: _types.list", StringComparison.Ordinal) && python.Contains("\"count\": 3", StringComparison.Ordinal),
             "Python code keeps lists and the count limit");
+    }
+
+    private static void CodegenLayoutOptions()
+    {
+        var padded = Definition("padded", false, UInt("tag"),
+            new() { Name = "align", Kind = "Padding", AlignmentBytes = 2 },
+            new() { Name = "text", Kind = "Text", TerminatorHex = "00", MinBytes = 1, MaxBytes = 6 });
+        padded.Names = ProtocolNames.Create(null, null, "Padded", null);
+        string source = CodecSourceGenerator.Generate([padded]);
+        Assert(source.Contains("AlignmentBytes = 2", StringComparison.Ordinal) &&
+            source.Contains("TerminatorHex = \"00\"", StringComparison.Ordinal) &&
+            source.Contains("MinBytes = 1L, TerminatorHex", StringComparison.Ordinal) &&
+            source.Contains("public string Text { get; set; }", StringComparison.Ordinal) &&
+            !source.Contains("public string Align { get; set; }", StringComparison.Ordinal),
+            "C# export preserves wire layout options but exposes no padding value");
+
+        var alignmentOnly = Definition("alignment", false, UInt("tag"),
+            new() { Name = "align", Kind = "Padding", AlignmentBytes = 2 });
+        var terminatedOnly = Definition("terminated", false, UInt("tag"),
+            new() { Name = "data", Kind = "Hex", TerminatorHex = "FF", MaxBytes = 6 });
+        var minimumOnly = Definition("minimum", false, UInt("size"),
+            new() { Name = "data", Kind = "Hex", LengthFrom = "size", MinBytes = 1, MaxBytes = 6 });
+        using var legacy = new System.IO.Compression.ZipArchive(
+            new MemoryStream(PortableCodecGenerator.Generate([Definition("legacy", false, UInt("size"),
+                new() { Name = "data", Kind = "Hex", LengthFrom = "size", MinBytes = 0, MaxBytes = 6 })])));
+        Assert(legacy.GetEntry("c/protocol_codec.c") != null && legacy.GetEntry("python/protocol_codec.py") != null,
+            "explicit minimum zero remains supported by portable codecs");
+        Reject(() => PortableCodecGenerator.Generate([alignmentOnly]), "portable output with automatic padding");
+        Reject(() => PortableCodecGenerator.Generate([terminatedOnly]), "portable output with a terminator");
+        Reject(() => PortableCodecGenerator.Generate([minimumOnly]), "portable output with positive minimum length");
     }
 
     private static void Assert(bool condition, string note)

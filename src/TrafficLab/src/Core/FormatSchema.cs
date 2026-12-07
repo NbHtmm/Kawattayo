@@ -85,8 +85,13 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"「{path}」の数え方はメッセージサイズの項目だけに指定できます。");
                 if (field.Values != null && field.Kind != "Struct")
                     throw new InvalidDataException($"「{path}」のメッセージごとの値は共通型を埋め込む項目だけに指定できます。");
-                if (field.MaxBytes.HasValue && (string.IsNullOrEmpty(field.LengthFrom) || field.Kind is not ("Hex" or "Text")))
-                    throw new InvalidDataException($"「{path}」の最大バイト数は可変長のバイト列・文字列だけに指定できます。");
+                bool variable = !string.IsNullOrEmpty(field.LengthFrom);
+                bool terminated = field.TerminatorHex is not null;
+                if ((field.MinBytes.HasValue || field.MaxBytes.HasValue) &&
+                    !(field.Kind is "Hex" or "Text" && (variable || terminated)) ||
+                    terminated && field.Kind is not ("Hex" or "Text") ||
+                    field.AlignmentBytes.HasValue && field.Kind != "Padding")
+                    throw new InvalidDataException($"「{path}」のサイズ・終端・アラインメント指定を確認してください。");
                 if (field.Kind == "Struct")
                 {
                     if (field.Bytes != 0 || field.Bits != 8 || field.LittleEndian || !string.IsNullOrEmpty(field.LengthFrom) ||
@@ -107,10 +112,13 @@ internal sealed class FormatSchema
                     ExpandRepeat(field, path, prefix, row, depth, conditions, header, repeats, prior, selectors, usedLengths, counters);
                     continue;
                 }
-                bool variable = !string.IsNullOrEmpty(field.LengthFrom);
                 if (!string.IsNullOrEmpty(field.Structure) || field.Kind switch {
                     "UInt" => field.Bits is < 1 or > MessageCodec.MaxIntegerBits || field.Bytes != 0 || variable,
-                    "Text" or "Hex" => field.LittleEndian || (variable
+                    "Padding" => field.LittleEndian || field.Bytes != 0 || variable || terminated ||
+                        field.AlignmentBytes is not (>= 1 and <= Format.MaxMessageBytes) || field.Default is not null,
+                    "Text" or "Hex" => field.LittleEndian || (terminated
+                        ? field.Bytes != 0 || variable
+                        : variable
                         ? field.Bytes != 0 || !prior.TryGetValue(field.LengthFrom, out var length) ||
                             selectors.Contains(field.LengthFrom) || counters.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
                             (length.WhenField ?? "") != (field.WhenField ?? "") ||
@@ -118,7 +126,9 @@ internal sealed class FormatSchema
                         : field.Bytes is < 1 or > Format.MaxMessageBytes),
                     _ => true
                 }) throw new InvalidDataException($"フィールド「{path}」の型・幅・長さ参照を確認してください。");
-                long? maxBytes = variable ? VariableMaxBytes(field, prior[field.LengthFrom], path) : null;
+                long? maxBytes = (variable || terminated)
+                    ? VariableMaxBytes(field, variable ? prior[field.LengthFrom] : null, path) : null;
+                if (terminated) _ = Terminator(field);
                 bool size = field.Role == "Size";
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
@@ -128,13 +138,16 @@ internal sealed class FormatSchema
                 // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
                 if (overrides.TryGetValue(path, out string given))
                 {
-                    if (size) throw new InvalidDataException($"「{path}」は自動で入るため、メッセージごとの値を指定できません。");
+                    if (size || field.Kind == "Padding") throw new InvalidDataException($"「{path}」は自動で入るため、メッセージごとの値を指定できません。");
                     usedOverrides.Add(path);
                     initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
-                        Bytes = field.Bytes, LengthFrom = field.LengthFrom, Default = given }, path, maxBytes);
+                        Bytes = field.Bytes, LengthFrom = field.LengthFrom, TerminatorHex = field.TerminatorHex,
+                        MinBytes = field.MinBytes, Default = given }, path, maxBytes);
                 }
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
-                    LengthFrom = variable ? prefix + field.LengthFrom : null, MaxBytes = maxBytes, LittleEndian = field.LittleEndian,
+                    LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = field.MinBytes,
+                    MaxBytes = maxBytes, TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
+                    LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
                     // 役割のある項目は、通信マップの一覧と識別に使うヘッダとして扱う。
                     IsHeader = header || !string.IsNullOrEmpty(field.Role),
@@ -225,12 +238,24 @@ internal sealed class FormatSchema
 
     internal static long VariableMaxBytes(MessageField field, MessageField length, string path)
     {
+        if (length is null && !field.MaxBytes.HasValue)
+            throw new InvalidDataException($"終端付き項目「{path}」には最大バイト数が必要です。");
         long max = field.MaxBytes ?? LegacyMaxBytes(length);
-        if (max < 1 || max > Format.MaxConfiguredMessageBytes)
-            throw new InvalidDataException($"可変長項目「{path}」の最大バイト数を1～{Format.MaxConfiguredMessageBytes:N0}の範囲で指定してください。");
-        if (max > UnsignedCapacity(length.Bits))
+        long min = field.MinBytes ?? 0;
+        if (min < 0 || max < min || max > Format.MaxConfiguredMessageBytes)
+            throw new InvalidDataException($"可変長項目「{path}」の最小・最大バイト数を 0～{Format.MaxConfiguredMessageBytes:N0} の範囲で指定してください。");
+        if (length is not null && max > UnsignedCapacity(length.Bits))
             throw new InvalidDataException($"可変長項目「{path}」の最大 {max:N0} バイトは、長さ項目「{length.Name}」の {length.Bits} ビットに入りません。");
         return max;
+    }
+
+    internal static byte[] Terminator(MessageField field)
+    {
+        string text = field.TerminatorHex;
+        if (string.IsNullOrEmpty(text) || text.Length % 2 != 0 ||
+            text.Length / 2 > Format.MaxMessageBytes || !text.All(Uri.IsHexDigit))
+            throw new InvalidDataException($"「{field.Name}」の終端を1バイト以上の16進数で指定してください。");
+        return Convert.FromHexString(text);
     }
 
     private static long UnsignedCapacity(int bits) => bits >= 63 ? long.MaxValue : (1L << Math.Max(0, bits)) - 1;
@@ -239,15 +264,23 @@ internal sealed class FormatSchema
     {
         if (string.IsNullOrEmpty(field.Default)) return null;
         string value = field.Default;
+        bool variable = field.LengthFrom is not null || field.TerminatorHex is not null;
+        long max = variable ? resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes : field.Bytes;
+        long min = field.MinBytes ?? 0;
         bool valid = field.Kind switch {
             "UInt" => TryInteger(field, value),
             "Hex" => value.Length % 2 == 0 && value.All(Uri.IsHexDigit) &&
-                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes),
+                value.Length / 2 >= min && value.Length / 2 <= max,
             "Text" => !value.Any(char.IsControl) &&
-                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes),
+                Format.Utf8.GetByteCount(value) >= min && Format.Utf8.GetByteCount(value) <= max,
             _ => false
         };
         if (!valid) throw new InvalidDataException($"「{path}」の初期値が項目の種類・大きさに合いません。");
+        if (field.TerminatorHex is not null)
+        {
+            var payload = field.Kind == "Hex" ? Convert.FromHexString(value) : Format.Utf8.GetBytes(value);
+            MessageCodec.CheckTerminatorPayload(field, payload, Terminator(field));
+        }
         return value;
     }
 

@@ -46,13 +46,22 @@ internal static class CodecSourceGenerator
         code.AppendLine("""
 
     public sealed record FieldDefinition(string Name, string Kind, int BitWidth, int FixedBytes,
-        bool LittleEndian, string LengthFrom, IReadOnlyList<(string Field, string EqualsValue)> Conditions);
+        bool LittleEndian, string LengthFrom, IReadOnlyList<(string Field, string EqualsValue)> Conditions)
+    {
+        public long? MinBytes { get; init; }
+        public long? MaxBytes { get; init; }
+        public string TerminatorHex { get; init; }
+        public int? AlignmentBytes { get; init; }
+    }
 
     /// <summary>Returns the field definitions in wire order, including conditional fields.</summary>
     public static IReadOnlyList<FieldDefinition> Describe(string format) =>
         Array.AsReadOnly(Get(format).Fields.Select(field => new FieldDefinition(
             field.Name, field.Kind, field.Kind == "UInt" ? field.Bits : 0, field.Bytes,
-            field.LittleEndian, field.LengthFrom, Array.AsReadOnly(field.Conditions))).ToArray());
+            field.LittleEndian, field.LengthFrom, Array.AsReadOnly(field.Conditions)) {
+                MinBytes = field.MinBytes, MaxBytes = field.MaxBytes, TerminatorHex = field.TerminatorHex,
+                AlignmentBytes = field.AlignmentBytes
+            }).ToArray());
 
     /// <summary>Encodes one message. Nested members use dotted paths; lengths are computed automatically.</summary>
     public static byte[] Encode(string format, IReadOnlyDictionary<string, string> values)
@@ -96,6 +105,9 @@ internal static class CodecSourceGenerator
                 if (field.Kind == "UInt") code.Append($", Bits = {Format.Num(field.Bits)}");
                 if (field.LittleEndian) code.Append(", LittleEndian = true");
                 if (field.MaxBytes is { } maxBytes) code.Append($", MaxBytes = {maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
+                if (field.MinBytes is { } minBytes) code.Append($", MinBytes = {minBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
+                if (field.TerminatorHex is not null) code.Append($", TerminatorHex = {Literal(field.TerminatorHex)}");
+                if (field.AlignmentBytes is { } alignment) code.Append($", AlignmentBytes = {Format.Num(alignment)}");
                 if (field.Bytes != 0) code.Append($", Bytes = {Format.Num(field.Bytes)}");
                 if (field.LengthFrom is { Length: > 0 }) code.Append($", LengthFrom = {Literal(field.LengthFrom)}");
                 if (field.Conditions.Length != 0)
@@ -133,11 +145,23 @@ internal static class CodecSourceGenerator
         // Keep the embedded runtime guard independent of the schema editor.
         internal static long VariableMaxBytes(MessageField field, MessageField length, string path)
         {
-            long capacity = length.Bits >= 63 ? long.MaxValue : (1L << Math.Max(0, length.Bits)) - 1;
-            long limit = field.MaxBytes ?? Math.Min(Format.MaxMessageBytes, capacity);
-            if (limit < 1 || limit > Math.Min(Format.MaxConfiguredMessageBytes, capacity))
-                throw new InvalidDataException($"Invalid byte limit for {path}.");
+            if (length is null && !field.MaxBytes.HasValue)
+                throw new InvalidDataException($"Missing maximum byte length for {path}.");
+            long capacity = length is null || length.Bits >= 63 ? long.MaxValue : (1L << Math.Max(0, length.Bits)) - 1;
+            long limit = field.MaxBytes ?? Math.Max(1, Math.Min(Format.MaxMessageBytes, capacity));
+            long minimum = field.MinBytes ?? 0;
+            if (minimum < 0 || limit < minimum || limit > Math.Min(Format.MaxConfiguredMessageBytes, capacity))
+                throw new InvalidDataException($"Invalid byte limits for {path}.");
             return limit;
+        }
+
+        internal static byte[] Terminator(MessageField field)
+        {
+            string text = field.TerminatorHex;
+            if (string.IsNullOrEmpty(text) || text.Length % 2 != 0 ||
+                text.Length / 2 > Format.MaxMessageBytes || !text.All(Uri.IsHexDigit))
+                throw new InvalidDataException($"Invalid terminator for {field.Name}.");
+            return Convert.FromHexString(text);
         }
     }
 
@@ -154,9 +178,13 @@ internal static class CodecSourceGenerator
         public string Kind { get; init; }
         public int Bits { get; init; } = 8;
         public int Bytes { get; init; }
+        public long? MinBytes { get; init; }
         public long? MaxBytes { get; init; }
+        public string TerminatorHex { get; init; }
+        public int? AlignmentBytes { get; init; }
         public bool LittleEndian { get; init; }
         public string LengthFrom { get; init; }
+        public string Default => null; // Initial editor values are not part of wire encoding.
         public string Structure => null; // Shared definitions were resolved at generation time.
         public (string Field, string EqualsValue)[] Conditions { get; init; } = [];
         public (string Field, int Index)[] Repeats { get; init; } = [];
