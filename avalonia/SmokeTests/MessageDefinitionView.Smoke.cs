@@ -22,6 +22,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await view.Ready;
+            await Settle();
             for (int i = 0; i < 3; i++) Click(view, "MessageDefinitionAddMessage");
             Require(await view.Save(), "不正な編集を試す前の定義を保存する");
             byte[] before = await File.ReadAllBytesAsync(MessageLibrary.PathIn(folder));
@@ -68,8 +69,8 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await window.Ready;
+            await Settle();
             Require(window._definitions.Count == 0 && window._status.Text?.Contains("まだ定義がありません") == true, "空の定義フォルダーを案内付きで開く");
-
             Click(window, "MessageDefinitionAddStructure");
             Click(window, "MessageDefinitionAddMessage");
             Require(window._current is { Name: "message1", IsStructure: false } && window._rows.Count == 2, "メッセージと共通型を追加して選択する");
@@ -167,6 +168,7 @@ internal sealed partial class MessageDefinitionView
             var broken = brokenHost.View;
             brokenHost.Show();
             await broken.Ready;
+            await Settle();
             Click(broken, "MessageDefinitionAddMessage");
             Require(!broken._save.IsEnabled && !await broken.Save() && broken._status.Text?.Contains("読み込めませんでした") == true &&
                 File.ReadAllText(MessageLibrary.PathIn(folder)).Contains("other"), "壊れた定義を上書きしない");
@@ -209,6 +211,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await window.Ready;
+            await Settle();
             // タイトルバーに、この画面の表示・設定と、置き場所から渡した共通設定を並べる。
             var titleButtons = host.GetVisualDescendants().OfType<Button>().ToList();
             Require(titleButtons.Any(button => AutomationProperties.GetAutomationId(button) == "MessageDefinitionDisplayMenu") &&
@@ -216,10 +219,11 @@ internal sealed partial class MessageDefinitionView
                 titleButtons.Any(button => Equals(button.Content, "共通設定…")), "タイトルバーに表示・設定・共通設定を置く");
             ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowList");
             await Settle();
-            Require(!window._leftPane.IsVisible && window._body.ColumnDefinitions[0].Width.Value == 0, "表示メニューで一覧を隠す");
+            Require(!window.PaneShown(ListPaneId), "表示メニューで一覧を隠す");
             ClickMenu(host, "MessageDefinitionDisplayMenu", "MessageDefinitionShowList");
             await Settle();
-            Require(window._leftPane.IsVisible && window._body.ColumnDefinitions[0].Width.Value == 250, "表示メニューで一覧を元の幅で戻す");
+            Require(window.PaneShown(ListPaneId), "表示メニューで一覧を戻す");
+            await WaitForDefinitionControl(window, "MessageDefinitionAddMessage");
             Click(window, "MessageDefinitionAddMessage");
             await Settle();
             // 項目の英名の列は既定で隠し、表示メニューで出せる。
@@ -376,7 +380,21 @@ internal sealed partial class MessageDefinitionView
         box.Text = text;
     }
 
-    private static Task Settle() => Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background).GetTask();
+    private static async Task WaitForDefinitionControl(Control host, string id)
+    {
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            if (host.GetVisualDescendants().OfType<Control>().Any(c => AutomationProperties.GetAutomationId(c) == id)) return;
+            await Settle();
+        }
+        throw new InvalidOperationException("ドックの表示が完了しませんでした：" + id);
+    }
+
+    private static async Task Settle()
+    {
+        await Task.Delay(30);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+    }
 
     private static void Require(bool condition, string scenario)
     {

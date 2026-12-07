@@ -17,10 +17,11 @@ internal sealed class MapPaneDock
 {
     private const string GraphPaneId = "Graph";
     private readonly DockControl _control = new() { InitializeFactory = true, InitializeLayout = false };
-    private readonly Factory _factory = new();
+    private readonly Factory _factory;
     private readonly Dictionary<string, Tool> _tools;
     private readonly Dictionary<string, Control> _contents;
     private readonly MapPaneNode _defaults;
+    private readonly bool _allowFloating;
     private bool _showGraphGrip;
     private bool _gripRefreshQueued;
     private bool _closingWindows;
@@ -31,13 +32,22 @@ internal sealed class MapPaneDock
     private HashSet<string> _knownFloating = new(StringComparer.Ordinal);
     private Action? _save;
 
+    // アプリ内の別のドックへ、定義の編集状態を持ったまま抜け出さないようにする。
+    private sealed class LocalPaneFactory : Factory, IDockDropPolicy
+    {
+        public bool CanDrop(IDockable source, IDockable target, DockOperation operation) =>
+            operation != DockOperation.Window && ReferenceEquals(source.Factory, this) && ReferenceEquals(target.Factory, this);
+    }
+
     internal Control Control => _control;
     internal event Action<string>? PaneClosed;
 
     internal MapPaneDock(string automationId, (string Id, string Title, Control Content)[] panes,
-        MapPaneNode defaults, MapPaneNode? saved)
+        MapPaneNode defaults, MapPaneNode? saved, bool allowFloating = true)
     {
-        _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(pane.Id, pane.Title, pane.Content));
+        _allowFloating = allowFloating;
+        _factory = allowFloating ? new Factory() : new LocalPaneFactory();
+        _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(pane.Id, pane.Title, pane.Content, allowFloating));
         _contents = panes.ToDictionary(pane => pane.Id, pane => pane.Content);
         _defaults = defaults;
         AutomationProperties.SetAutomationId(_control, automationId);
@@ -87,7 +97,7 @@ internal sealed class MapPaneDock
     }
 
     /// @brief テンプレート再生成時も部品の状態を残し、Avalonia の親はひとつに保つ。
-    private static Tool CreateTool(string id, string title, Control content)
+    private static Tool CreateTool(string id, string title, Control content, bool allowFloating)
     {
         // 画面に表示中の入れ物。最後に表示されたものへ部品を載せる。
         var attached = new List<Border>();
@@ -105,7 +115,7 @@ internal sealed class MapPaneDock
             target.Child = content;
         }
         // 見出しのドラッグやメニューから、部品だけを別ウィンドウへ出せるようにする。
-        var tool = new Tool { Id = id, Title = title, CanClose = true, CanPin = false, CanFloat = true };
+        var tool = new Tool { Id = id, Title = title, CanClose = true, CanPin = false, CanFloat = allowFloating };
         tool.Content = new Func<IServiceProvider, object>(_ =>
         {
             var host = new Border();
@@ -210,21 +220,7 @@ internal sealed class MapPaneDock
         var reset = new MenuItem { Header = "配置を初期化" };
         AutomationProperties.SetAutomationId(reset, prefix + "ResetPanes");
         ToolTip.SetTip(reset, "パネルの配置と表示を既定に戻します。別ウィンドウのパネルも元の画面に戻します。");
-        reset.Click += (_, _) =>
-        {
-            var shown = Snapshot();
-            CloseWindows();
-            Apply(null);
-            // 初期配置に含まれないパネルは、個別に閉じた時と同じ後処理を行う。
-            foreach (string id in _tools.Keys)
-            {
-                if (shown.Contains(id) && !_defaults.Contains(id))
-                {
-                    PaneClosed?.Invoke(id);
-                }
-            }
-            save();
-        };
+        reset.Click += (_, _) => { ResetLayout(); save(); };
         menu.Items.Add(reset);
         menu.Opening += (_, _) =>
         {
@@ -244,6 +240,19 @@ internal sealed class MapPaneDock
         };
         return menu;
     }
+
+    internal void ResetLayout()
+    {
+        var shown = Snapshot();
+        CloseWindows();
+        Apply(null);
+        foreach (string id in _tools.Keys)
+        {
+            if (shown.Contains(id) && !_defaults.Contains(id)) PaneClosed?.Invoke(id);
+        }
+    }
+
+    internal void SetPaneTitle(string id, string title) => _tools[id].Title = title;
 
     private static MenuItem CheckItem(string header, string automationId, bool isChecked)
     {
@@ -382,7 +391,7 @@ internal sealed class MapPaneDock
         {
             VisibleDockables = _factory.CreateList<IDockable>(tool), ActiveDockable = tool,
             Proportion = 0.28, IsCollapsable = true, CanCloseLastDockable = true,
-            CanClose = false, CanPin = false, CanFloat = true
+            CanClose = false, CanPin = false, CanFloat = _allowFloating
         };
         // 本体が空のときは、新しいグループを本体の唯一の部品にする。
         if (mainEmpty || root.ActiveDockable is not IDock content)
@@ -602,7 +611,7 @@ internal sealed class MapPaneDock
                 VisibleDockables = _factory.CreateList<IDockable>(tools),
                 ActiveDockable = tools.FirstOrDefault(tool => tool.Id == node.Active) ?? tools.FirstOrDefault(),
                 Proportion = node.Weight, IsCollapsable = tools.Length > 0, CanCloseLastDockable = true,
-                CanClose = false, CanPin = false, CanFloat = true
+                CanClose = false, CanPin = false, CanFloat = _allowFloating
             };
         }
         var children = _factory.CreateList<IDockable>();

@@ -23,6 +23,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await view.Ready;
+            await Settle();
             Click(view, "MessageDefinitionAddStructure");
             Click(view, "MessageDefinitionAddMessage");
             view._tabs.SelectedItem = view._diagramTab;

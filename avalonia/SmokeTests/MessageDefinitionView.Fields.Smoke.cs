@@ -21,6 +21,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await view.Ready;
+            await Settle();
             Require(!view._undoButton.IsEnabled && !view._redoButton.IsEnabled, "読み込み直後は元に戻す先がない");
 
             // 共通型に、ヘッダ用の部品（プロトコルID・メッセージID・メッセージサイズ）を入れる。
@@ -246,6 +247,7 @@ internal sealed partial class MessageDefinitionView
                 saved.Fields[^1] is { Name: "reserved", Bits: 5 }, "保存した定義にメッセージごとの値と予備が入っている");
             await view.Reload();
             await view.Ready;
+            await Settle();
             await Settle();
             Require(!view._undoButton.IsEnabled && view.Definition("common1").Fields[2] is { Role: "Size", SizeBody: true, SizeUnit: 2 },
                 "読み直すと役割と数え方を復元し、元に戻す先を空にする");

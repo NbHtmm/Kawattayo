@@ -15,6 +15,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await view.Ready;
+            await Settle();
             Click(view, "MessageDefinitionAddMessage");
             var source = view._current!;
             source.Fields.Clear();

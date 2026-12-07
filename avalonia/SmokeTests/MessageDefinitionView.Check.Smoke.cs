@@ -28,6 +28,7 @@ internal sealed partial class MessageDefinitionView
         try
         {
             await view.Ready;
+            await Settle();
             Click(view, "MessageDefinitionAddStructure");
             await Settle();
             Click(view, "MessageDefinitionAddMessage");

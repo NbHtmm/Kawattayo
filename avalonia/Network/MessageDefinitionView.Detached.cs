@@ -47,8 +47,7 @@ internal sealed partial class MessageDefinitionView
     /// @brief 別ウィンドウ用の見た目にする：一覧と、読み込み直し・取り込みを隠し、指定の定義を開く。
     private void ConfigureDetached(MessageFormat? shown)
     {
-        _showList = false;
-        ApplySections();
+        _leftPane.IsVisible = false;
         _reload.IsVisible = false;
         _import.IsVisible = false;
         ShowDefinition(shown);

@@ -50,10 +50,11 @@ internal sealed partial class MessageDefinitionView : UserControl
     }
 
     /// @brief owner を渡すと、owner と同じ定義を共有する「別ウィンドウ」用の部品になり、shown の定義だけを編集する。
-    private MessageDefinitionView(string directory, MessageDefinitionView? owner, MessageFormat? shown)
+    private MessageDefinitionView(string directory, MessageDefinitionView? owner, MessageFormat? shown, bool embedded = false)
     {
         _directory = directory;
         _owner = owner;
+        _isBeside = embedded;
         // 別ウィンドウの部品は、親と同じ一覧をそのまま使う（どちらで変えても、同じ定義が変わる）。
         _definitions = owner?._definitions ?? [];
         _rules = owner?._rules ?? [];
@@ -94,17 +95,8 @@ internal sealed partial class MessageDefinitionView : UserControl
         _editor = BuildEditor();
         _editor.IsVisible = false;
         var right = new Panel { Children = { _emptyHint, _editor } };
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("250,4,*") };
-        _body = body;
         _leftPane = left;
-        var panes = BuildDefinitionPanes(right);
-        Grid.SetColumn(panes, 2);
-        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
-        _splitter = splitter;
-        Grid.SetColumn(splitter, 1);
-        body.Children.Add(left);
-        body.Children.Add(splitter);
-        body.Children.Add(panes);
+        var body = BuildDefinitionPanes(left, right);
 
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         commands.Children.Add(_save);

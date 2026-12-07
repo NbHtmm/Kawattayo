@@ -7,10 +7,8 @@ namespace ShareFileWatch;
 /// @brief タイトルバーに置く、この画面の「表示」と「設定」。共通設定・ツールは置き場所のウィンドウが並べる。
 internal sealed partial class MessageDefinitionView
 {
-    private Grid _body = null!;
-    private Control _leftPane = null!, _splitter = null!;
-    private bool _showList = true, _showEnglish;
-    private GridLength _listWidth = new(250);
+    private Control _leftPane = null!;
+    private bool _showEnglish;
 
     /// @brief 共通設定の翻訳AIの欄を開く。置き場所が共通設定を持たないときは null。
     internal Action<Window>? OpenTranslationSettings { get; init; }
@@ -25,7 +23,10 @@ internal sealed partial class MessageDefinitionView
     {
         var items = new List<Control>
         {
-            WindowCommandBar.Check("参照グラフ", "MessageDefinitionShowReferenceGraph", () => _showReferenceGraph, ToggleReferenceGraph),
+            WindowCommandBar.Check("参照グラフ", "MessageDefinitionShowReferenceGraph", () => PaneShown(ReferencePaneId), ToggleReferenceGraph),
+            WindowCommandBar.Check("定義エディター", "MessageDefinitionShowEditor", () => PaneShown(EditorPaneId),
+                shown => SetDefinitionPane(EditorPaneId, shown)),
+            WindowCommandBar.Item("パネル配置を初期化", "MessageDefinitionResetPanes", () => _definitionDock?.ResetLayout()),
             WindowCommandBar.Item("項目と図を横に並べる", "MessageDefinitionShowBeside", () =>
             {
                 if (_current is { } item && OpenBeside(item) is { } pane) pane._tabs.SelectedItem = InDiagram ? pane._fieldsTab : pane._diagramTab;
@@ -34,7 +35,16 @@ internal sealed partial class MessageDefinitionView
         };
         if (_owner is null)
         {
-            items.Add(WindowCommandBar.Check("定義の一覧", "MessageDefinitionShowList", () => _showList, value => { _showList = value; ApplySections(); }));
+            items.Add(WindowCommandBar.Check("定義の一覧", "MessageDefinitionShowList", () => PaneShown(ListPaneId),
+                shown => SetDefinitionPane(ListPaneId, shown)));
+            items.Add(WindowCommandBar.Check("比較エディター", "MessageDefinitionShowComparison", () => PaneShown(ComparisonPaneId),
+                shown =>
+                {
+                    if (!shown) SetDefinitionPane(ComparisonPaneId, false);
+                    else if (_besideView is not null) SetDefinitionPane(ComparisonPaneId, true);
+                    else if (_current is not null) OpenBeside(_current);
+                    else SetStatus("先に、並べる定義を選んでください。");
+                }));
             items.Add(new Separator());
             items.Add(WindowCommandBar.Item("すべてのグループを開く", "MessageDefinitionExpandGroups", () => SetAllCollapsed(false)));
             items.Add(WindowCommandBar.Item("すべてのグループを閉じる", "MessageDefinitionCollapseGroups", () => SetAllCollapsed(true)));
@@ -76,23 +86,6 @@ internal sealed partial class MessageDefinitionView
             BaseUrl = options!.BaseUrl, Model = options.Model, ProtectedKey = options.ProtectedKey, AutoTranslate = enabled
         });
         SetStatus(enabled ? "入力欄を離れたときに、和名・英名を翻訳で補います。" : "自動の翻訳を止めました。「空欄を翻訳で補う」ではいつでも翻訳できます。");
-    }
-
-    /// @brief 表示メニューの選択を、一覧の表示に反映する。
-    private void ApplySections()
-    {
-        var column = _body.ColumnDefinitions[0];
-        // 一覧を隠す前の幅を覚え、戻すときに使う。
-        if (!_showList && column.Width.Value > 0)
-        {
-            _listWidth = column.Width;
-        }
-        column.Width = _showList ? _listWidth : new GridLength(0);
-        _leftPane.IsVisible = _showList;
-        _splitter.IsVisible = _showList;
-        _emptyHint.Text = _showList
-            ? "左の一覧からメッセージを選ぶか、「＋メッセージ」で新しく作成してください。"
-            : "タイトルバーの「表示」→「定義の一覧」で一覧を表示し、メッセージを選んでください。";
     }
 
     private void SetAllCollapsed(bool collapsed)

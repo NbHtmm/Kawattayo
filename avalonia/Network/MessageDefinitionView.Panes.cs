@@ -1,86 +1,71 @@
-using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Layout;
-using Avalonia.Media;
+using Dock.Controls.DeferredContentControl;
 using TrafficLab;
 
 namespace ShareFileWatch;
 
 internal sealed partial class MessageDefinitionView
 {
+    private const string ListPaneId = "Definitions", EditorPaneId = "Editor",
+        ComparisonPaneId = "Comparison", ReferencePaneId = "References";
     private MessageDefinitionView? _besideView;
-    private bool _isBeside;
-    private readonly Grid _workspacePanes = new();
-    private readonly Border _besidePane = new(), _referencePane = new();
-    private readonly GridSplitter _besideSplitter = new() { ResizeDirection = GridResizeDirection.Columns };
-    private readonly GridSplitter _referenceSplitter = new() { ResizeDirection = GridResizeDirection.Columns };
+    private readonly bool _isBeside;
+    private readonly Border _besidePane = new();
+    private MapPaneDock? _definitionDock;
     private MessageReferenceGraph? _referenceGraph;
-    private bool _showReferenceGraph;
 
     private bool InDiagram => ReferenceEquals(_tabs.SelectedItem, _diagramTab);
 
-    private Control BuildDefinitionPanes(Control primary)
+    private Control BuildDefinitionPanes(Control list, Control primary)
     {
-        foreach (double size in new double[] { 1, 0, 0, 0, 0 })
-            _workspacePanes.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(size, size == 0 ? GridUnitType.Pixel : GridUnitType.Star)));
-
-        Control[] parts = [primary, _besideSplitter, _besidePane, _referenceSplitter, _referencePane];
-        for (int i = 0; i < parts.Length; i++)
+        // 比較エディターの中に別のドックを作らず、親と同じドロップ先を使う。
+        if (_isBeside) return primary;
+        _referenceGraph = new MessageReferenceGraph(item =>
         {
-            Grid.SetColumn(parts[i], i);
-            _workspacePanes.Children.Add(parts[i]);
+            if (_owner is not null) OpenBeside(item);
+            else SelectDefinition(item.Name);
+        });
+        var panes = new List<(string Id, string Title, Control Content)>
+        {
+            (EditorPaneId, "定義エディター", primary),
+            (ReferencePaneId, "参照グラフ", _referenceGraph)
+        };
+        var defaults = MapPaneNode.Tab(EditorPaneId);
+        if (_owner is null)
+        {
+            panes.Insert(0, (ListPaneId, "定義の一覧", list));
+            panes.Add((ComparisonPaneId, "比較エディター", _besidePane));
+            defaults = MapPaneNode.Split("horizontal", MapPaneNode.Tab(ListPaneId) with { Weight = 0.22 },
+                defaults with { Weight = 0.78 });
         }
-        ApplyPaneSizes();
-        return _workspacePanes;
+        _definitionDock = new MapPaneDock("MessageDefinitionDock", [..panes], defaults, saved: null, allowFloating: false);
+        // 表と図は作成済みなので、ドックへ載せる段階では描画の待ち時間を設けない。
+        DeferredContentScheduling.SetTimeline(_definitionDock.Control, new DeferredContentPresentationTimeline
+        {
+            InitialDelay = TimeSpan.Zero, FollowUpDelay = TimeSpan.Zero, RevealDuration = TimeSpan.Zero,
+            MaxPresentationsPerPass = 16
+        });
+        return _definitionDock.Control;
     }
 
-    private void ApplyPaneSizes()
-    {
-        Set(1, _besideSplitter, _besidePane, _besideView is not null);
-        Set(3, _referenceSplitter, _referencePane, _showReferenceGraph);
-        void Set(int column, GridSplitter splitter, Border pane, bool visible)
-        {
-            _workspacePanes.ColumnDefinitions[column].Width = new GridLength(5);
-            if (!visible) _workspacePanes.ColumnDefinitions[column].Width = new GridLength(0);
-            var content = _workspacePanes.ColumnDefinitions[column + 1];
-            if (visible != pane.IsVisible || content.Width.Value == 0)
-                content.Width = visible ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-            splitter.IsVisible = pane.IsVisible = visible;
-        }
-    }
+    private bool PaneShown(string id) => _definitionDock?.IsShown(id) == true;
 
-    private static DockPanel DefinitionPane(string label, string id, Control content, Action close, out TextBlock title)
+    private void SetDefinitionPane(string id, bool shown)
     {
-        title = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold, Margin = new Thickness(8, 0) };
-        var cross = Command("×", id, close, label + "を閉じます。");
-        var header = new DockPanel { Margin = new Thickness(0, 0, 5, 0), Children = { cross, title } };
-        DockPanel.SetDock(cross, PanelDock.Right);
-        DockPanel.SetDock(header, PanelDock.Top);
-        return new DockPanel { Children = { header, content } };
+        if (shown) _definitionDock?.ShowAndActivate(id);
+        else _definitionDock?.SetShown(id, false);
     }
 
     private void ToggleReferenceGraph(bool open)
     {
-        _showReferenceGraph = open;
-        if (open && _referenceGraph is null)
-        {
-            _referenceGraph = new MessageReferenceGraph(item =>
-            {
-                if (_owner is not null) OpenBeside(item);
-                else SelectDefinition(item.Name);
-            });
-            _referencePane.Child = DefinitionPane("参照グラフ", "MessageDefinitionCloseReferenceGraph", _referenceGraph,
-                () => ToggleReferenceGraph(false), out _);
-        }
-        ApplyPaneSizes();
+        SetDefinitionPane(ReferencePaneId, open);
         if (open) ShowDiagramPalette(false);
         RefreshReferenceGraph();
     }
 
     private void RefreshReferenceGraph()
     {
-        if (_showReferenceGraph) _referenceGraph?.Refresh(_definitions, _current);
+        if (PaneShown(ReferencePaneId)) _referenceGraph?.Refresh(_definitions, _current);
     }
 
     private MessageDefinitionView? OpenBeside(MessageFormat format)
@@ -90,36 +75,39 @@ internal sealed partial class MessageDefinitionView
         bool diagram = InDiagram;
         if (root._besideView is { } opened && ReferenceEquals(opened._current, format))
         {
+            root.SetDefinitionPane(ComparisonPaneId, true);
             opened._tabs.SelectedItem = diagram ? opened._diagramTab : opened._fieldsTab;
             return opened;
         }
 
-        root.CloseBeside();
-        var pane = new MessageDefinitionView(root._directory, root, format)
+        root.ReleaseComparison(closePane: false);
+        var pane = new MessageDefinitionView(root._directory, root, format, embedded: true)
         {
-            _isBeside = true, TranslationOptions = root.TranslationOptions, OpenTranslationSettings = root.OpenTranslationSettings,
+            TranslationOptions = root.TranslationOptions, OpenTranslationSettings = root.OpenTranslationSettings,
             SaveTranslationOptions = root.SaveTranslationOptions
         };
         pane._tabs.SelectedItem = diagram ? pane._diagramTab : pane._fieldsTab;
         root._besideView = pane;
         root._detached.Add(pane);
-        root._besidePane.Child = DefinitionPane(LabelOf(format), "MessageDefinitionCloseBeside", pane, root.CloseBeside, out var title);
-        pane.CaptionChanged += () => title.Text = pane.Caption;
-        pane.CloseRequested += root.CloseBeside;
-        root.ApplyPaneSizes();
+        root._besidePane.Child = pane;
+        string Title() => "比較： " + pane.Caption;
+        pane.CaptionChanged += () => root._definitionDock?.SetPaneTitle(ComparisonPaneId, Title());
+        pane.CloseRequested += () => root.ReleaseComparison(closePane: true);
+        root._definitionDock?.SetPaneTitle(ComparisonPaneId, Title());
+        root.SetDefinitionPane(ComparisonPaneId, true);
         root.ShowDiagramPalette(false);
         pane.ShowDiagramPalette(false);
         root.UpdateUndoButtons();
         return pane;
     }
 
-    private void CloseBeside()
+    private void ReleaseComparison(bool closePane)
     {
         if (_besideView is not { } pane) return;
         _besideView = null;
         _besidePane.Child = null;
         _detached.Remove(pane);
-        ApplyPaneSizes();
+        if (closePane) SetDefinitionPane(ComparisonPaneId, false);
     }
 
     private MessageFormat? ReferencedStructure(MessageField field) =>
