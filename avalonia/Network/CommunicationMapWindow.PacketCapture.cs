@@ -177,7 +177,7 @@ internal sealed partial class CommunicationMapWindow
             status.Text = "取得を開始しています…";
             string root = Path.Combine(AppContext.BaseDirectory, "captures");
             string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..12];
-            string temporary = Path.Combine(root, ".pending-" + id);
+            var (finalFolder, temporary) = MapCaptureSelection.CaptureFolders(root, id);
             try
             {
                 if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < options.RequiredFreeSpace)
@@ -188,7 +188,7 @@ internal sealed partial class CommunicationMapWindow
                 await active.Completion;
                 stop.IsEnabled = false;
                 status.Text = "ETLを保存し、PCAPNGへ変換しています…";
-                savedTo = Path.Combine(root, id);
+                savedTo = finalFolder;
                 var artifacts = await active.Save(savedTo);
                 results = artifacts.Where(a => a.Status == "収集済み" && a.Relative.EndsWith(".pcapng", StringComparison.OrdinalIgnoreCase) &&
                         File.Exists(Path.Combine(savedTo, a.Relative)))
@@ -207,7 +207,7 @@ internal sealed partial class CommunicationMapWindow
                 status.Text = e.Message;
                 if (Directory.Exists(temporary))
                 {
-                    status.Text += Environment.NewLine + "一時保存先: " + temporary;
+                    status.Text += Environment.NewLine + "記録途中のファイル: " + temporary;
                     savedTo = temporary;
                     folder.IsEnabled = true;
                 }

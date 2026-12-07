@@ -6,13 +6,18 @@ namespace ShareFileWatch;
 internal static partial class MapNpcapCapture
 {
     private const string LoopbackDevice = @"\Device\NPF_Loopback";
+    internal const string FileName = "packets-npcap.pcap";
+    internal const string SummaryFileName = "capture-summary-npcap.txt";
     private const int SnapshotLength = 262144;
     private const uint SafeDllSearch = 0x100 | 0x800; // DLL自身とSystem32だけから依存DLLを探す。
+
+    /// @brief Npcap の DLL の有無を案内の表示に使う。キャプチャできるかは開始時に確認する。
+    internal static bool IsInstalled() => File.Exists(Path.Combine(Environment.SystemDirectory, "Npcap", "wpcap.dll"));
 
     internal static async Task<IMapCaptureSession> Start(string directory, PacketCaptureOptions options)
     {
         Directory.CreateDirectory(directory);
-        string file = Path.GetFullPath(Path.Combine(directory, "packets-npcap.pcap"));
+        string file = Path.GetFullPath(Path.Combine(directory, FileName));
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // ウィンドウとは別のスレッドに、ネイティブハンドルの寿命を閉じ込める。
         var lifetime = new CancellationTokenSource();
@@ -27,7 +32,7 @@ internal static partial class MapNpcapCapture
             finally { lifetime.Dispose(); }
             throw;
         }
-        return new MapCommandCapture(MapCaptureSelection.Label(MapCaptureMethod.Npcap), true, file, options,
+        return CreateSession(file, options,
             async () =>
             {
                 try
@@ -36,9 +41,14 @@ internal static partial class MapNpcapCapture
                     await worker.ConfigureAwait(false);
                 }
                 finally { lifetime.Dispose(); }
-            }, worker: worker);
+            }, worker);
 
     }
+
+    /// @brief ループバック原本と Npcap 専用の診断ログを保存するセッションを組み立てる。
+    internal static MapCommandCapture CreateSession(string file, PacketCaptureOptions options, Func<Task> stop, Task worker) =>
+        new(MapCaptureSelection.Label(MapCaptureMethod.Npcap), true, file, options, stop,
+            worker: worker, summaryName: SummaryFileName);
 
     private static void Capture(string file, TaskCompletionSource ready, CancellationToken stop)
     {

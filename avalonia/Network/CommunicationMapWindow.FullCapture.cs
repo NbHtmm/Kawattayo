@@ -19,11 +19,15 @@ internal sealed partial class CommunicationMapWindow
     private readonly SelectableTextBlock _captureStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
     private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
+
     private readonly ComboBox _packetMethod = new() { MinWidth = 250 };
     private readonly ComboBox _ownerMethod = new() { MinWidth = 250 };
+    private readonly CheckBox _captureLoopback = new() { Content = "PC内（localhost）の通信も同時に記録（Npcap）" };
+
     private readonly Button _captureOptions = new() { Content = "記録設定…" };
     private readonly Button _recordingMenu = new() { Content = "記録を開く ▾" };
     private readonly MapPacketReplayView _packetReplay;
+
     private Control? _liveToolbar;
 
     private IMapCaptureSession? _activeCapture;
@@ -42,9 +46,15 @@ internal sealed partial class CommunicationMapWindow
         AutomationProperties.SetAutomationId(_ownerMethod, "MapExeCaptureMethod");
         AutomationProperties.SetName(_packetMethod, "パケットの取得方法");
         AutomationProperties.SetName(_ownerMethod, "EXE照合情報の取得方法");
+        AutomationProperties.SetAutomationId(_captureLoopback, "MapCaptureLoopback");
+        ToolTip.SetTip(_captureLoopback, "外部との通信を netsh trace または Pktmon で記録しながら、同じ PC 内のアプリ同士の通信も Npcap で記録します。Npcap の導入が必要です。");
+
         var notice = Hint("");
+        AutomationProperties.SetAutomationId(notice, "MapCaptureNotice");
         var start = new Button { Content = "この設定で開始" };
         AutomationProperties.SetAutomationId(start, "MapCaptureConfirm");
+        // 記録設定で変えた上限を、開き直したときの表示へ反映する。
+        menu.Opened += (_, _) => UpdateCaptureMenu(start, notice);
         start.Click += async (_, _) =>
         {
             var plan = ReadCapturePlan();
@@ -53,8 +63,10 @@ internal sealed partial class CommunicationMapWindow
         };
         _packetMethod.SelectionChanged += (_, _) => UpdateCaptureMenu(start, notice);
         _ownerMethod.SelectionChanged += (_, _) => UpdateCaptureMenu(start, notice);
+        _captureLoopback.IsCheckedChanged += (_, _) => UpdateCaptureMenu(start, notice);
         items.Children.Add(Label("パケットの取得方法"));
         items.Children.Add(_packetMethod);
+        items.Children.Add(_captureLoopback);
         items.Children.Add(Label("EXE照合情報の取得方法"));
         items.Children.Add(_ownerMethod);
         items.Children.Add(notice);
@@ -75,16 +87,47 @@ internal sealed partial class CommunicationMapWindow
         box.SelectedIndex = Array.IndexOf(methods, selected);
     }
 
-    private MapCapturePlan ReadCapturePlan() => new(
-        (_packetMethod.SelectedItem as ComboBoxItem)?.Tag is MapCaptureMethod packets ? packets : MapCaptureMethod.None,
-        (_ownerMethod.SelectedItem as ComboBoxItem)?.Tag is MapOwnerCapture owners ? owners : MapOwnerCapture.None);
+    private MapCapturePlan ReadCapturePlan()
+    {
+        var plan = new MapCapturePlan(
+            (_packetMethod.SelectedItem as ComboBoxItem)?.Tag is MapCaptureMethod packets ? packets : MapCaptureMethod.None,
+            (_ownerMethod.SelectedItem as ComboBoxItem)?.Tag is MapOwnerCapture owners ? owners : MapOwnerCapture.None);
+        // 外部との通信を記録する方式のときだけ、PC 内の同時記録の指定を使う。
+        return plan with { Loopback = plan.CanAddLoopback && _captureLoopback.IsChecked == true };
+    }
 
     private void UpdateCaptureMenu(Button start, TextBlock notice)
     {
         var plan = ReadCapturePlan();
         start.IsEnabled = plan.HasSelection;
-        notice.Text = plan.UsesSharedNetsh ? "netsh の1セッションで両方を記録します。" :
-            "選んだ方式だけを実行します。";
+        // PC 内の同時記録は、外部との通信を記録する方式を選んだときだけ選べる。
+        _captureLoopback.IsEnabled = plan.CanAddLoopback;
+
+        notice.Text = (plan.UsesSharedNetsh ? "netsh の1セッションでパケットとEXE照合を記録します。" : "選んだ方式だけを実行します。") +
+            ScopeNote(plan) + Environment.NewLine + CaptureLimitSummary();
+    }
+
+    /// @brief 記録される通信の範囲（外部・PC 内）を、開始前に示す。
+    private string ScopeNote(MapCapturePlan plan)
+    {
+        // localhost 専用の方式では、ブラウザーなど外部との通信が記録に入らない。
+        if (plan.Packets is MapCaptureMethod.Npcap or MapCaptureMethod.Wfp)
+        {
+            return Environment.NewLine + "この方式はPC内（localhost）の通信だけを記録します。外部との通信も記録するには netsh trace か Pktmon を選び、「PC内の通信も同時に記録」にチェックを付けてください。";
+        }
+        // 外部向けの方式だけでは、同じ PC 内のアプリ同士の通信は記録されない。
+        if (plan.CanAddLoopback && !plan.Loopback)
+        {
+            return Environment.NewLine + "外部との通信を記録します。PC内（localhost）の通信は記録されません。" +
+                (MapNpcapCapture.IsInstalled() ? "" : "PC内の通信も記録するには Npcap を導入してください。");
+        }
+        return plan.Loopback ? Environment.NewLine + "外部との通信と、PC内（localhost）の通信を同時に記録します。" : "";
+    }
+
+    private string CaptureLimitSummary()
+    {
+        static string Limit(string? text, string unit) => string.IsNullOrWhiteSpace(text) ? "なし" : text.Trim() + " " + unit;
+        return $"上限：時間 {Limit(_captureMinutes.Text, "分")}・容量 {Limit(_captureSize.Text, "MiB")}（「記録設定…」で変更できます）";
     }
 
     /// @brief ライブ画面と再生画面で操作バーを共有する。
@@ -269,6 +312,7 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
+
         PacketCaptureOptions options;
         try
         {
@@ -293,8 +337,7 @@ internal sealed partial class CommunicationMapWindow
     {
         string id = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
             + "-" + Guid.NewGuid().ToString("N")[..12];
-        string pending = Path.Combine(root, ".pending-" + id);
-        string saved = Path.Combine(root, id);
+        var (saved, pending) = MapCaptureSelection.CaptureFolders(root, id);
         try
         {
             if (new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < options.RequiredFreeSpace)
@@ -310,7 +353,7 @@ internal sealed partial class CommunicationMapWindow
             SetCaptureState(CaptureStage.Finalizing);
             SetCaptureStatus(active.CanReplay ? "記録を保存して、再生用に読み込んでいます…" : "記録を保存しています…");
             var artifacts = await active.Save(saved);
-            string summary = CaptureSaveSummary(plan.Packets, artifacts);
+            string summary = CaptureSaveSummary(plan, artifacts);
             await FinishCaptureReplay(active.CanReplay ? saved : null,
                 $"{active.Method}：{summary}" + Environment.NewLine + saved, commands, inspect);
         }
@@ -319,7 +362,7 @@ internal sealed partial class CommunicationMapWindow
             AppLog.Warning("map.full_capture.failed", e);
             // 収集の途中で失敗しても、起動済みセッションを残さない。
             _activeCapture?.RequestStop();
-            SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "一時保存先：" + pending : ""));
+            SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "記録途中のファイル：" + pending : ""));
         }
         finally
         {
@@ -329,19 +372,29 @@ internal sealed partial class CommunicationMapWindow
     }
 
     /// @brief 原本の形式と再生可否を方式別に表示する。
-    private static string CaptureSaveSummary(MapCaptureMethod method, TrialArtifact[] artifacts)
+    internal static string CaptureSaveSummary(MapCapturePlan plan, TrialArtifact[] artifacts)
     {
-        if (artifacts.Any(a => a.Status == "収集失敗"))
+        bool loopbackSaved = artifacts.Any(a => a.Status == "収集済み" &&
+            string.Equals(a.Relative, MapNpcapCapture.FileName, StringComparison.OrdinalIgnoreCase));
+        if (plan.Packets == MapCaptureMethod.Npcap && !loopbackSaved)
         {
-            return "一部を保存できませんでした。";
+            return "ループバックの PCAP 原本を保存できませんでした。";
         }
-        return method switch
+
+        string summary = artifacts.Any(a => a.Status == "収集失敗") ? "一部を保存できませんでした。" : plan.Packets switch
         {
             MapCaptureMethod.Wfp => "WFP の ETL 原本を保存しました。この形式のパケット再生には未対応です。",
             MapCaptureMethod.Npcap => "ループバックの PCAP 原本を保存しました。",
             MapCaptureMethod.None => "イベントの ETL を保存しました。パケット本文はありません。",
             _ => "ETL 原本を保存しました。"
         };
+        if (!plan.Loopback)
+        {
+            return summary;
+        }
+        return summary + (loopbackSaved
+            ? " PC内（localhost）の通信の PCAP も保存しました。"
+            : " PC内（localhost）の通信の PCAP は保存できませんでした。");
     }
 
     private async Task FinishCaptureReplay(string? saved, string summary, ICommandRunner commands,

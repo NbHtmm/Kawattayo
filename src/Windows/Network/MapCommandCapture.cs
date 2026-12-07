@@ -10,6 +10,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
 {
     private static readonly string[] NetshStatus = ["trace", "show", "status"];
     private readonly string _file;
+    private readonly string _summaryName;
     private readonly TaskCompletionSource _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task<string?> _finished;
 
@@ -20,12 +21,13 @@ internal sealed class MapCommandCapture : IMapCaptureSession
     public void RequestStop() => _stop.TrySetResult();
 
     internal MapCommandCapture(string method, bool packets, string file, PacketCaptureOptions options, Func<Task> stop,
-        bool canReplay = true, Task? worker = null)
+        bool canReplay = true, Task? worker = null, string? summaryName = null)
     {
         Method = method;
         HasPackets = packets;
         CanReplay = packets && canReplay;
         _file = file;
+        _summaryName = summaryName ?? (packets ? "capture-summary.txt" : "owner-capture-summary.txt");
         _finished = Monitor(options, stop, worker);
     }
 
@@ -201,21 +203,31 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         string pending = Path.GetDirectoryName(_file)!;
         try
         {
+            // 方式ごとの診断ログを保存し、既存のログは同じ名前でも上書きしない。
+            using var summary = new StreamWriter(new FileStream(Path.Combine(directory, _summaryName), FileMode.CreateNew));
+            summary.WriteLine(Method);
+            summary.Write(reason ?? "停止して保存しました。");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warning("map.capture.save_summary_failed", error);
+            artifacts.Add(new(_summaryName, "", "収集失敗", error.Message));
+        }
+        try
+        {
             string snapshot = Path.Combine(pending, MapReplayProcessSnapshot.FileName);
             if (File.Exists(snapshot))
             {
                 File.Move(snapshot, Path.Combine(directory, MapReplayProcessSnapshot.FileName), overwrite: false);
             }
-            string summaryName = HasPackets ? "capture-summary.txt" : "owner-capture-summary.txt";
-            File.WriteAllText(Path.Combine(directory, summaryName),
-                Method + Environment.NewLine + (reason ?? "停止して保存しました。"));
+
             File.Delete(Path.Combine(pending, "providers.txt"));
             Directory.Delete(pending, recursive: false);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             AppLog.Warning("map.capture.save_metadata_failed", error);
-            artifacts.Add(new("capture-summary.txt", "", "収集失敗", error.Message));
+            artifacts.Add(new("記録の後処理", "", "収集失敗", error.Message));
         }
         return artifacts.ToArray();
     }

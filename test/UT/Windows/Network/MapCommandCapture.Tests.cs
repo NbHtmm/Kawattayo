@@ -176,6 +176,58 @@ public sealed class MapCommandCaptureTests
     }
 
     [Fact]
+    public async Task Start_NetshWithNpcapSavesBothOriginalsAndDiagnosticLogs()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner();
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.Netsh, Loopback: true),
+            run, fixture.Pending, new(), StartLoopbackWithFixture);
+
+        var artifacts = await session.Save(fixture.Saved);
+        Assert.All(artifacts, artifact => Assert.Equal("収集済み", artifact.Status));
+        Assert.Contains(artifacts, artifact => artifact.Relative == "packets-netsh.etl");
+        Assert.Contains(artifacts, artifact => artifact.Relative == MapNpcapCapture.FileName);
+        Assert.StartsWith("netsh trace" + Environment.NewLine,
+            File.ReadAllText(Path.Combine(fixture.Saved, "capture-summary.txt")));
+        Assert.StartsWith("Npcap（localhost）" + Environment.NewLine,
+            File.ReadAllText(Path.Combine(fixture.Saved, MapNpcapCapture.SummaryFileName)));
+        Assert.Single(run.Seen, cmd => cmd.Arguments.Take(2).SequenceEqual(["trace", "start"]));
+        Assert.False(Directory.Exists(fixture.Pending));
+    }
+
+    [Fact]
+    public async Task Save_WhenNpcapDiagnosticAlreadyExistsPreservesItAndStillSavesPcap()
+    {
+        using var fixture = new Fixture();
+        var session = await StartLoopbackWithFixture(fixture.Pending, new());
+        Directory.CreateDirectory(fixture.Saved);
+        string summary = Path.Combine(fixture.Saved, MapNpcapCapture.SummaryFileName);
+        File.WriteAllText(summary, "previous summary");
+
+        var artifacts = await session.Save(fixture.Saved);
+        Assert.Equal("previous summary", File.ReadAllText(summary));
+        Assert.Contains(artifacts, artifact => artifact.Relative == MapNpcapCapture.FileName && artifact.Status == "収集済み");
+        Assert.Contains(artifacts, artifact => artifact.Name == MapNpcapCapture.SummaryFileName && artifact.Status == "収集失敗");
+    }
+
+    /// @brief ネイティブドライバーの代わりに、合成 PCAP を実際の Npcap 保存処理へ渡す。
+    private static Task<IMapCaptureSession> StartLoopbackWithFixture(string directory, PacketCaptureOptions options)
+    {
+        Directory.CreateDirectory(directory);
+        string file = Path.Combine(directory, MapNpcapCapture.FileName);
+        using (var output = new BinaryWriter(File.Create(file)))
+        {
+            MapNpcapCapture.WriteHeader(output, 0);
+        }
+        var worker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Task.FromResult<IMapCaptureSession>(MapNpcapCapture.CreateSession(file, options, () =>
+        {
+            worker.TrySetResult();
+            return worker.Task;
+        }, worker.Task));
+    }
+
+    [Fact]
     public async Task Start_PacketFailureStopsOnlyAlreadyStartedOwnerSession()
     {
         using var fixture = new Fixture();
@@ -184,6 +236,36 @@ public sealed class MapCommandCaptureTests
             new(MapCaptureMethod.Netsh, MapOwnerCapture.Logman), run, fixture.Pending, new()));
         Assert.Equal(new[] { "logman.exe", "netsh.exe", "logman.exe" }, run.Seen.Select(cmd => Path.GetFileName(cmd.Executable)));
         Assert.Equal(run.Seen[0].Arguments[2], run.Seen[2].Arguments[1]);
+    }
+
+    [Fact]
+    public async Task Start_WorkingFolderInsideSavedFolderLeavesOnlyOneCaptureFolder()
+    {
+        using var fixture = new Fixture();
+        var run = new Runner();
+        var (saved, working) = MapCaptureSelection.CaptureFolders(fixture.Root, "20260101-000000-abc");
+        var session = await MapCaptureSelection.Start(new(MapCaptureMethod.Netsh, MapOwnerCapture.Logman), run, working, new());
+        await session.Save(saved);
+        // 記録ごとのフォルダーは1つだけで、作業用のサブフォルダーは保存後に残らない。
+        Assert.Equal([saved], Directory.GetDirectories(fixture.Root));
+        Assert.False(Directory.Exists(working));
+        Assert.True(File.Exists(Path.Combine(saved, "packets-netsh.etl")));
+        Assert.True(File.Exists(Path.Combine(saved, "process-trace.etl")));
+    }
+
+    [Theory]
+    [InlineData((int)MapCaptureMethod.Npcap)]
+    [InlineData((int)MapCaptureMethod.Wfp)]
+    [InlineData((int)MapCaptureMethod.None)]
+    public async Task Start_LoopbackWithoutExternalMethodIsRejectedBeforeRunning(int method)
+    {
+        var packets = (MapCaptureMethod)method;
+        using var fixture = new Fixture();
+        var run = new Runner();
+        var plan = new MapCapturePlan(packets, MapOwnerCapture.Logman, Loopback: true);
+        Assert.False(plan.CanAddLoopback);
+        await Assert.ThrowsAsync<IOException>(() => MapCaptureSelection.Start(plan, run, fixture.Pending, new()));
+        Assert.Empty(run.Seen);
     }
 
     [Fact]
@@ -199,6 +281,7 @@ public sealed class MapCommandCaptureTests
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Directory.CreateTempSubdirectory("map-capture-tests-").FullName;
+        internal string Root => _root;
         internal string Pending => Path.Combine(_root, "pending");
         internal string Saved => Path.Combine(_root, "saved");
         public void Dispose() => Directory.Delete(_root, recursive: true);

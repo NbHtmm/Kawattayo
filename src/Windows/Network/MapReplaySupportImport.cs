@@ -48,8 +48,9 @@ internal static class MapReplaySupportImport
         foreach (string child in Directory.EnumerateDirectories(root))
         {
             token.ThrowIfCancellationRequested();
-            // キャッシュや参照先は独立した機器として数えず、再帰して探索しない。
+            // キャッシュ・記録中の作業フォルダー・参照先は独立した機器として数えない。
             if (Path.GetFileName(child).Equals(MapReplayCaptureCache.FolderName, StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileName(child).Equals(MapCaptureSelection.RecordingFolderName, StringComparison.OrdinalIgnoreCase) ||
                 (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
             {
                 continue;

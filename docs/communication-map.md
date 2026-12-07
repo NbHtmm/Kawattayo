@@ -37,6 +37,10 @@
 2. **「この設定で開始」** を押します。管理者権限を求められた場合は、許可がある環境でのみ承認してください。
 3. **「停止して保存」** を押します。時間・容量は **「記録設定…」** で指定できます。保存先は EXE の隣の **captures** フォルダです。
 
+netsh trace または Pktmon を選んだ状態で **「PC内（localhost）の通信も同時に記録（Npcap）」** に
+チェックを入れると、導入済みの Npcap で PC 内の通信も記録できます。netsh と併用した場合、同じ
+記録フォルダに netsh の診断ログ（capture-summary.txt）と Npcap の診断ログ（capture-summary-npcap.txt）が残ります。
+
 | パケットの取得方法 | 選ぶ場面 |
 | --- | --- |
 | netsh trace | Windows 標準の機能で通信を ETL に記録します。この ETL の再生には [Microsoft の etl2pcapng.exe](https://github.com/microsoft/etl2pcapng/releases) を指定するか、変換済みの PCAPNG を開きます。 |

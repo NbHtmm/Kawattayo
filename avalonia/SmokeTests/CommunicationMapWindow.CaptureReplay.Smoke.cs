@@ -209,9 +209,16 @@ internal sealed partial class CommunicationMapWindow
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
         CheckCaptureSmoke(ReadCapturePlan() == new MapCapturePlan(MapCaptureMethod.Pktmon, MapOwnerCapture.Netsh),
             "パケット方式の変更によってEXE照合方式が変わりました。");
+        _captureLoopback.IsChecked = true;
+        CheckCaptureSmoke(ReadCapturePlan().Loopback, "Npcap による同時記録を選べません。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Npcap;
+        CheckCaptureSmoke(!_captureLoopback.IsEnabled && !ReadCapturePlan().Loopback,
+            "Npcap 単独でも同時記録が有効です。");
+        _captureLoopback.IsChecked = false;
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.None;
         _ownerMethod.SelectedIndex = (int)MapOwnerCapture.None;
-        var start = ((StackPanel)menu.Content!).Children.OfType<Button>().Single();
+        var start = ((StackPanel)menu.Content!).Children.OfType<Button>()
+            .Single(button => AutomationProperties.GetAutomationId(button) == "MapCaptureConfirm");
         CheckCaptureSmoke(!start.IsEnabled, "両方を取得しない場合にも開始できてしまいます。");
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
     }
