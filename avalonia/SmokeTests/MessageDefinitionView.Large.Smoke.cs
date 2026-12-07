@@ -100,14 +100,16 @@ internal sealed partial class MessageDefinitionView
             Require(await view.Save(), "サイズ欄を16ビットに戻せば保存できる");
 
             view.SelectDefinition("variable");
-            var variableCap = view._rows.Single(row => row.Field.Name == "data").MaxByteCount;
+            var variableCap = view._rows.Single(row => row.Field.Name == "len").MaxByteCount;
+            Require(variableCap.Text == "4" && view._rows.Single(row => row.Field.Name == "data").MaxByteLine.IsVisible == false,
+                "旧可変長の上限を参照先に引き継ぎ、可変部に値域を出さない");
             variableCap.Text = "";
             await Settle();
-            Require(!await view.Save() && view._problem.Text?.Contains("最大バイト数") == true,
+            Require(!await view.Save() && view._problem.Text?.Contains("値域") == true,
                 "可変長の最大バイト数を空欄にすると保存できない");
             variableCap.Text = "6";
             await Settle();
-            Require(await view.Save() && MessageLibrary.Load(path).Find("variable").Fields[1].MaxBytes == 6,
+            Require(await view.Save() && MessageLibrary.Load(path).Find("variable").Fields[0].MaxValue == "6",
                 "可変長の上限を入力すると、保存して読み直せる");
 
             view.SelectDefinition("manyLayouts");

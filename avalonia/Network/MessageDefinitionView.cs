@@ -340,6 +340,7 @@ internal sealed partial class MessageDefinitionView : UserControl
             var library = await Task.Run(() => MessageLibrary.Load(_directory));
             _definitions.Clear();
             _definitions.AddRange(library.Definitions.Select(MessageLibrary.Copy));
+            MigrateLengthValueRanges(_definitions);
             _rules.Clear();
             _rules.AddRange(library.Rules.Select(RuleDraft.From));
             LoadLayout(library);
@@ -523,6 +524,7 @@ internal sealed partial class MessageDefinitionView : UserControl
         var places = DetachedPlaces();
         _definitions.Clear();
         _definitions.AddRange(merged.Definitions);
+        MigrateLengthValueRanges(_definitions);
         // 取り込みで定義を作り直したため、グループの所属を名前で付け直す。
         _groupOf.Clear();
         foreach (var item in _definitions.Where(item => groups.ContainsKey(item.Name)))

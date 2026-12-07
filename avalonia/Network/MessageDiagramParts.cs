@@ -99,8 +99,8 @@ internal static class MessageDiagramParts
                 string length = Name(body + "_len");
                 return
                 [
-                    new() { Name = length, Bits = 16 },
-                    new() { Name = body, Kind = part.Id == "lenhex" ? "Hex" : "Text", LengthFrom = length, MaxBytes = ushort.MaxValue }
+                    new() { Name = length, Bits = 16, MinValue = "0", MaxValue = "65535" },
+                    new() { Name = body, Kind = part.Id == "lenhex" ? "Hex" : "Text", LengthFrom = length }
                 ];
             }
             case "repeat":

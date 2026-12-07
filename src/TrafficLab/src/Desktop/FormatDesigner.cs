@@ -218,6 +218,11 @@ internal sealed class FormatDesigner : UserControl
         if (loadedFields.TryGetValue(row, out var loaded))
         {
             field.Default = loaded.Default;
+            if (field.Kind == "UInt")
+            {
+                field.MinValue = loaded.MinValue;
+                field.MaxValue = loaded.MaxValue;
+            }
             if (field.Kind is "Hex" or "Text")
             {
                 field.TerminatorHex = loaded.TerminatorHex;
@@ -279,7 +284,7 @@ internal sealed class FormatDesigner : UserControl
     {
         var definitions = formats.ToList();
         SetLayoutHelp(definitions.SelectMany(format => format.Fields)
-            .Any(field => field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue));
+            .Any(field => field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue || MessageCodec.HasNumericRange(field)));
         updating = true;
         try
         {
@@ -300,7 +305,7 @@ internal sealed class FormatDesigner : UserControl
                     fields.Rows[index].Tag = field.Names;
                     loadedFields.AddOrUpdate(fields.Rows[index], field);
                     // The grid cannot set these extra parameters; keep their source kind and length mode intact.
-                    if (field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue)
+                    if (field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes.HasValue || MessageCodec.HasNumericRange(field))
                     {
                         var cells = fields.Rows[index].Cells;
                         foreach (int column in new[] { KindColumn, BitsColumn, BytesColumn, LengthColumn, EndianColumn })

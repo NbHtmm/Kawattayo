@@ -21,6 +21,13 @@ internal static class PortableCodecGenerator
         if (messages.SelectMany(message => message.Fields).Any(field =>
             field.Kind == "Padding" || field.TerminatorHex is not null || field.MinBytes is > 0))
             throw new InvalidDataException("パディング・終端付き項目・1バイト以上の最小長を含む定義は C/C++・Python の一括書き出しに対応していません。C#（.cs）を指定してください。");
+        // 長さの上限は旧来のバイト上限に展開済み。それ以外の数値の値域は未対応。
+        if (messages.Any(message =>
+        {
+            var lengths = message.Fields.Select(field => field.LengthFrom).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            return message.Fields.Any(field => MessageCodec.HasNumericRange(field) && !lengths.Contains(field.Name));
+        }))
+            throw new InvalidDataException("数値の値域を含む定義は C/C++・Python の一括書き出しに対応していません。C#（.cs）を指定してください。");
         // C と Python の実行部は、自動で入るメッセージサイズをまだ計算できない。誤った値を送るコードは書き出さない。
         if (messages.Any(message => message.Fields.Any(field => field.SizeStart >= 0)))
             throw new InvalidDataException("自動で入るメッセージサイズを使う定義は、C・Python を含む一括の書き出しにまだ対応していません。");

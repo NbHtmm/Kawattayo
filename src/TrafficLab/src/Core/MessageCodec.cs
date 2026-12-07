@@ -77,6 +77,11 @@ internal sealed class MessageCodec
             }
             // メッセージサイズは、1・2・4 バイト単位の数値で、数え始める位置が項目の範囲にあること。
             if (f.SizeStart >= 0 && (f.Kind != "UInt" || f.SizeUnit is not (1 or 2 or 4) || f.SizeStart > fields.Length)) throw Invalid(f);
+            if (HasNumericRange(f))
+            {
+                if (f.Kind != "UInt") throw Invalid(f);
+                _ = NumericBounds(f);
+            }
             order.Add(f.Name, byName.Count);
             byName.Add(f.Name, f);
         }
@@ -97,6 +102,7 @@ internal sealed class MessageCodec
                     selector.SizeStart >= 0)
                     throw Invalid(f);
                 if (!choices.TryGetValue(key, out var set)) choices.Add(key, set = new(StringComparer.Ordinal));
+                _ = Integer(selector, value);
                 set.Add(value);
             }
         var counters = fields.Where(f => f.RepeatLimit > 0).ToArray();
@@ -106,7 +112,7 @@ internal sealed class MessageCodec
         selectorNames.UnionWith(counters.Select(f => f.Name));
         // 先に候補の個数だけ積算し、総当たりしない場合は候補値の配列を作らない。
         var dimensionCounts = choices.Select(pair => SelectorValueCount(byName[pair.Key], pair.Value.Count))
-            .Concat(counters.Select(f => ReachableCounterLimit(f) + 1));
+            .Concat(counters.Select(f => ReachableCounterLimit(f) - ReachableCounterMinimum(f) + 1));
         long combinations = 1;
         foreach (int dimensionCount in dimensionCounts)
         {
@@ -137,8 +143,9 @@ internal sealed class MessageCodec
         var dimensions = choices.Select(pair => (pair.Key, Values:
             SelectorValueCount(byName[pair.Key], pair.Value.Count) == pair.Value.Count
                 ? pair.Value.ToArray() : pair.Value.Append("").ToArray()))
-            // 回数は 0～上限のすべての値を候補にする。
-            .Concat(counters.Select(f => (f.Name, Values: Enumerable.Range(0, ReachableCounterLimit(f) + 1)
+            // 回数は、カウンタの型・値域と繰り返しの上限を同時に満たすものだけを候補にする。
+            .Concat(counters.Select(f => (f.Name, Values: Enumerable.Range(ReachableCounterMinimum(f),
+                ReachableCounterLimit(f) - ReachableCounterMinimum(f) + 1)
                 .Select(n => n.ToString(CultureInfo.InvariantCulture)).ToArray()))).ToArray();
         var selected = new Dictionary<string, string>(StringComparer.Ordinal);
         // サイズ欄が数え始める位置を各レイアウトで再利用する。回数が多い場合も1欄ごとに全項目を走査しない。
@@ -308,11 +315,28 @@ internal sealed class MessageCodec
             (field.Bytes + (field.MinBytes ?? 0) + (terminators.GetValueOrDefault(field.Name)?.Length ?? 0)) * 8L;
 
     // 明示された選択値だけで型の範囲を使い切らない場合は「どれにも当てはまらない」を足す。
-    private static int SelectorValueCount(MessageField selector, int count) =>
-        selector.Bits < 31 && (1 << selector.Bits) == count ? count : count + 1;
+    private static int SelectorValueCount(MessageField selector, int count)
+    {
+        if (!HasNumericRange(selector))
+            return selector.Bits < 31 && (1 << selector.Bits) == count ? count : count + 1;
+        var (min, max) = NumericBounds(selector);
+        return max - min + 1 == count ? count : count + 1;
+    }
 
-    private static int ReachableCounterLimit(MessageField counter) =>
-        counter.Bits < 31 ? Math.Min(counter.RepeatLimit, (1 << counter.Bits) - 1) : counter.RepeatLimit;
+    private static int ReachableCounterMinimum(MessageField counter)
+    {
+        if (!HasNumericRange(counter)) return 0;
+        var bounds = NumericBounds(counter);
+        if (bounds.Min > counter.RepeatLimit)
+            throw new InvalidDataException($"繰り返しの回数「{counter.Name}」の最小値が最大回数を超えています。");
+        return (int)bounds.Min;
+    }
+
+    private static int ReachableCounterLimit(MessageField counter)
+    {
+        int limit = counter.Bits < 31 ? Math.Min(counter.RepeatLimit, (1 << counter.Bits) - 1) : counter.RepeatLimit;
+        return HasNumericRange(counter) ? (int)BigInteger.Min(limit, NumericBounds(counter).Max) : limit;
+    }
 
     private static bool Active(MessageField field, Dictionary<string, string> selectors)
     {
@@ -357,7 +381,33 @@ internal sealed class MessageCodec
     private static InvalidDataException Invalid(MessageField f) =>
         new($"フィールド「{f?.Name}」の名前・型・幅・長さ参照を確認してください。");
 
-    internal static BigInteger Integer(MessageField f, string text)
+    internal static BigInteger Integer(MessageField f, string text) => CheckNumericValue(f, ReadUnsigned(f, text));
+
+    internal static bool HasNumericRange(MessageField f) => f.MinValue is not null || f.MaxValue is not null;
+
+    /// @brief ビット幅とは別の値域を読み取る。片側を省略した通常の数値は、型の端まで許容する。
+    internal static (BigInteger Min, BigInteger Max) NumericBounds(MessageField field)
+    {
+        try
+        {
+            BigInteger min = field.MinValue is null ? BigInteger.Zero : ReadUnsigned(field, field.MinValue);
+            BigInteger max = field.MaxValue is null ? (BigInteger.One << field.Bits) - 1 : ReadUnsigned(field, field.MaxValue);
+            if (min <= max) return (min, max);
+        }
+        catch (InvalidDataException) { }
+        throw new InvalidDataException($"数値項目「{field.Name}」の値域を確認してください。最小・最大は {field.Bits} ビットで表せる範囲とし、最小値は最大値以下にしてください。");
+    }
+
+    private static BigInteger CheckNumericValue(MessageField field, BigInteger value)
+    {
+        if (!HasNumericRange(field)) return value;
+        var (min, max) = NumericBounds(field);
+        if (value < min || value > max)
+            throw new InvalidDataException($"数値項目「{field.Name}」の値が、設定された値域 {min}～{max} の外です。");
+        return value;
+    }
+
+    private static BigInteger ReadUnsigned(MessageField f, string text)
     {
         if (string.IsNullOrEmpty(text) || text.Length > MaxIntegerBits + 2) throw Invalid(f);
         bool hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
@@ -573,6 +623,7 @@ internal sealed class MessageCodec
             BigInteger n = f.SizeStart >= 0 ? SizeValue(f, sizes[f.SizeStart]) : lengthTargets.TryGetValue(f.Name, out var target) ?
                 prepared[target.Name].Length : Integer(f, values.GetValueOrDefault(f.Name));
             if (bits + f.Bits > data.Length * 8 || n.GetBitLength() > f.Bits) throw Invalid(f);
+            _ = CheckNumericValue(f, n);
             if (!n.TryWriteBytes(magnitude, out int written, isUnsigned: true)) throw Invalid(f);
             for (int i = 0; i < f.Bits; i++, bits++)
             {
@@ -650,7 +701,7 @@ internal sealed class MessageCodec
                     if ((raw[bits / 8] & (0x80 >> (bits % 8))) != 0)
                         numberBytes[shift / 8] |= (byte)(1 << (shift % 8));
                 }
-                var n = new BigInteger(numberBytes, isUnsigned: true);
+                var n = CheckNumericValue(f, new BigInteger(numberBytes, isUnsigned: true));
                 // 上限を超える回数は、要素の位置を決められないため形式外として扱う。
                 if (f.RepeatLimit > 0 && n > f.RepeatLimit) throw Invalid(f);
                 values.Add(f.Name, n.ToString(CultureInfo.InvariantCulture));

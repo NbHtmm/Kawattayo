@@ -63,6 +63,12 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"「{definition.Name}」の項目名が空、不正、または重複しています。");
                 string path = prefix + field.Name;
                 ProtocolNames.Validate(field.Names, path);
+                if (MessageCodec.HasNumericRange(field))
+                {
+                    if (field.Kind != "UInt" || field.Bits is < 1 or > MessageCodec.MaxIntegerBits)
+                        throw new InvalidDataException($"「{path}」の値域は数値項目だけに指定できます。");
+                    _ = MessageCodec.NumericBounds(field);
+                }
                 int row = depth == 0 ? i : rootIndex;
                 bool header = inheritedHeader || field.IsHeader;
                 var conditions = inherited;
@@ -128,13 +134,15 @@ internal sealed class FormatSchema
                 }) throw new InvalidDataException($"フィールド「{path}」の型・幅・長さ参照を確認してください。");
                 long? maxBytes = (variable || terminated)
                     ? VariableMaxBytes(field, variable ? prior[field.LengthFrom] : null, path) : null;
+                long? minBytes = variable && MessageCodec.HasNumericRange(prior[field.LengthFrom])
+                    ? (long)MessageCodec.NumericBounds(prior[field.LengthFrom]).Min : field.MinBytes;
                 if (terminated) _ = Terminator(field);
                 bool size = field.Role == "Size";
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
                 // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
                 if (field.Kind == "UInt" && !size) prior.Add(field.Name, field);
-                string initial = CheckDefault(field, path, maxBytes);
+                string initial = CheckDefault(field, path, maxBytes, minBytes);
                 // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
                 if (overrides.TryGetValue(path, out string given))
                 {
@@ -142,10 +150,11 @@ internal sealed class FormatSchema
                     usedOverrides.Add(path);
                     initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
                         Bytes = field.Bytes, LengthFrom = field.LengthFrom, TerminatorHex = field.TerminatorHex,
-                        MinBytes = field.MinBytes, Default = given }, path, maxBytes);
+                        MinBytes = minBytes, MinValue = field.MinValue, MaxValue = field.MaxValue, Default = given }, path, maxBytes, minBytes);
                 }
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
-                    LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = field.MinBytes,
+                    LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = minBytes,
+                    MinValue = field.MinValue, MaxValue = field.MaxValue,
                     MaxBytes = maxBytes, TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
                     LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
@@ -238,6 +247,16 @@ internal sealed class FormatSchema
 
     internal static long VariableMaxBytes(MessageField field, MessageField length, string path)
     {
+        if (length is not null && MessageCodec.HasNumericRange(length))
+        {
+            // 数値項目側に移した値域を唯一の設定とする。実装のフレーム上限は別に適用する。
+            if (string.IsNullOrWhiteSpace(length.MinValue) || string.IsNullOrWhiteSpace(length.MaxValue))
+                throw new InvalidDataException($"長さ項目「{length.Name}」の最小値と最大値は必須です。");
+            var bounds = MessageCodec.NumericBounds(length);
+            if (bounds.Min > Format.MaxConfiguredMessageBytes)
+                throw new InvalidDataException($"長さ項目「{length.Name}」の最小値が扱える最大バイト数を超えています。");
+            return (long)System.Numerics.BigInteger.Min(bounds.Max, Format.MaxConfiguredMessageBytes);
+        }
         if (length is null && !field.MaxBytes.HasValue)
             throw new InvalidDataException($"終端付き項目「{path}」には最大バイト数が必要です。");
         long max = field.MaxBytes ?? LegacyMaxBytes(length);
@@ -260,13 +279,13 @@ internal sealed class FormatSchema
 
     private static long UnsignedCapacity(int bits) => bits >= 63 ? long.MaxValue : (1L << Math.Max(0, bits)) - 1;
 
-    internal static string CheckDefault(MessageField field, string path, long? resolvedMaxBytes = null)
+    internal static string CheckDefault(MessageField field, string path, long? resolvedMaxBytes = null, long? resolvedMinBytes = null)
     {
         if (string.IsNullOrEmpty(field.Default)) return null;
         string value = field.Default;
         bool variable = field.LengthFrom is not null || field.TerminatorHex is not null;
         long max = variable ? resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes : field.Bytes;
-        long min = field.MinBytes ?? 0;
+        long min = resolvedMinBytes ?? field.MinBytes ?? 0;
         bool valid = field.Kind switch {
             "UInt" => TryInteger(field, value),
             "Hex" => value.Length % 2 == 0 && value.All(Uri.IsHexDigit) &&

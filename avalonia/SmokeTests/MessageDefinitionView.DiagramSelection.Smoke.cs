@@ -64,7 +64,8 @@ internal sealed partial class MessageDefinitionView
             view.PressKey(view._diagram, Key.V, KeyModifiers.Control);
             Require(target.Fields.Count == 2 && view._status.Text!.Contains("参照"),
                 "他定義に貼り付けるとき、選んでいない同名項目を勝手に参照しない");
-            Require(await view.Save(), "複数選択の編集後も定義を保存できる");
+            bool saved = await view.Save();
+            Require(saved, $"複数選択の編集後も定義を保存できる：{view._problem.Text} {view._status.Text}");
         }
         finally
         {

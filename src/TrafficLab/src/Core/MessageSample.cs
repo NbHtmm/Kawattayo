@@ -69,7 +69,13 @@ internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
         if (f.Kind == "Padding") return "";
         string value = f.Default ?? (f.Kind == "UInt" && f.RepeatLimit > 0 ? "1" : f.Kind == "UInt" ? "0" : "");
         // 可変長や数値は、初期値をそのまま使う。
-        if (f.Kind == "UInt") return value;
+        if (f.Kind == "UInt")
+        {
+            if (f.Default is not null || !MessageCodec.HasNumericRange(f)) return value;
+            var (min, max) = MessageCodec.NumericBounds(f);
+            return System.Numerics.BigInteger.Clamp(f.RepeatLimit > 0 ? 1 : 0, min, max)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         if (!fixedSize)
         {
             if (f.Default is not null || f.MinBytes is not > 0) return value;

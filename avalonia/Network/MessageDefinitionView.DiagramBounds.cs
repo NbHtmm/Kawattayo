@@ -31,7 +31,16 @@ internal sealed partial class MessageDefinitionView
                 {
                     var counter = fields.Take(index).LastOrDefault(other => other.Name == length && other.Kind == "UInt");
                     if (counter is null) return null;
-                    max ??= FormatSchema.LegacyMaxBytes(counter);
+                    try
+                    {
+                        max = FormatSchema.VariableMaxBytes(field, counter, field.Name);
+                        if (MessageCodec.HasNumericRange(counter))
+                        {
+                            long minimum = (long)MessageCodec.NumericBounds(counter).Min;
+                            return new(Math.Min(minimum * 8, limit), Math.Min(max.Value * 8, limit));
+                        }
+                    }
+                    catch (System.IO.InvalidDataException) { return null; }
                 }
                 long min = field.MinBytes ?? 0;
                 if (max is not (>= 0 and <= Format.MaxConfiguredMessageBytes) || min < 0 || min > max.Value) return null;

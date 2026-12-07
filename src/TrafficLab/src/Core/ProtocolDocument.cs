@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Encodings.Web;
@@ -13,7 +14,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 8, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
+    internal const int CurrentVersion = 9, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -70,8 +71,13 @@ internal sealed class ProtocolDocument
     {
         Resolve(definitions, out bool unaligned, maxDefinitions);
         int exportVersion = Math.Max(unaligned ? 6 : 1, ExportVersion(definitions));
-        ProtocolType ConvertType(MessageFormat format) => new() {
-            Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes, Fields = format.Fields.Select(f => new ProtocolField {
+        ProtocolType ConvertType(MessageFormat format)
+        {
+            // v9 では旧定義に混在する長さ参照も、参照先の数値項目にまとめて書く。
+            var lengthUsers = format.Fields.Where(field => !string.IsNullOrEmpty(field.LengthFrom))
+                .ToDictionary(field => field.LengthFrom, StringComparer.Ordinal);
+            return new ProtocolType { Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes,
+                Fields = format.Fields.Select(f => new ProtocolField {
                 Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = NumberElement(f) ? f.Bits : null,
                 ByteOrder = NumberElement(f) && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
@@ -79,8 +85,12 @@ internal sealed class ProtocolDocument
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
                 AlignmentBytes = f.AlignmentBytes,
                 TerminatorHex = f.TerminatorHex is null ? null : Convert.ToHexString(FormatSchema.Terminator(f)),
-                MinBytes = exportVersion >= 8 && (!string.IsNullOrEmpty(f.LengthFrom) || f.TerminatorHex is not null) ? f.MinBytes ?? 0 : null,
-                MaxBytes = f.TerminatorHex is not null ? f.MaxBytes : string.IsNullOrEmpty(f.LengthFrom) ? null :
+                MinValue = f.MinValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var lower)
+                    ? (lower.MinBytes ?? 0).ToString(CultureInfo.InvariantCulture) : null),
+                MaxValue = f.MaxValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var upper)
+                    ? (upper.MaxBytes ?? FormatSchema.LegacyMaxBytes(f)).ToString(CultureInfo.InvariantCulture) : null),
+                MinBytes = (f.TerminatorHex is not null || exportVersion == 8 && !string.IsNullOrEmpty(f.LengthFrom)) ? f.MinBytes ?? 0 : null,
+                MaxBytes = f.TerminatorHex is not null ? f.MaxBytes : exportVersion >= 9 || string.IsNullOrEmpty(f.LengthFrom) ? null :
                     f.MaxBytes ?? FormatSchema.LegacyMaxBytes(format.Fields.First(length => length.Name == f.LengthFrom)),
                 Type = f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? f.Structure : null,
                 Count = f.Kind == "Repeat" && f.Count > 0 ? f.Count : null,
@@ -92,8 +102,9 @@ internal sealed class ProtocolDocument
                 SizeUnit = f.Role == "Size" && f.SizeUnit > 1 ? f.SizeUnit : null,
                 Values = f.Kind == "Struct" && f.Values is { Count: > 0 } ? new(f.Values, StringComparer.Ordinal) : null,
                 When = string.IsNullOrEmpty(f.WhenField) ? null : new ProtocolCondition { Field = f.WhenField, EqualsValue = f.WhenEquals }
-            }).ToList()
-        };
+                }).ToList()
+            };
+        }
         var document = new ProtocolDocument {
             Version = exportVersion,
             Types = definitions.Any(f => f.IsStructure) ? definitions.Where(f => f.IsStructure).Select(ConvertType).ToList() : null,
@@ -143,6 +154,7 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
+        if (items.Any(item => item.Fields.Any(MessageCodec.HasNumericRange))) return 9;
         if (items.Any(item => item.Fields.Any(field =>
             field.MinBytes.HasValue || field.MaxBytes == 0 || field.TerminatorHex is not null || field.Kind == "Padding"))) return 8;
         if (items.Any(item => item.MaxWireBytes.HasValue ||
@@ -206,14 +218,25 @@ internal sealed class ProtocolDocument
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
             bool variable = field.Kind is "hex" or "text" && (field.LengthFrom is not null || field.TerminatorHex is not null);
+            if ((field.MinValue is not null || field.MaxValue is not null) && (version < 9 || field.Kind != "uint"))
+                throw new InvalidDataException($"「{type.Name}.{field.Name}」の minValue・maxValue は v9 以降の数値項目だけに指定できます。");
+            if (version >= 9 && field.LengthFrom is not null)
+            {
+                if (field.MinBytes.HasValue || field.MaxBytes.HasValue)
+                    throw new InvalidDataException($"「{type.Name}.{field.Name}」の値域は参照先の数値項目に指定してください。");
+                var parent = result.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
+                if (string.IsNullOrWhiteSpace(parent?.MinValue) || string.IsNullOrWhiteSpace(parent.MaxValue))
+                    throw new InvalidDataException($"長さ項目「{field.LengthFrom}」の最小値と最大値は必須です。");
+            }
+            bool legacyOrTerminated = version < 9 || field.TerminatorHex is not null;
             if ((field.MinBytes.HasValue || field.MaxBytes.HasValue) && !variable ||
                 field.MaxBytes.HasValue && version < 7 || field.MinBytes.HasValue && version < 8 ||
                 field.TerminatorHex is not null && (version < 8 || !variable) ||
                 field.AlignmentBytes.HasValue && (version < 8 || field.Kind != "padding"))
                 throw new InvalidDataException($"「{type.Name}.{field.Name}」のアラインメント・終端・最小/最大バイト数の指定を確認してください。");
-            if (version >= 8 && variable && !field.MinBytes.HasValue)
+            if (version >= 8 && variable && legacyOrTerminated && !field.MinBytes.HasValue)
                 throw new InvalidDataException($"可変長項目「{type.Name}.{field.Name}」には最小バイト数（minBytes）が必要です。");
-            if (version >= 7 && variable && field.MaxBytes is null)
+            if (version >= 7 && variable && legacyOrTerminated && field.MaxBytes is null)
                 throw new InvalidDataException($"可変長項目「{type.Name}.{field.Name}」には最大バイト数（maxBytes）が必要です。");
             long? maxBytes = field.MaxBytes;
             // 旧定義は長さ欄が持てる範囲と以前のアプリ上限の小さい方を引き継ぐ。
@@ -225,6 +248,7 @@ internal sealed class ProtocolDocument
                 Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", "repeat" => "Repeat", "padding" => "Padding", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
                 LengthFrom = field.LengthFrom, MinBytes = field.MinBytes, MaxBytes = maxBytes, Structure = field.Type,
+                MinValue = field.MinValue, MaxValue = field.MaxValue,
                 TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
                 WhenField = field.When?.Field, WhenEquals = field.When?.EqualsValue,
                 Count = field.Count ?? 0, CountFrom = field.CountFrom, MaxCount = field.MaxCount ?? 0, Default = field.Default,
@@ -279,6 +303,8 @@ internal sealed class ProtocolField
     public string LengthFrom { get; set; }
     public long? MaxBytes { get; set; }
     public long? MinBytes { get; set; }
+    public string MinValue { get; set; }
+    public string MaxValue { get; set; }
     public string TerminatorHex { get; set; }
     public int? AlignmentBytes { get; set; }
     public string Type { get; set; }

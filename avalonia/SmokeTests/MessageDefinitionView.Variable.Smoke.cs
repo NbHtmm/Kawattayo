@@ -24,14 +24,16 @@ internal sealed partial class MessageDefinitionView
         var payload = view._rows.Single(row => row.Field.Name == "payload");
         payload.Length.SelectedIndex = 1;
         await Settle();
-        Require(payload.MinByteCount.Text == "0" && payload.MaxByteCount.Text == "65535",
-            "16ビットの長さ欄を選ぶと範囲を0～65535で初期化する");
-        payload.MinByteCount.Text = "2";
-        payload.MaxByteCount.Text = "18";
+        var length = view._rows.Single(row => row.Field.Name == "len");
+        Require(length.MinByteCount.Text == "0" && length.MaxByteCount.Text == "65535" && !payload.MaxByteLine.IsVisible,
+            "16ビットの長さ欄を選ぶと参照先の値域を0～65535で初期化する");
+        length.MinByteCount.Text = "2";
+        length.MaxByteCount.Text = "18";
         await Settle();
         Require(await view.Save(), "長さ参照と最小値・最大値を保存する");
         var loaded = MessageLibrary.Load(path).Find("lengthMode");
-        Require(loaded.Fields[1].LengthFrom == "len" && loaded.Fields[1].MinBytes == 2 && loaded.Fields[1].MaxBytes == 18,
+        Require(loaded.Fields[1].LengthFrom == "len" && loaded.Fields[1].MinBytes is null && loaded.Fields[1].MaxBytes is null &&
+            loaded.Fields[0].MinValue == "2" && loaded.Fields[0].MaxValue == "18",
             "長さ参照と範囲を再読込できる");
 
         payload = view._rows.Single(row => row.Field.Name == "payload");

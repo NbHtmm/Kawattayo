@@ -68,7 +68,7 @@ internal sealed partial class MessageDefinitionView
             var message = view.Definition("message1");
             var length = message.Fields.Single(field => field.Name == "text_len");
             var text = message.Fields.Single(field => field.Name == "text");
-            view.Row(text).MaxByteCount.Text = "4095";
+            view.Row(length).MaxByteCount.Text = "4095";
             view.Row(length).Size.Text = "12";
             await Settle();
             Require(length.Bits == 12 && view._problem.IsVisible && view._problem.Text!.Contains("バイトの区切りで終わっていません（あと 4 ビット）"),

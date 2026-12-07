@@ -48,6 +48,8 @@ internal static class CodecSourceGenerator
     public sealed record FieldDefinition(string Name, string Kind, int BitWidth, int FixedBytes,
         bool LittleEndian, string LengthFrom, IReadOnlyList<(string Field, string EqualsValue)> Conditions)
     {
+        public string MinValue { get; init; }
+        public string MaxValue { get; init; }
         public long? MinBytes { get; init; }
         public long? MaxBytes { get; init; }
         public string TerminatorHex { get; init; }
@@ -60,6 +62,7 @@ internal static class CodecSourceGenerator
             field.Name, field.Kind, field.Kind == "UInt" ? field.Bits : 0, field.Bytes,
             field.LittleEndian, field.LengthFrom, Array.AsReadOnly(field.Conditions)) {
                 MinBytes = field.MinBytes, MaxBytes = field.MaxBytes, TerminatorHex = field.TerminatorHex,
+                MinValue = field.MinValue, MaxValue = field.MaxValue,
                 AlignmentBytes = field.AlignmentBytes
             }).ToArray());
 
@@ -105,6 +108,8 @@ internal static class CodecSourceGenerator
                 if (field.Kind == "UInt") code.Append($", Bits = {Format.Num(field.Bits)}");
                 if (field.LittleEndian) code.Append(", LittleEndian = true");
                 if (field.MaxBytes is { } maxBytes) code.Append($", MaxBytes = {maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
+                if (field.MinValue is not null) code.Append($", MinValue = {Literal(field.MinValue)}");
+                if (field.MaxValue is not null) code.Append($", MaxValue = {Literal(field.MaxValue)}");
                 if (field.MinBytes is { } minBytes) code.Append($", MinBytes = {minBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
                 if (field.TerminatorHex is not null) code.Append($", TerminatorHex = {Literal(field.TerminatorHex)}");
                 if (field.AlignmentBytes is { } alignment) code.Append($", AlignmentBytes = {Format.Num(alignment)}");
@@ -177,6 +182,8 @@ internal static class CodecSourceGenerator
         public string Name { get; init; }
         public string Kind { get; init; }
         public int Bits { get; init; } = 8;
+        public string MinValue { get; init; }
+        public string MaxValue { get; init; }
         public int Bytes { get; init; }
         public long? MinBytes { get; init; }
         public long? MaxBytes { get; init; }
