@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
+using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
 using TrafficLab;
@@ -76,7 +77,7 @@ internal sealed record MessageReferenceLayout(IReadOnlyList<MessageReferenceNode
 /// <summary>定義間の直接参照を矢印で示し、ノードから定義へ移動できる部品。</summary>
 internal sealed class MessageReferenceGraph : UserControl
 {
-    private const double BoxWidth = 152, BoxHeight = 52, ColumnPitch = 226, RowPitch = 70, Inset = 18;
+    private const double BoxWidth = 152, BoxHeight = 52, ColumnPitch = 250, RowPitch = 70, Inset = 18;
     private static readonly IBrush EdgeBrush = Brushes.SlateGray, AccentBrush = Brushes.DodgerBlue;
     private static readonly IBrush SelectedFill = new SolidColorBrush(Color.FromArgb(0x40, 0x1E, 0x90, 0xFF));
     private readonly Canvas _graph = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
@@ -93,6 +94,7 @@ internal sealed class MessageReferenceGraph : UserControl
 
     internal MessageReferenceGraph(Action<MessageFormat> openDefinition, Action<MessageFormat, MessageField>? forkReference = null)
     {
+        _graph.Bind(BackgroundProperty, DesktopAppearance.Resource("Kw.WindowBackground"));
         _openDefinition = openDefinition;
         _forkReference = forkReference;
         var controls = new StackPanel
@@ -147,55 +149,49 @@ internal sealed class MessageReferenceGraph : UserControl
             int row = 0;
             foreach (var node in group)
             {
-                boxes.Add(node.Name, new Rect(Inset + group.Key * ColumnPitch, Inset + row++ * RowPitch, BoxWidth, BoxHeight));
+                boxes.Add(node.Name, new Rect(Inset + group.Key * ColumnPitch, Inset + (group.Key % 2) * 14 + row++ * RowPitch, BoxWidth, BoxHeight));
             }
         }
         _graph.Width = boxes.Values.Select(box => box.Right).DefaultIfEmpty(1).Max() + Inset + 36;
         _graph.Height = boxes.Values.Select(box => box.Bottom).DefaultIfEmpty(1).Max() + Inset;
-        foreach (var edge in layout.Edges.OrderBy(edge => edge.Source == _selected?.Name || edge.Target == _selected?.Name))
+        var wires = MessageReferenceWires.Arrange(layout.Edges, boxes, (int)_graph.Width, (int)_graph.Height,
+            ColumnPitch, Inset / 2);
+        var wireOrder = wires.OrderBy(wire => IsHighlighted(wire.Edge)).ToArray();
+        foreach (var wire in wireOrder) DrawStroke(wire.Path.Points, WireBrush(wire.Edge));
+        // 通常線をすべて描いてから、交差箇所の下の線だけを背景色で短く隠す。
+        foreach (var wire in wireOrder)
         {
-            DrawEdge(edge, boxes[edge.Source], boxes[edge.Target]);
+            foreach (var bridge in wire.Path.Bridges)
+            {
+                var mask = DrawStroke(bridge[1..^1], null, width: 7);
+                mask.Bind(Shape.StrokeProperty, new Binding(nameof(Background)) { Source = _graph });
+                var arch = DrawStroke(bridge, WireBrush(wire.Edge));
+                AutomationProperties.SetAutomationId(arch, "MessageDefinitionReferenceBridge");
+            }
+        }
+        // 矢印の先端は線の交差判定に含めない。
+        foreach (var wire in wireOrder)
+        {
+            var end = wire.Path.Points[^1];
+            int arrowX = end.X + (wire.EnterFromRight ? 7 : -7);
+            DrawStroke([new(arrowX, end.Y - 5), end, new(arrowX, end.Y + 5)], WireBrush(wire.Edge));
         }
         foreach (var node in layout.Nodes) DrawNode(node, boxes[node.Name], layout.Edges);
     }
 
-    private void DrawEdge(MessageReferenceEdge edge, Rect from, Rect to)
-    {
-        bool bothRight = from.Left == to.Left;
-        var start = new Point(from.Right, from.Center.Y);
-        var end = new Point(bothRight ? to.Right : to.Left, to.Center.Y);
-        var brush = edge.Source == _selected?.Name || edge.Target == _selected?.Name ? AccentBrush : EdgeBrush;
-        double middle = bothRight ? Math.Max(from.Right, to.Right) + 24 : (start.X + end.X) / 2;
-        if (from == to)
-        {
-            // 自分を参照する場合も折り返す線を引く。
-            start = new Point(start.X, start.Y - 11);
-            end = new Point(end.X, end.Y + 11);
-        }
-        if (to.Left - from.Left > ColumnPitch)
-        {
-            // 中間列の箱と重ならないよう、列のすき間から上端の余白へ回す。
-            double a = start.X + 14, b = end.X - 14, lane = Inset / 2;
-            AddLine(start, new Point(a, start.Y), brush);
-            AddLine(new Point(a, start.Y), new Point(a, lane), brush);
-            AddLine(new Point(a, lane), new Point(b, lane), brush);
-            AddLine(new Point(b, lane), new Point(b, end.Y), brush);
-            AddLine(new Point(b, end.Y), end, brush);
-        }
-        else
-        {
-            AddLine(start, new Point(middle, start.Y), brush);
-            AddLine(new Point(middle, start.Y), new Point(middle, end.Y), brush);
-            AddLine(new Point(middle, end.Y), end, brush);
-        }
-        double arrowX = end.X + (bothRight ? 7 : -7);
-        AddLine(end, new Point(arrowX, end.Y - 5), brush);
-        AddLine(end, new Point(arrowX, end.Y + 5), brush);
-    }
+    private bool IsHighlighted(MessageReferenceEdge edge) => edge.Source == _selected?.Name || edge.Target == _selected?.Name;
 
-    private void AddLine(Point start, Point end, IBrush brush)
+    private IBrush WireBrush(MessageReferenceEdge edge) => IsHighlighted(edge) ? AccentBrush : EdgeBrush;
+
+    private Polyline DrawStroke(MapPoint[] path, IBrush? brush, double width = 1.5)
     {
-        _graph.Children.Add(new Line { StartPoint = start, EndPoint = end, Stroke = brush, StrokeThickness = 1.5, IsHitTestVisible = false });
+        var stroke = new Polyline
+        {
+            Points = path.Select(point => new Point(point.X, point.Y)).ToArray(), Stroke = brush,
+            StrokeThickness = width, StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round, IsHitTestVisible = false
+        };
+        _graph.Children.Add(stroke);
+        return stroke;
     }
 
     /// <summary>矢印のどちら側からでも、参照元と項目を指定して 1 つだけ参照先を分離できる。</summary>

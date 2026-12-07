@@ -157,6 +157,7 @@ internal sealed partial class MessageDefinitionView
 
     private static async Task VerifyReferenceWorkspaceForSmoke(string fixture)
     {
+        await VerifyReferenceBridgesForSmoke(fixture);
         string folder = Directory.CreateDirectory(Path.Combine(fixture, "message-definition-reference-workspace")).FullName;
         var leaf = new MessageFormat { Name = "共有フラグ", IsStructure = true, Fields = [new() { Name = "flag", Bits = 8 }] };
         var common = new MessageFormat { Name = "共通ヘッダ", IsStructure = true, Fields =
