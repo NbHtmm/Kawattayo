@@ -137,6 +137,8 @@ internal sealed class MessageBuilder : Form
             codec = new MessageCodec(current);
             lengths = current.Fields.Where(f => !string.IsNullOrEmpty(f.LengthFrom))
                 .Select(f => f.LengthFrom).ToHashSet(StringComparer.Ordinal);
+            // メッセージサイズも、長さと同じく送信時に自動で入る。
+            lengths.UnionWith(current.Fields.Where(f => f.SizeStart >= 0).Select(f => f.Name));
             var saved = drafts.GetValueOrDefault(name);
             foreach (var field in current.Fields)
             {

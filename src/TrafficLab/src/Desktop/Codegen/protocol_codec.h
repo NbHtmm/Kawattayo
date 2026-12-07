@@ -16,6 +16,7 @@ typedef enum { TL_OK, TL_ARGUMENT, TL_VALUE, TL_TRUNCATED, TL_EXTRA, TL_CAPACITY
 typedef struct {
     size_t field_index;
     tl_bytes expected; /* unsigned little-endian magnitude */
+    int greater; /* 0: value equals expected; 1: value is greater than expected (repeat element) */
 } tl_condition;
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
     int little_endian; /* wire representation only */
     const tl_condition *conditions;
     size_t condition_count; /* all comparisons must be true */
+    unsigned repeat_limit; /* for a repeat count: the largest allowed value; 0 otherwise */
 } tl_field_info;
 
 typedef struct {

@@ -48,7 +48,7 @@ internal static class MapReplaySupportImport
         foreach (string child in Directory.EnumerateDirectories(root))
         {
             token.ThrowIfCancellationRequested();
-            // キャッシュ・記録中の作業フォルダー・参照先は独立した機器として数えない。
+            // キャッシュ・参照先・記録途中の作業フォルダーは独立した機器として数えず、再帰して探索しない。
             if (Path.GetFileName(child).Equals(MapReplayCaptureCache.FolderName, StringComparison.OrdinalIgnoreCase) ||
                 Path.GetFileName(child).Equals(MapCaptureSelection.RecordingFolderName, StringComparison.OrdinalIgnoreCase) ||
                 (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
@@ -136,7 +136,7 @@ internal static class MapReplaySupportImport
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception or EntryPointNotFoundException)
             {
                 warnings.Add($"{label}: {Path.GetFileName(path)} を ETL として読み込めませんでした。");
-                AppLog.Warning("map.replay.etl_inspection_failed", e);
+                AppLog.Failure("map.replay.etl_inspection_failed", e);
             }
         }
         MapReplayOwnerEvent[]? owners = ReadOwners(folder, label, traffic, processes, ownershipLimited, warnings, token);
@@ -164,13 +164,11 @@ internal static class MapReplaySupportImport
         return MapReplayEtlOwners.MatchOwners(traffic, processes, token);
     }
 
-    internal static bool NeedsNetshConverter(MapReplayCaptureFolder[] folders) =>
-        folders.SelectMany(folder => folder.PacketFiles)
-            .Any(file => (file.Kind & MapReplayEtlOwners.PacketKind.Ndis) != 0 && !MapReplayCaptureCache.IsUsable(file.CachePath));
-
-    internal static async Task<MapReplayRecording> Load(MapReplayCaptureFolder[] folders, string? converter,
-        ICommandRunner runner, CancellationToken token)
+    /// @brief readNdis は netsh の ETL を PCAPNG へ書き出し、フレーム数を返す。省略時は ETL を直接読む。
+    internal static async Task<MapReplayRecording> Load(MapReplayCaptureFolder[] folders, ICommandRunner runner,
+        CancellationToken token, Func<string, string, CancellationToken, int>? readNdis = null)
     {
+        readNdis ??= MapReplayEtlOwners.WriteNdisPackets;
         var inputs = new List<MapReplayInput>();
         var warnings = folders.SelectMany(folder => folder.Warnings).ToList();
         bool multi = folders.Length > 1;
@@ -192,7 +190,7 @@ internal static class MapReplaySupportImport
                     else if (file.Kind != MapReplayEtlOwners.PacketKind.None)
                     {
                         temporary ??= Directory.CreateTempSubdirectory("kawattayo-replay-");
-                        opened = await TryConvert(file, temporary.FullName, converter, runner, warnings, token).ConfigureAwait(false);
+                        opened = await TryConvert(file, temporary.FullName, readNdis, runner, warnings, token).ConfigureAwait(false);
                     }
                     if (opened is not null)
                     {
@@ -218,8 +216,8 @@ internal static class MapReplaySupportImport
         }
     }
 
-    private static async Task<string?> TryConvert(MapReplayPacketFile file, string scratch, string? converter, ICommandRunner runner,
-        List<string> warnings, CancellationToken token)
+    private static async Task<string?> TryConvert(MapReplayPacketFile file, string scratch,
+        Func<string, string, CancellationToken, int> readNdis, ICommandRunner runner, List<string> warnings, CancellationToken token)
     {
         string path = file.Path;
         try
@@ -236,24 +234,29 @@ internal static class MapReplaySupportImport
                     MapReplayCaptureCache.TryStore(file.CachePath, output);
                     return output;
                 }
+                // 画面の警告には収まらない変換コマンドの失敗理由を、ログへ残す。
+                AppLog.Failure("map.replay.pktmon_convert_failed", new IOException(
+                    $"pktmon etl2pcap が失敗しました（終了コード {status.ExitCode}）：{(status.StandardError + status.StandardOutput).Trim()}"));
             }
-            if (converter is not null && Path.IsPathFullyQualified(converter) &&
-                Path.GetFileName(converter).Equals("etl2pcapng.exe", StringComparison.OrdinalIgnoreCase))
+            // netsh の ETL は外部ツールを使わず、記録された NDIS のパケット断片を直接読む。
+            else
             {
-                var command = new ProcessCommand(converter, [path, output], scratch);
-                var status = await runner.RunAsync(command, TimeSpan.FromSeconds(60), token, maxOutputCharacters: 32768).ConfigureAwait(false);
-                if (status.ExitCode == 0 && File.Exists(output))
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                int frames = readNdis(path, output, token);
+                AppLog.Debug("map.replay.ndis_read", $"frames={frames} etl_mib={new FileInfo(path).Length / (1024 * 1024)} ms={watch.ElapsedMilliseconds}");
+                // 1フレームも読めなければ、再生できない旨を警告に出す。
+                if (frames > 0)
                 {
                     MapReplayCaptureCache.TryStore(file.CachePath, output);
                     return output;
                 }
             }
-            warnings.Add($"{Path.GetFileName(path)}: パケットETLを変換できません。netsh の ETL には Microsoft の etl2pcapng が必要です。");
+            warnings.Add($"{Path.GetFileName(path)}: ETL から再生できるパケットを読み取れませんでした。");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or TimeoutException or InvalidDataException)
         {
             warnings.Add($"{Path.GetFileName(path)}: パケットETLの変換に失敗しました。");
-            AppLog.Warning("map.replay.etl_packets_failed", e);
+            AppLog.Failure("map.replay.etl_packets_failed", e);
         }
         return null;
     }

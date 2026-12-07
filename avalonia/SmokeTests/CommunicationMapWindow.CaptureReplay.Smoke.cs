@@ -159,6 +159,8 @@ internal sealed partial class CommunicationMapWindow
             CheckCaptureSmoke(_edgeHits.ContainsKey(hitArea) && !arrow.Points.SequenceEqual(reversed.Points),
                 "同じ配線を維持したまま矢印だけが反転していません。");
             await VerifyReplayBoxPointerForSmoke(directory);
+            await VerifyReplayExternalForSmoke(directory);
+            await VerifyReplayClustersForSmoke(directory);
         }
         finally
         {
@@ -204,23 +206,81 @@ internal sealed partial class CommunicationMapWindow
         CheckCaptureSmoke(controls.Length == 2 && ReferenceEquals(controls[0], _packetMethod) &&
             ReferenceEquals(controls[1], _ownerMethod) && _packetMethod.ItemCount == 5 && _ownerMethod.ItemCount == 3,
             "パケットとEXE照合方式を独立して選べません。");
+        // 既定値は Npcap の有無で変わるため、この確認では PC 内の同時記録を外してから比べる。
+        _captureLoopback.IsChecked = false;
         _ownerMethod.SelectedIndex = (int)MapOwnerCapture.Netsh;
         CheckCaptureSmoke(ReadCapturePlan().UsesSharedNetsh, "両方で選んだnetshを1つにまとめていません。");
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
         CheckCaptureSmoke(ReadCapturePlan() == new MapCapturePlan(MapCaptureMethod.Pktmon, MapOwnerCapture.Netsh),
             "パケット方式の変更によってEXE照合方式が変わりました。");
-        _captureLoopback.IsChecked = true;
-        CheckCaptureSmoke(ReadCapturePlan().Loopback, "Npcap による同時記録を選べません。");
-        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Npcap;
-        CheckCaptureSmoke(!_captureLoopback.IsEnabled && !ReadCapturePlan().Loopback,
-            "Npcap 単独でも同時記録が有効です。");
-        _captureLoopback.IsChecked = false;
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.None;
         _ownerMethod.SelectedIndex = (int)MapOwnerCapture.None;
-        var start = ((StackPanel)menu.Content!).Children.OfType<Button>()
-            .Single(button => AutomationProperties.GetAutomationId(button) == "MapCaptureConfirm");
+        var start = ((StackPanel)menu.Content!).Children.OfType<Button>().Single(button => button is not CheckBox);
         CheckCaptureSmoke(!start.IsEnabled, "両方を取得しない場合にも開始できてしまいます。");
         _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+        VerifyCaptureSizeDefaultForSmoke();
+        VerifyLoopbackChoiceForSmoke();
+        VerifyUnavailableWfpForSmoke(menu, start);
+    }
+
+    /// @brief 外部向けの方式と PC 内の同時記録を組み合わせられ、localhost 専用の方式では選べないことを確認する。
+    private void VerifyLoopbackChoiceForSmoke()
+    {
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
+        _captureLoopback.IsChecked = true;
+        CheckCaptureSmoke(_captureLoopback.IsEnabled && ReadCapturePlan() == new MapCapturePlan(MapCaptureMethod.Pktmon, MapOwnerCapture.None, Loopback: true),
+            "外部向けの方式と PC 内の通信を同時に記録する指定ができません。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Npcap;
+        CheckCaptureSmoke(!_captureLoopback.IsEnabled && !ReadCapturePlan().Loopback,
+            "localhost 専用の方式にも PC 内の同時記録を重ねて指定できてしまいます。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+        _captureLoopback.IsChecked = false;
+    }
+
+    /// @brief Pktmon を選んだときだけ容量上限の既定値が大きくなり、入力済みの値は変わらないことを確認する。
+    private void VerifyCaptureSizeDefaultForSmoke()
+    {
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
+        CheckCaptureSmoke(_captureSize.Text == "1024", $"Pktmon の容量上限の既定値が 1024 MiB ではありません: {_captureSize.Text}");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+        CheckCaptureSmoke(_captureSize.Text == "256", $"Pktmon 以外の容量上限の既定値が戻りません: {_captureSize.Text}");
+        _captureSize.Text = "300";
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Pktmon;
+        CheckCaptureSmoke(_captureSize.Text == "300", "入力済みの容量上限を方式の切り替えで書き換えました。");
+        _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+        _captureSize.Text = "256";
+    }
+
+    /// @brief WFP の部品がない Windows では、開始前に理由を表示して開始できないことを確認する。
+    private void VerifyUnavailableWfpForSmoke(Flyout menu, Button start)
+    {
+        var notice = ((StackPanel)menu.Content!).Children.OfType<TextBlock>()
+            .Single(text => AutomationProperties.GetAutomationId(text) == "MapCaptureNotice");
+        var detect = _wfpUnavailable;
+        try
+        {
+            _wfpUnavailable = () => "試験用：WFP は使えません。";
+            _packetMethod.SelectedIndex = (int)MapCaptureMethod.Wfp;
+            CheckCaptureSmoke(!start.IsEnabled && notice.Text == "試験用：WFP は使えません。",
+                $"使えない WFP を選んでも開始でき、または理由を表示していません: {notice.Text}");
+            _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+            CheckCaptureSmoke(start.IsEnabled && notice.Text?.Contains("容量 256 MiB", StringComparison.Ordinal) == true,
+                $"別の方式へ戻しても開始できず、または上限を表示していません: {notice.Text}");
+            CheckCaptureSmoke(notice.Text?.Contains("localhost）の通信だけ", StringComparison.Ordinal) == false,
+                $"外部の通信も記録する方式に localhost 専用の注意を出しました: {notice.Text}");
+            _wfpUnavailable = () => null;
+            _packetMethod.SelectedIndex = (int)MapCaptureMethod.Wfp;
+            CheckCaptureSmoke(start.IsEnabled, "WFP を使える環境でも開始できません。");
+            // localhost 専用の方式では、ブラウザーなど外部の通信が入らないことを開始前に示す。
+            _packetMethod.SelectedIndex = (int)MapCaptureMethod.Npcap;
+            CheckCaptureSmoke(notice.Text?.Contains("PC内（localhost）の通信だけ", StringComparison.Ordinal) == true,
+                $"Npcap（localhost）を選んでも、外部の通信が記録されないことを示していません: {notice.Text}");
+        }
+        finally
+        {
+            _wfpUnavailable = detect;
+            _packetMethod.SelectedIndex = (int)MapCaptureMethod.Netsh;
+        }
     }
 
     private sealed class SyntheticCaptureRunner : ICommandRunner

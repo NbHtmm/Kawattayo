@@ -3,7 +3,10 @@ import io
 
 MAX_WIRE_BYTES = @MAX_DATA@
 # name, kind, width, length field, automatic-length target, LE, required comparisons
+# Each comparison is (field, value, greater): greater means the field must exceed value (repeat elements).
 _FORMATS = @FORMAT_TABLE@
+# Repeat count fields and their largest allowed values.
+_LIMITS = @LIMIT_TABLE@
 FORMAT_NAMES = tuple(_FORMATS)
 
 
@@ -17,7 +20,19 @@ def _bit_index(width, little, index):
 
 
 def _enabled(conditions, values):
-    return all(values.get(key) == expected for key, expected in conditions)
+    return all(_compare(values.get(key), expected, greater) for key, expected, greater in conditions)
+
+
+def _compare(actual, expected, greater):
+    if greater:
+        return type(actual) is int and actual > expected
+    return actual == expected
+
+
+def _check_limit(format_name, name, number):
+    limit = _LIMITS[format_name].get(name)
+    if limit is not None and number > limit:
+        raise ValueError(f"{name}: repeat count exceeds {limit}")
 
 
 def encode(format_name, values):
@@ -49,6 +64,7 @@ def encode(format_name, values):
             number = len(payloads[target]) if target is not None else values[name]
             if type(number) is not int or number < 0 or number.bit_length() > width:
                 raise ValueError(f"{name}: value does not fit {width} bits")
+            _check_limit(format_name, name, number)
             if pos + width > MAX_WIRE_BYTES * 8:
                 raise ValueError("message too large")
             for i in range(width):
@@ -96,6 +112,7 @@ def read_frame(format_name, stream):
                 bit = pos + i
                 if raw[bit // 8] & (0x80 >> (bit % 8)):
                     number |= 1 << _bit_index(width, little, i)
+            _check_limit(format_name, name, number)
             result[name] = number
             pos += width
         else:

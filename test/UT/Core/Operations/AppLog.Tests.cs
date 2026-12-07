@@ -65,6 +65,47 @@ public sealed class AppLogTests
     }
 
     [Fact]
+    public async Task FailureKeepsMessageOnOneLineWithoutControlCharactersOrProfilePath()
+    {
+        using var area = new LogArea();
+        using var writer = new AppLogWriter(area.File);
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var error = new IOException(
+            "netsh の start が失敗しました（終了コード 1）：\r\n  アクセスが \"拒否\" されました。 " + profile + "\\captures\ttrace.etl",
+            new TimeoutException("内側の原因"));
+        writer.Write("ERROR", "test.failure", error, includeMessage: true);
+        writer.Write("ERROR", "test.long", new IOException(new string('x', 5000)), includeMessage: true);
+        writer.Dispose();
+        await writer.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        string[] lines = File.ReadAllLines(area.File);
+        Assert.Equal(2, lines.Length);
+        Assert.EndsWith(" ERROR pid=" + Environment.ProcessId + " test.failure error=IOException hresult=0x80131620 message=\"" +
+            "netsh の start が失敗しました（終了コード 1）： アクセスが '拒否' されました。 %USERPROFILE%\\captures trace.etl <- 内側の原因\"",
+            lines[0]);
+        // 長い文言は上限で切り、後続の行を押し出さない。
+        Assert.EndsWith(new string('x', 2000) + "…\"", lines[1]);
+        Assert.DoesNotContain(new string('x', 2001), lines[1]);
+    }
+
+    [Fact]
+    public async Task DebugKeepsOnlySafeFieldsOnOneLine()
+    {
+        using var area = new LogArea();
+        using var writer = new AppLogWriter(area.File);
+        writer.Write("DEBUG", "test.debug", fields: "received=10 dropped=0\r\nERROR spoofed=\"x\"");
+        writer.Write("DEBUG", "test.long", fields: new string('y', 500));
+        writer.Dispose();
+        await writer.Completion.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        string[] lines = File.ReadAllLines(area.File);
+        Assert.Equal(2, lines.Length);
+        // 改行や引用符は '_' に置き換え、偽装した行を作らせない。
+        Assert.EndsWith(" DEBUG pid=" + Environment.ProcessId + " test.debug received=10 dropped=0__ERROR spoofed=_x_", lines[0]);
+        Assert.EndsWith(" test.long " + new string('y', 300), lines[1]);
+    }
+
+    [Fact]
     public async Task UnwritableDestinationIsolatedFromProducer()
     {
         using var area = new LogArea();

@@ -416,4 +416,57 @@ public sealed class CommunicationRoutesTests
         });
         Assert.Contains(drawing.Routes["external"], point => point.X >= drawing.ExternalZoneStart);
     }
+
+    [Fact]
+    public void Route_UsesTheGivenColumnsAndKeepsTheCanvasSizeWhileBoxesAppear()
+    {
+        static MapNode Node(string key) => new(key, key, null, [new("p", new(IPAddress.Loopback, 1000), "TCP", "")]);
+        MapNode[] nodes = [Node("hub"), Node("left"), Node("far")];
+        MapEdge[] edges = [new("l", "hub", "p", "left", "p", MapServer.Unknown), new("f", "hub", "p", "far", "p", MapServer.Unknown)];
+        var places = new Dictionary<string, (int, int)> { ["hub"] = (1, 0), ["left"] = (0, 0), ["far"] = (4, 2) };
+        var shape = new MapGridShape(5, 5, 3);
+        var drawing = CommunicationRoutes.Route(new(nodes, edges, 0), places, shape: shape);
+        Assert.True(drawing.Boxes["far"].X > drawing.Boxes["hub"].X + 3 * drawing.Boxes["hub"].Width);
+        // 外部の区画を持たない図では、境界をすべての箱の右に置く。
+        Assert.True(drawing.ExternalZoneStart > drawing.Boxes["far"].X + drawing.Boxes["far"].Width);
+        Assert.Equal(2, drawing.Routes.Count);
+        Assert.All(drawing.Routes.Values.SelectMany(route => route), point => Assert.True(point.X < drawing.ExternalZoneStart));
+
+        // 箱が 1 つしか出ていない時点でも、計画した列と行の分の大きさを保ち、箱の位置を変えない。
+        var early = CommunicationRoutes.Route(new([nodes[0]], [], 0), places, shape: shape);
+        Assert.Equal((drawing.Boxes["hub"].X, drawing.Boxes["hub"].Y), (early.Boxes["hub"].X, early.Boxes["hub"].Y));
+        Assert.Equal(drawing.Height, early.Height);
+        Assert.Equal(drawing.ExternalZoneStart, early.ExternalZoneStart);
+        // 列数の指定がなければ、従来どおり 3 列目の手前を境界にする。
+        var standard = CommunicationRoutes.Route(new([nodes[0], nodes[1]], [edges[0]], 0), places);
+        Assert.True(standard.ExternalZoneStart < early.ExternalZoneStart);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Route_FacesPinsSidewaysToPeersInOtherColumnsHoweverFarTheRowsAre(bool preferStraight)
+    {
+        static MapNode Node(string key, params string[] pins) => new(key, key, null,
+            pins.Select((pin, i) => new MapPin(pin, new(IPAddress.Loopback, 2000 + i), "TCP", "")).ToArray());
+        MapNode[] nodes = [Node("hub", "down", "side", "same"), Node("below", "p"), Node("near", "p"), Node("stack", "p")];
+        MapEdge[] edges = [new("down", "hub", "down", "below", "p", MapServer.Unknown),
+            new("side", "hub", "side", "near", "p", MapServer.Unknown), new("same", "hub", "same", "stack", "p", MapServer.Unknown)];
+        var drawing = CommunicationRoutes.Route(new(nodes, edges, 0), new Dictionary<string, (int, int)>
+        {
+            ["hub"] = (1, 0), ["below"] = (2, 5), ["near"] = (0, 0), ["stack"] = (1, 2)
+        }, preferStraight);
+        // 5 行下でも、隣の列の相手には右の面から出して、列の間の通路を通す。
+        Assert.Equal(MapPinSide.Right, drawing.Boxes["hub"].Pins["down"].Side);
+        Assert.Equal(MapPinSide.Left, drawing.Boxes["below"].Pins["p"].Side);
+        Assert.Equal(MapPinSide.Left, drawing.Boxes["hub"].Pins["side"].Side);
+        Assert.Equal(MapPinSide.Right, drawing.Boxes["near"].Pins["p"].Side);
+        // 同じ列の相手だけ、上下の面でつなぐ。
+        Assert.Equal(MapPinSide.Bottom, drawing.Boxes["hub"].Pins["same"].Side);
+        Assert.Equal(MapPinSide.Top, drawing.Boxes["stack"].Pins["p"].Side);
+        Assert.Equal(3, drawing.Routes.Count);
+        var down = drawing.Routes["down"];
+        Assert.Equal(drawing.Boxes["hub"].Pins["down"].Point, down[0]);
+        Assert.Equal(drawing.Boxes["below"].Pins["p"].Point, down[^1]);
+    }
 }

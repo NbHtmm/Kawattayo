@@ -210,6 +210,7 @@ internal sealed partial class CommunicationMapWindow
             }
             _observer = observer;
             _trafficTimer.Start();
+            AppLog.Debug("map.etw.started", $"scope={scope.Count} automatic={automatic}");
             _observerIdentities = scope;
             _anchorPid = anchorPid;
             _autoSession = automatic;

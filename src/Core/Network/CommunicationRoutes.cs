@@ -21,6 +21,11 @@ internal readonly record struct MapPinPlacement(MapPoint Point, MapPinSide Side)
     };
 }
 internal sealed record MapBox(int X, int Y, int Width, int Height, IReadOnlyDictionary<string, MapPinPlacement> Pins);
+/// @brief 自動配置の列と行の数。既定はこの PC の 2 列と外部の 1 列で、行は置いた箱から決める。
+internal readonly record struct MapGridShape(int Lanes, int ExternalLane, int Slots = 0)
+{
+    internal static MapGridShape Default => new(3, 2);
+}
 internal sealed record MapDrawing(IReadOnlyDictionary<string, MapBox> Boxes,
     IReadOnlyDictionary<string, MapPoint[]> Routes, int Width, int Height, int ExternalZoneStart);
 
@@ -33,9 +38,9 @@ internal static partial class CommunicationRoutes
     private static readonly int[] TrackOffsets = [20, 37, 54, 71];
 
     // 同じレーン・行の最大の箱に合わせ、サイズが変わっても通路の余白を保つ。
-    private sealed record Grid(int[] Columns, int[] Rows, int[] Widths, int[] Heights)
+    private sealed record Grid(int[] Columns, int[] Rows, int[] Widths, int[] Heights, int ExternalLane)
     {
-        internal int ExternalZoneStart => Columns[2] - ColumnGap / 2;
+        internal int ExternalZoneStart => Columns[ExternalLane] - ColumnGap / 2;
         internal int Width => Columns[^1] - ColumnGap + Margin + 80;
         internal int Height => Math.Max(275, Rows[^1] - RowGap + Margin + 25);
 
@@ -55,9 +60,9 @@ internal static partial class CommunicationRoutes
 
     internal static MapDrawing Route(MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places,
         bool preferStraight = true, int? boundary = null, IReadOnlyDictionary<string, MapPoint>? positions = null,
-        bool straightOnly = false, IReadOnlyDictionary<string, MapBoxSize>? sizes = null)
+        bool straightOnly = false, IReadOnlyDictionary<string, MapBoxSize>? sizes = null, MapGridShape? shape = null)
     {
-        var (boxes, grid) = BuildBoxes(graph, places, sizes);
+        var (boxes, grid) = BuildBoxes(graph, places, sizes, shape ?? MapGridShape.Default);
         if (boundary.HasValue || positions is { Count: > 0 })
         {
             var (manual, split, width, height) = ArrangeManualPins(graph, boxes, grid, boundary,
@@ -154,12 +159,14 @@ internal static partial class CommunicationRoutes
     /// @brief 接続相手を基準にピンの向きを決め、面ごとの必要寸法から箱と通路を作る。
     private static (Dictionary<string, MapBox> Boxes, Grid Grid) BuildBoxes(
         MapGraph graph, IReadOnlyDictionary<string, (int Lane, int Slot)> places,
-        IReadOnlyDictionary<string, MapBoxSize>? sizes)
+        IReadOnlyDictionary<string, MapBoxSize>? sizes, MapGridShape shape)
     {
         var ends = graph.Edges.SelectMany(e => new[] { (Node: e.LeftNode, Pin: e.LeftPin, Peer: e.RightNode, PeerPin: e.RightPin),
             (Node: e.RightNode, Pin: e.RightPin, Peer: e.LeftNode, PeerPin: e.LeftPin) }).ToLookup(e => (e.Node, e.Pin));
-        int slots = Math.Max(1, graph.Nodes.Select(n => places[n.Key].Slot + 1).DefaultIfEmpty().Max());
-        int[] widths = [BoxWidth, BoxWidth, BoxWidth];
+        // 計画済みの配置では、まだ出ていない箱の行と列も確保して、再生が進んでも図の大きさを変えない。
+        int slots = Math.Max(Math.Max(1, shape.Slots), graph.Nodes.Select(n => places[n.Key].Slot + 1).DefaultIfEmpty().Max());
+        int lanes = Math.Max(shape.Lanes, graph.Nodes.Select(n => places[n.Key].Lane + 1).DefaultIfEmpty().Max());
+        int[] widths = Enumerable.Repeat(BoxWidth, lanes).ToArray();
         int[] heights = Enumerable.Repeat(BoxHeight, slots).ToArray();
         var plans = new Dictionary<string, (int Width, int Height, RankedPin[][] Pins)>(StringComparer.Ordinal);
         foreach (var node in graph.Nodes)
@@ -193,7 +200,8 @@ internal static partial class CommunicationRoutes
             heights[slot] = Math.Max(heights[slot], height);
             plans.Add(node.Key, (width, height, sides));
         }
-        var grid = new Grid(GridOffsets(widths, ColumnGap), GridOffsets(heights, RowGap), widths, heights);
+        var grid = new Grid(GridOffsets(widths, ColumnGap), GridOffsets(heights, RowGap), widths, heights,
+            Math.Clamp(shape.ExternalLane, 0, lanes));
         var boxes = new Dictionary<string, MapBox>(StringComparer.Ordinal);
         foreach (var node in graph.Nodes)
         {
@@ -240,19 +248,18 @@ internal static partial class CommunicationRoutes
         return result;
     }
 
-    /// @brief 大きい方向成分で面を選ぶ。同じ箱や未接続のピンは従来どおり右へ出す。
+    /// @brief 別の列の相手には左右の面、同じ列の相手には上下の面を向ける。同じ箱や未接続のピンは従来どおり右へ出す。
+    ///
+    /// 列が違えば、何行離れていても列の間の通路を縦に通れる。上下の面から出すと、箱を回り込む線になる。
     private static MapPinSide PinSideFor((int Lane, int Slot)[] peers, int lane, int slot)
     {
         if (peers.Length == 0)
         {
             return MapPinSide.Right;
         }
-        return peers.Select(p =>
-        {
-            int dx = (p.Lane - lane) * (BoxWidth + ColumnGap), dy = (p.Slot - slot) * (BoxHeight + RowGap);
-            return Math.Abs(dy) > Math.Abs(dx) ? (dy < 0 ? MapPinSide.Top : MapPinSide.Bottom)
-                : dx < 0 ? MapPinSide.Left : MapPinSide.Right;
-        }).GroupBy(side => side).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
+        return peers.Select(p => p.Lane != lane ? (p.Lane < lane ? MapPinSide.Left : MapPinSide.Right)
+                : p.Slot < slot ? MapPinSide.Top : p.Slot > slot ? MapPinSide.Bottom : MapPinSide.Right)
+            .GroupBy(side => side).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
     }
 
     private static void PlacePins(Dictionary<string, MapPinPlacement> pins, RankedPin[] keys, MapBox box, MapPinSide side)

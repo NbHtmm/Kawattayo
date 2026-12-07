@@ -41,6 +41,17 @@ internal static class DesktopAppearance
     }
 
     internal static double ToPixels(int points) => Math.Clamp(points, 9, 22) * 4.0 / 3;
+
+    /// @brief 文字サイズの設定が、既定（10pt）の何倍かを返す。固定幅の列を文字に合わせて広げるために使う。既定より小さい設定では 1 とする。
+    internal static double TextScale()
+    {
+        // 画面を持たない試験などでは、既定の大きさとして扱う。
+        if (Application.Current is not { } app || !app.Resources.TryGetResource(FontSize, null, out var value) || value is not double pixels)
+        {
+            return 1;
+        }
+        return Math.Max(1, pixels / ToPixels(10));
+    }
     internal static DynamicResourceExtension Resource(string key) => new(key);
 
     internal static string TrialStatusResource(string? verdict) => verdict switch

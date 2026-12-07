@@ -65,20 +65,15 @@ internal sealed partial class CommunicationMapWindow
         return shell;
     }
 
-    /// @brief ライブ・記録再生で共通の入口を使い、その時点の表示モードだけを操作する。
+    private Button? _displayButton;
+    private MenuFlyout? _liveDisplayMenu, _replayDisplayMenu;
+
+    /// @brief ライブ・記録再生で共通の入口を使い、その時点の表示モードだけを一覧で操作する。
     private Button CreateDisplayMenu()
     {
         var button = new Button { Content = "表示" };
         AutomationProperties.SetAutomationId(button, "MapDisplayMenu");
-        var flyout = new Flyout();
-        button.Flyout = flyout;
-        flyout.Opening += (_, _) =>
-        {
-            bool replay = _showingReplay;
-            var dock = replay ? _packetReplay.PaneDock : _livePaneDock;
-            flyout.Content = dock.BuildDisplayMenu(replay ? "MapReplay" : "MapLive",
-                flyout.Hide, () => SaveWorkspace(replay));
-        };
+        _displayButton = button;
         return button;
     }
 
@@ -94,6 +89,17 @@ internal sealed partial class CommunicationMapWindow
             target.Child = _graphPane;
         }
         AttachMockEditor(replay);
+        // 別ウィンドウに出したパネルも、表示中のモードの分だけを見せる。
+        _livePaneDock.SetWindowsVisible(!replay);
+        _packetReplay.PaneDock.SetWindowsVisible(replay);
+        // 表示メニューも、表示中のモードのパネル一覧に切り替える。
+        if (_displayButton is { } display)
+        {
+            // 各モードのパネルが揃ってから一覧を作る。以降は同じ一覧を使い回す。
+            _liveDisplayMenu ??= _livePaneDock.CreateDisplayMenu("MapLive", () => SaveWorkspace(replay: false));
+            _replayDisplayMenu ??= _packetReplay.PaneDock.CreateDisplayMenu("MapReplay", () => SaveWorkspace(replay: true));
+            display.Flyout = replay ? _replayDisplayMenu : _liveDisplayMenu;
+        }
         _liveWorkspace.IsVisible = !replay;
         _liveToolbar!.IsVisible = !replay;
         _packetReplay.Body.IsVisible = replay;

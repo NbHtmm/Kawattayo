@@ -16,7 +16,13 @@ internal static class PortableCodecGenerator
     internal static byte[] Generate(IReadOnlyList<MessageFormat> definitions)
     {
         // All backends use the same validated layouts with local, fully qualified length references.
-        var messages = ProtocolDocument.Resolve(definitions);
+        var messages = ProtocolDocument.Resolve(definitions, out bool unaligned);
+        // C と Python の実行部は、自動で入るメッセージサイズをまだ計算できない。誤った値を送るコードは書き出さない。
+        if (messages.Any(message => message.Fields.Any(field => field.SizeStart >= 0)))
+            throw new InvalidDataException("自動で入るメッセージサイズを使う定義は、C・Python を含む一括の書き出しにまだ対応していません。");
+        // C と Python の実行部は、バイト列・文字列をバイト境界から読み書きする。
+        if (unaligned)
+            throw new InvalidDataException("バイト境界の途中から始まるバイト列・文字列を含む定義は、C・Python を含む一括の書き出しにまだ対応していません。");
         var names = new NamedCodeGenerator(definitions, messages);
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
@@ -29,7 +35,7 @@ internal static class PortableCodecGenerator
             Add(zip, "c/protocol_codec.c", Template("protocol_codec.c").Replace("@FORMAT_TABLE@", CTable(messages)));
             Add(zip, "c/build-windows.cmd", Template("build-windows.cmd").Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Add(zip, "python/protocol_codec.py", Template("protocol_codec.py")
-                .Replace("@MAX_DATA@", Format.Num(Format.MaxData)).Replace("@FORMAT_TABLE@", PythonTable(messages))
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxData)).Replace("@FORMAT_TABLE@", PythonTable(messages)).Replace("@LIMIT_TABLE@", PythonLimits(messages))
                 + names.Python());
             Add(zip, "csharp/ProtocolCodec.g.cs", CodecSourceGenerator.Emit(messages, names));
             Add(zip, "protocol.tlproto.json", ProtocolDocument.Write(definitions));
@@ -103,6 +109,11 @@ internal static class PortableCodecGenerator
         return code.Append('"').ToString();
     }
 
+    /// <summary>分岐の一致条件と、繰り返し要素の「回数が番号より大きい」条件をまとめて返す。</summary>
+    private static (string Field, string Value, bool Greater)[] Comparisons(MessageField f) =>
+        f.Conditions.Select(c => (c.Field, c.EqualsValue, false))
+            .Concat(f.Repeats.Select(r => (r.Field, r.Index.ToString(CultureInfo.InvariantCulture), true))).ToArray();
+
     private static int Width(MessageField f) => f.Kind == "UInt" ? f.Bits : f.Bytes;
 
     private static string CTable(MessageFormat[] items)
@@ -113,15 +124,15 @@ internal static class PortableCodecGenerator
             var fields = items[i].Fields;
             for (int j = 0; j < fields.Count; j++)
             {
-                var conditions = fields[j].Conditions;
+                var conditions = Comparisons(fields[j]);
                 if (conditions.Length == 0) continue;
                 code.AppendLine($"static const tl_condition conditions_{i}_{j}[] = {{");
-                foreach (var (key, value) in conditions)
+                foreach (var (key, value, greater) in conditions)
                 {
                     int index = fields.FindIndex(f => f.Name == key);
                     byte[] digits = BigInteger.Parse(value, CultureInfo.InvariantCulture).ToByteArray(isUnsigned: true);
                     string literal = string.Concat(digits.Select(b => "\\" + Convert.ToString(b, 8).PadLeft(3, '0')));
-                    code.AppendLine($"    {{ {index}, {{ (const uint8_t *)\"{literal}\", {digits.Length} }} }},");
+                    code.AppendLine($"    {{ {index}, {{ (const uint8_t *)\"{literal}\", {digits.Length} }}, {(greater ? 1 : 0)} }},");
                 }
                 code.AppendLine("};");
             }
@@ -133,7 +144,7 @@ internal static class PortableCodecGenerator
                 int target = fields.FindIndex(p => p.LengthFrom == f.Name);
                 code.AppendLine($"    {{ {CName(f.Name)}, TL_{f.Kind.ToUpperInvariant()}, {Format.Num(Width(f))}, " +
                     $"{Format.Num(source)}, {Format.Num(target)}, {(f.LittleEndian ? 1 : 0)}, " +
-                    $"{(f.Conditions.Length == 0 ? "NULL" : $"conditions_{i}_{j}")}, {f.Conditions.Length} }},");
+                    $"{(Comparisons(f).Length == 0 ? "NULL" : $"conditions_{i}_{j}")}, {Comparisons(f).Length}, {Format.Num(f.RepeatLimit)} }},");
             }
             code.AppendLine("};");
         }
@@ -141,6 +152,18 @@ internal static class PortableCodecGenerator
         for (int i = 0; i < items.Length; i++)
             code.AppendLine($"    {{ {CName(items[i].Name)}, fields_{Format.Num(i)}, TL_FIELDS_{Format.Num(i)}_COUNT }},");
         return code.AppendLine("};").ToString();
+    }
+
+    /// <summary>繰り返しの回数に使う項目と、その上限。</summary>
+    private static string PythonLimits(MessageFormat[] items)
+    {
+        var code = new StringBuilder("{");
+        foreach (var format in items)
+        {
+            var limits = format.Fields.Where(f => f.RepeatLimit > 0).Select(f => $"{PyName(f.Name)}: {Format.Num(f.RepeatLimit)}");
+            code.Append($"{PyName(format.Name)}: {{{string.Join(", ", limits)}}}, ");
+        }
+        return code.Append('}').ToString();
     }
 
     private static string PythonTable(MessageFormat[] items)
@@ -154,7 +177,7 @@ internal static class PortableCodecGenerator
                 string predecessor = field.LengthFrom == null ? "None" : PyName(field.LengthFrom);
                 var dependent = format.Fields.Find(p => p.LengthFrom == field.Name);
                 string target = dependent == null ? "None" : PyName(dependent.Name);
-                string conditions = string.Concat(field.Conditions.Select(c => $"({PyName(c.Field)}, {c.EqualsValue}), "));
+                string conditions = string.Concat(Comparisons(field).Select(c => $"({PyName(c.Field)}, {c.Value}, {(c.Greater ? "True" : "False")}), "));
                 code.AppendLine($"        ({PyName(field.Name)}, {PyName(field.Kind)}, {Format.Num(Width(field))}, " +
                     $"{predecessor}, {target}, {(field.LittleEndian ? "True" : "False")}, ({conditions.TrimEnd()})),");
             }

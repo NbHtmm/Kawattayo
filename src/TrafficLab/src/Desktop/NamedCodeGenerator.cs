@@ -11,7 +11,11 @@ namespace TrafficLab;
 // tested codecs; their in-memory shape is never treated as the on-the-wire layout.
 internal sealed class NamedCodeGenerator
 {
-    private sealed record Member(MessageField Field, string Symbol, NamedType Child);
+    private sealed record Member(MessageField Field, string Symbol, NamedType Child)
+    {
+        // 繰り返しなら要素数（回数を数値項目で決めるときは最大回数）。繰り返しでなければ 0。
+        internal int Repeat => Field.Kind == "Repeat" ? Math.Max(Field.Count, Field.MaxCount) : 0;
+    }
     private sealed record Leaf(string Key, string[] Access, bool Automatic);
     private sealed record NamedType(MessageFormat Definition, string Symbol, Member[] Members);
     private static readonly NameDictionary DefaultNames = new([]);
@@ -51,7 +55,7 @@ internal sealed class NamedCodeGenerator
             if (visited.TryGetValue(format.Name, out var known)) return known;
             string symbol = names[format.Name];
             var members = format.Fields.Select((f, i) => new Member(f, Symbol(f.Names, f.Name, "Field", i, symbol),
-                f.Kind == "Struct" ? Visit(byName[f.Structure]) : null)).ToArray();
+                f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? Visit(byName[f.Structure]) : null)).ToArray();
             CheckUnique(members.Select(m => (format.Name + "." + m.Field.Name, m.Symbol)), "フィールド");
             var type = new NamedType(format, symbol, members);
             visited.Add(format.Name, type);
@@ -63,16 +67,24 @@ internal sealed class NamedCodeGenerator
 
         messages = layouts.Select((layout, i) => {
             var lengthFields = layout.Fields.Select(f => f.LengthFrom).Where(s => !string.IsNullOrEmpty(s)).ToHashSet(StringComparer.Ordinal);
+            // メッセージサイズも、長さと同じく送信時に自動で入る。
+            lengthFields.UnionWith(layout.Fields.Where(f => f.SizeStart >= 0).Select(f => f.Name));
             var type = visited[layout.Name];
             var leaves = new List<Leaf>();
             void Flatten(NamedType node, string prefix, string[] access)
             {
                 foreach (var child in node.Members)
                 {
-                    string key = prefix + child.Field.Name;
-                    string[] path = [.. access, child.Symbol];
-                    if (child.Child == null) leaves.Add(new(key, path, lengthFields.Contains(key)));
-                    else Flatten(child.Child, key + ".", path);
+                    // 繰り返しは要素ごとに [番号] を付けた名前とアクセスで並べる。
+                    var items = child.Repeat == 0 ? [("", "")]
+                        : Enumerable.Range(0, child.Repeat).Select(n => ($"[{Format.Num(n)}]", $"[{Format.Num(n)}]")).ToArray();
+                    foreach (var (suffix, index) in items)
+                    {
+                        string key = prefix + child.Field.Name + suffix;
+                        string[] path = [.. access, child.Symbol + index];
+                        if (child.Child == null) leaves.Add(new(key, path, lengthFields.Contains(key)));
+                        else Flatten(child.Child, key + ".", path);
+                    }
                 }
             }
             Flatten(type, "", []);
@@ -132,7 +144,11 @@ internal sealed class NamedCodeGenerator
             foreach (var m in type.Members)
             {
                 Comments(code, "        ", m.Field.Names, m.Field.Name, "cs");
-                if (m.Child == null)
+                if (m.Repeat > 0 && m.Child == null)
+                    code.AppendLine($"        public string[] {m.Symbol} {{ get; }} = new string[{Format.Num(m.Repeat)}];");
+                else if (m.Repeat > 0)
+                    code.AppendLine($"        public {m.Child.Symbol}[] {m.Symbol} {{ get; }} = [{string.Join(", ", Enumerable.Repeat("new()", m.Repeat))}];");
+                else if (m.Child == null)
                     code.AppendLine($"        public string {m.Symbol} {{ get; set; }}");
                 else
                     code.AppendLine($"        public {m.Child.Symbol} {m.Symbol} {{ get; }} = new();");
@@ -174,7 +190,7 @@ internal sealed class NamedCodeGenerator
             {
                 Comments(code, "    ", m.Field.Names, m.Field.Name, "c");
                 string native = m.Child == null ? "tl_bytes" : "tl_msg_" + m.Child.Symbol;
-                code.AppendLine($"    {native} {m.Symbol};");
+                code.AppendLine($"    {native} {m.Symbol}{(m.Repeat > 0 ? $"[{Format.Num(m.Repeat)}]" : "")};");
             }
             code.AppendLine($"}} tl_msg_{type.Symbol};").AppendLine();
         }
@@ -215,7 +231,12 @@ internal sealed class NamedCodeGenerator
             foreach (var m in type.Members)
             {
                 Comments(code, "    ", m.Field.Names, m.Field.Name, "python");
-                if (m.Child == null)
+                if (m.Repeat > 0)
+                {
+                    string item = m.Child == null ? "None" : $"_type_{m.Child.Symbol}()";
+                    code.AppendLine($"    {m.Symbol}: _types.list = _field(default_factory=lambda: [{item} for _ in _types.range({Format.Num(m.Repeat)})])");
+                }
+                else if (m.Child == null)
                 {
                     string scalar = m.Field.Kind switch { "UInt" => "int", "Text" => "str", _ => "bytes" };
                     code.AppendLine($"    {m.Symbol}: _Optional[_types.{scalar}] = None");

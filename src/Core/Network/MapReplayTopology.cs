@@ -8,6 +8,9 @@ internal sealed class MapReplayTopology
     private const int PacketKeyCacheLimit = 4096;
     private const int ParticipantLimit = 160;
     internal IReadOnlyList<MapNode> Participants { get; }
+    /// @brief 記録全体の通信線が結ぶ箱の組。表示する線の上限とは関係なく、箱の配置を決めるために使う。
+    internal IEnumerable<MapLink> Links => _first.Select(flow =>
+        new MapLink(flow.Edge.LeftNode, flow.Edge.LeftPin, flow.Edge.RightNode, flow.Edge.RightPin));
     private readonly record struct PacketKey(string Protocol, IPEndPoint Source, IPEndPoint Destination,
         MapReplayOwner? SourceOwner, MapReplayOwner? DestinationOwner, string? Machine);
 
@@ -21,9 +24,23 @@ internal sealed class MapReplayTopology
     private readonly Dictionary<string, Flow> _byKey = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _ownedNeighbors = new(StringComparer.Ordinal);
     private Shape? _shape;
+    // 記録の中でプロセスと照合できたアドレス（採取した PC や装置のアドレス）。外部の判定に使う。
+    private readonly HashSet<IPAddress> _ownedAddresses = [];
 
     internal MapReplayTopology(MapReplayRow[] rows)
     {
+        foreach (var row in rows)
+        {
+            // プロセスと照合できた側のアドレスは、記録した PC のものとして扱う。
+            if (row.SourceOwner is not null && row.Packet.Source is { } owned)
+            {
+                _ownedAddresses.Add(Normalize(owned.Address));
+            }
+            if (row.DestinationOwner is not null && row.Packet.Destination is { } target)
+            {
+                _ownedAddresses.Add(Normalize(target.Address));
+            }
+        }
         var first = new List<Flow>();
         var packetKeys = new Dictionary<PacketKey, Packet>();
         _packets = new Packet?[rows.Length];
@@ -158,7 +175,13 @@ internal sealed class MapReplayTopology
         }
     }
 
-    private static Flow CreateFlow(int index, string key, MapReplayRow row)
+    private static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+    /// @brief 記録した PC の外（別ホスト）の端点か。プロセスの照合が一つもない記録では判断できないため false を返す。
+    private bool IsExternal(MapReplayOwner? owner, IPAddress address) =>
+        owner is null && _ownedAddresses.Count > 0 && !MapReplayRow.HostLocal(address) && !_ownedAddresses.Contains(Normalize(address));
+
+    private Flow CreateFlow(int index, string key, MapReplayRow row)
     {
         var packet = row.Packet;
         var left = CreateEndpoint(row.SourceKey, row.SourceLabel, row.SourceOwner, packet.Source!, packet.Protocol);
@@ -170,12 +193,13 @@ internal sealed class MapReplayTopology
             left, right, []);
     }
 
-    private static Endpoint CreateEndpoint(string endpointKey, string label, MapReplayOwner? owner, IPEndPoint endpoint, string protocol)
+    private Endpoint CreateEndpoint(string endpointKey, string label, MapReplayOwner? owner, IPEndPoint endpoint, string protocol)
     {
         MapProcess? process = owner is null ? null : new(owner.Pid, owner.Name, owner.Path, owner.Started);
         string caption = owner?.Name ?? label;
         return new(new("replay:" + endpointKey, caption, process, [])
-            { Machine = owner?.Machine, MachineLabel = owner?.MachineLabel, ReplayAddress = owner is null ? endpoint.Address : null },
+            { Machine = owner?.Machine, MachineLabel = owner?.MachineLabel, ReplayAddress = owner is null ? endpoint.Address : null,
+              ReplayExternal = IsExternal(owner, endpoint.Address) },
             new(CommunicationMap.PinKey(protocol, endpoint), endpoint, protocol, "記録で観測"));
     }
 

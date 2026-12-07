@@ -174,6 +174,7 @@ internal sealed partial class DesktopWindow
         __targetsWindow?.Close();
         __historyWindow?.Close();
         _communicationMap?.Close();
+        _messageDefinitions?.Close();
         trialWorkspace?.Close();
         collector?.Close();
     }

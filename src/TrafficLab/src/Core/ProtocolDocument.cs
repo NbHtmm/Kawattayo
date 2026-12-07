@@ -13,7 +13,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 3, MaxFileBytes = 512 * 1024;
+    internal const int CurrentVersion = 6, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -35,64 +35,84 @@ internal sealed class ProtocolDocument
         return Parse(bytes);
     }
 
-    internal static List<MessageFormat> Parse(ReadOnlyMemory<byte> bytes)
+    /// <summary>maxDefinitions と maxBytes は、共有のメッセージ定義だけが既定より大きな値を使う。</summary>
+    internal static List<MessageFormat> Parse(ReadOnlyMemory<byte> bytes, int maxDefinitions = MaxDefinitions, int maxBytes = MaxFileBytes)
     {
-        if (bytes.Length > MaxFileBytes) throw new InvalidDataException("定義ファイルは最大 512 KB です。");
+        if (bytes.Length > maxBytes) throw new InvalidDataException($"定義ファイルは最大 {maxBytes / 1024} KB です。");
         if (bytes.Span.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) bytes = bytes[3..];
         using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 20 });
         RejectDuplicateKeys(json.RootElement, "$");
         var document = json.RootElement.Deserialize(Context.ProtocolDocument)
             ?? throw new InvalidDataException("定義ファイルが空です。");
-        if (document.Format != "trafficlab-protocol" || document.Version is not (1 or 2 or CurrentVersion))
+        if (document.Format != "trafficlab-protocol" || document.Version is < 1 or > CurrentVersion)
             throw new InvalidDataException("定義ファイルの識別子、またはバージョンが未対応です。");
-        if (document.Messages is not { Count: >= 1 } || document.Messages.Count + (document.Types?.Count ?? 0) > 24)
-            throw new InvalidDataException("メッセージが1件以上必要です。共通型との合計は最大24件です。");
+        if (document.Messages is not { Count: >= 1 } || document.Messages.Count + (document.Types?.Count ?? 0) > maxDefinitions)
+            throw new InvalidDataException($"メッセージが1件以上必要です。共通型との合計は最大{maxDefinitions}件です。");
         var definitions = (document.Types ?? []).Select(t => ReadType(t, true))
             .Concat(document.Messages.Select(t => ReadType(t, false))).ToList();
         if (document.Version == 1 && HasNames(definitions))
             throw new InvalidDataException("和名・英名・コード名・説明付きの定義は version: 2 を指定してください。");
         if (document.Version < 3 && HasHeaders(definitions))
             throw new InvalidDataException("ヘッダ付きの定義は version: 3 を指定してください。");
-        Resolve(definitions);
+        if (document.Version < 4 && HasRepeatsOrDefaults(definitions))
+            throw new InvalidDataException("繰り返し・初期値付きの定義は version: 4 を指定してください。");
+        if (document.Version < 5 && HasRolesOrValues(definitions))
+            throw new InvalidDataException("役割・メッセージごとの値付きの定義は version: 5 を指定してください。");
+        Resolve(definitions, out bool unaligned, maxDefinitions);
+        if (document.Version < 6 && unaligned)
+            throw new InvalidDataException("バイト境界の途中から始まるバイト列・文字列を含む定義は version: 6 を指定してください。");
         return definitions;
     }
 
-    internal static string Write(IReadOnlyList<MessageFormat> definitions)
+    internal static string Write(IReadOnlyList<MessageFormat> definitions, int maxDefinitions = MaxDefinitions, int maxBytes = MaxFileBytes)
     {
-        Resolve(definitions);
+        Resolve(definitions, out bool unaligned, maxDefinitions);
         ProtocolType ConvertType(MessageFormat format) => new() {
             Name = format.Name, Names = format.Names, Fields = format.Fields.Select(f => new ProtocolField {
-                Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = f.Kind == "UInt" ? f.Bits : null,
-                ByteOrder = f.Kind == "UInt" && f.LittleEndian ? "little" : null,
+                Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = NumberElement(f) ? f.Bits : null,
+                ByteOrder = NumberElement(f) && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
                 IsHeader = f.IsHeader,
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
-                Type = f.Kind == "Struct" ? f.Structure : null,
+                Type = f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? f.Structure : null,
+                Count = f.Kind == "Repeat" && f.Count > 0 ? f.Count : null,
+                CountFrom = f.Kind == "Repeat" && !string.IsNullOrEmpty(f.CountFrom) ? f.CountFrom : null,
+                MaxCount = f.Kind == "Repeat" && f.MaxCount > 0 ? f.MaxCount : null,
+                Default = string.IsNullOrEmpty(f.Default) ? null : f.Default,
+                Role = f.Role switch { "ProtocolId" => "protocolId", "MessageId" => "messageId", "Size" => "size", _ => null },
+                SizeScope = f.Role == "Size" && f.SizeBody ? "body" : null,
+                SizeUnit = f.Role == "Size" && f.SizeUnit > 1 ? f.SizeUnit : null,
+                Values = f.Kind == "Struct" && f.Values is { Count: > 0 } ? new(f.Values, StringComparer.Ordinal) : null,
                 When = string.IsNullOrEmpty(f.WhenField) ? null : new ProtocolCondition { Field = f.WhenField, EqualsValue = f.WhenEquals }
             }).ToList()
         };
         var document = new ProtocolDocument {
-            Version = ExportVersion(definitions),
+            Version = unaligned ? CurrentVersion : ExportVersion(definitions),
             Types = definitions.Any(f => f.IsStructure) ? definitions.Where(f => f.IsStructure).Select(ConvertType).ToList() : null,
             Messages = definitions.Where(f => !f.IsStructure).Select(ConvertType).ToList()
         };
         string json = JsonSerializer.Serialize(document, Context.ProtocolDocument) + "\n";
-        if (TrafficLab.Format.Utf8.GetByteCount(json) > MaxFileBytes)
-            throw new InvalidDataException("定義ファイルは最大 512 KB です。");
+        if (TrafficLab.Format.Utf8.GetByteCount(json) > maxBytes)
+            throw new InvalidDataException($"定義ファイルは最大 {maxBytes / 1024} KB です。");
         return json;
     }
 
-    internal static MessageFormat[] Resolve(IReadOnlyList<MessageFormat> definitions)
+    internal static MessageFormat[] Resolve(IReadOnlyList<MessageFormat> definitions, int maxDefinitions = MaxDefinitions) =>
+        Resolve(definitions, out _, maxDefinitions);
+
+    /// <summary>unaligned は、バイト境界の途中から始まるバイト列・文字列を含むとき true（version 6 以降の並び）。</summary>
+    internal static MessageFormat[] Resolve(IReadOnlyList<MessageFormat> definitions, out bool unaligned, int maxDefinitions = MaxDefinitions)
     {
-        if (definitions.Count is < 1 or > 24)
-            throw new InvalidDataException("メッセージと共通型の合計は 1～24 件です。");
+        unaligned = false;
+        if (definitions.Count < 1 || definitions.Count > maxDefinitions)
+            throw new InvalidDataException($"メッセージと共通型の合計は 1～{maxDefinitions} 件です。");
         var schema = new FormatSchema(definitions);
         var messages = new List<MessageFormat>();
         foreach (var item in definitions)
         {
             var expanded = schema.Expand(item).Format;
             if (item.IsStructure) continue;
-            _ = new MessageCodec(expanded);
+            unaligned |= new MessageCodec(expanded).UnalignedBytes;
             messages.Add(expanded);
         }
         if (messages.Count == 0) throw new InvalidDataException("メッセージ形式が1件以上必要です。");
@@ -101,9 +121,21 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
-        if (HasHeaders(items)) return CurrentVersion;
+        if (HasRolesOrValues(items)) return 5;
+        if (HasRepeatsOrDefaults(items)) return 4;
+        if (HasHeaders(items)) return 3;
         return HasNames(items) ? 2 : 1;
     }
+
+    private static bool HasRolesOrValues(IReadOnlyList<MessageFormat> items) =>
+        items.Any(item => item.Fields.Any(field => !string.IsNullOrEmpty(field.Role) || field.Values is { Count: > 0 }));
+
+    private static bool HasRepeatsOrDefaults(IReadOnlyList<MessageFormat> items) =>
+        items.Any(item => item.Fields.Any(field => field.Kind == "Repeat" || !string.IsNullOrEmpty(field.Default)));
+
+    /// <summary>数値そのもの、または数値を並べる繰り返しなら true。ビット幅と並び順を持つ。</summary>
+    private static bool NumberElement(MessageField field) =>
+        field.Kind == "UInt" || (field.Kind == "Repeat" && string.IsNullOrEmpty(field.Structure));
 
     private static bool HasHeaders(IReadOnlyList<MessageFormat> items) =>
         items.Any(item => item.Fields.Any(field => field.IsHeader));
@@ -118,25 +150,41 @@ internal sealed class ProtocolDocument
         var result = new MessageFormat { Name = type.Name, Names = type.Names, IsStructure = isStructure };
         foreach (var field in type.Fields)
         {
+            bool repeatParts = field != null && (field.Count != null || field.CountFrom != null || field.MaxCount != null);
             bool invalid = field?.Kind switch {
-                "uint" => field.Bits == null || field.ByteOrder is not (null or "big" or "little") ||
+                "uint" => repeatParts || field.Bits == null || field.ByteOrder is not (null or "big" or "little") ||
                     field.Bytes != null || field.LengthFrom != null || field.Type != null,
-                "hex" or "text" => field.Bits != null || field.ByteOrder != null || field.Type != null ||
+                "hex" or "text" => repeatParts || field.Bits != null || field.ByteOrder != null || field.Type != null ||
                     (field.Bytes.HasValue == (field.LengthFrom != null)) ||
                     (field.LengthFrom != null && string.IsNullOrWhiteSpace(field.LengthFrom)),
-                "struct" => field.Bits != null || field.ByteOrder != null || field.Bytes != null ||
+                "struct" => repeatParts || field.Default != null || field.Bits != null || field.ByteOrder != null || field.Bytes != null ||
                     field.LengthFrom != null || string.IsNullOrEmpty(field.Type),
+                // 繰り返しは、要素（共通型か数値のどちらか一方）と回数（固定か、数値項目と最大回数）を持つ。
+                "repeat" => field.Default != null || field.Bytes != null || field.LengthFrom != null ||
+                    (field.Type == null) == (field.Bits == null) || (field.Type != null && field.ByteOrder != null) ||
+                    field.ByteOrder is not (null or "big" or "little") ||
+                    (field.Count != null) == (field.CountFrom != null) || (field.CountFrom != null) != (field.MaxCount != null),
+
                 _ => true
             };
+            // 役割は数値だけ、数え方はメッセージサイズだけ、メッセージごとの値は共通型の埋め込みだけが持つ。
+            invalid |= field != null && (field.Role is not (null or "protocolId" or "messageId" or "size") || (field.Role != null && field.Kind != "uint") ||
+                (field.Role != "size" && (field.SizeScope != null || field.SizeUnit != null)) ||
+                field.SizeScope is not (null or "message" or "body") || field.SizeUnit is not (null or 1 or 2 or 4) ||
+                (field.Values != null && field.Kind != "struct"));
             if (invalid || (field.When != null && (string.IsNullOrWhiteSpace(field.When.Field) ||
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
             result.Fields.Add(new MessageField {
                 Name = field.Name, Names = field.Names, IsHeader = field.IsHeader,
-                Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", _ => "Struct" },
+                Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", "repeat" => "Repeat", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
                 LengthFrom = field.LengthFrom, Structure = field.Type,
-                WhenField = field.When?.Field, WhenEquals = field.When?.EqualsValue
+                WhenField = field.When?.Field, WhenEquals = field.When?.EqualsValue,
+                Count = field.Count ?? 0, CountFrom = field.CountFrom, MaxCount = field.MaxCount ?? 0, Default = field.Default,
+                Role = field.Role switch { "protocolId" => "ProtocolId", "messageId" => "MessageId", "size" => "Size", _ => null },
+                SizeBody = field.SizeScope == "body", SizeUnit = field.SizeUnit is > 1 ? field.SizeUnit.Value : 0,
+                Values = field.Values is { Count: > 0 } ? new(field.Values, StringComparer.Ordinal) : null
             });
         }
         return result;
@@ -184,6 +232,14 @@ internal sealed class ProtocolField
     public string LengthFrom { get; set; }
     public string Type { get; set; }
     public ProtocolCondition When { get; set; }
+    public int? Count { get; set; }
+    public string CountFrom { get; set; }
+    public int? MaxCount { get; set; }
+    public string Default { get; set; }
+    public string Role { get; set; }
+    public string SizeScope { get; set; }
+    public int? SizeUnit { get; set; }
+    public Dictionary<string, string> Values { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

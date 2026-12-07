@@ -119,7 +119,7 @@ internal sealed partial class DesktopWindow : Window
                 return;
             }
 
-            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true || _communicationMap?.IsVisible == true) { HideToTray(); return; }
+            if (__native.IsVisible || collector?.IsVisible == true || trialWorkspace?.IsVisible == true || _communicationMap?.IsVisible == true || _messageDefinitions?.IsVisible == true) { HideToTray(); return; }
             Dispatcher.UIThread.Post(async () => await CloseFully());
         };
         Closed += (_, _) => { __downloadStop?.Cancel(); __native.Dispose(); };
@@ -284,6 +284,13 @@ internal sealed partial class DesktopWindow : Window
         {
             __closing = false;
             ShowTestWorkspace();
+            return;
+        }
+        // メッセージ定義の未保存の変更を、確認なしに捨てない。
+        if (_messageDefinitions is { } definitions && !await definitions.ConfirmBeforeApplicationExit())
+        {
+            __closing = false;
+            FocusTool(definitions);
             return;
         }
         try { await __monitor.Close(); }

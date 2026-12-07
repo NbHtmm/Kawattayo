@@ -37,7 +37,7 @@ public sealed class CaptureMessageCatalog
     private const int MaxBytes = 768 * 1024;
     private const string FileFormat = "trafficlab-capture-registration";
 
-    private sealed record Entry(string Name, string Key, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields,
+    internal sealed record Entry(string Name, string Key, string Protocol, int? Port, byte[] Prefix, CaptureFieldMatch[] Fields,
         MessageCodec Codec, IReadOnlyDictionary<string, string> FieldNames);
     private readonly List<Entry> entries;
     public IReadOnlyList<string> Warnings { get; }
@@ -65,6 +65,7 @@ public sealed class CaptureMessageCatalog
         List<Entry> compiled = [];
         List<string> warnings = [];
         if (!Directory.Exists(directory)) return new(compiled, warnings);
+        LoadLibrary(directory, compiled, warnings);
         var paths = Directory.EnumerateFiles(directory, Pattern).Take(MaxFiles + 1).ToArray();
         if (paths.Length > MaxFiles)
             throw new InvalidDataException($"通信定義は1フォルダ {MaxFiles} ファイルまでです。");
@@ -90,6 +91,31 @@ public sealed class CaptureMessageCatalog
         return new(compiled, warnings);
     }
 
+    /// <summary>メッセージ定義の画面で登録した識別条件を、登録ファイルと同じように照合へ加える。</summary>
+    private static void LoadLibrary(string directory, List<Entry> compiled, List<string> warnings)
+    {
+        try
+        {
+            var library = MessageLibrary.Load(directory);
+            if (library.Rules.Count == 0) return;
+            var formats = ProtocolDocument.Resolve(library.Definitions, MessageLibrary.MaxDefinitions).ToDictionary(m => m.Name, StringComparer.Ordinal);
+            compiled.AddRange(CompileRules(library.Definitions, formats, library.Rules, allowFields: true)
+                .Select(entry => entry with { Key = MessageLibrary.FileName + ":" + entry.Key }));
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            warnings.Add(MessageLibrary.FileName + ": " + e.Message);
+        }
+    }
+
+    /// <summary>登録ファイルの定義と識別条件を、照合と同じ検証を通してから返す。メッセージ定義への取り込みで使う。</summary>
+    internal static (List<MessageFormat> Definitions, CaptureMessageRule[] Rules) ReadRegistration(byte[] data)
+    {
+        var registration = JsonSerializer.Deserialize(data, CaptureRegistrationJson.Default.CaptureRegistration);
+        _ = Compile(registration);
+        return (ProtocolDocument.Parse(Format.Utf8.GetBytes(registration.Definition.GetRawText())), registration.Rules);
+    }
+
     private static List<Entry> Compile(CaptureRegistration registration)
     {
         if (registration?.Format != FileFormat || registration.Version is not (1 or 2) ||
@@ -99,9 +125,16 @@ public sealed class CaptureMessageCatalog
 
         var definitions = ProtocolDocument.Parse(Format.Utf8.GetBytes(registration.Definition.GetRawText()));
         var formats = ProtocolDocument.Resolve(definitions).ToDictionary(m => m.Name, StringComparer.Ordinal);
+        return CompileRules(definitions, formats, registration.Rules, allowFields: registration.Version == 2);
+    }
+
+    /// <summary>識別条件を照合用に組み立てる。通信マップの登録ファイルと共有のメッセージ定義で同じ規則を使う。</summary>
+    internal static List<Entry> CompileRules(IReadOnlyList<MessageFormat> definitions, IReadOnlyDictionary<string, MessageFormat> formats,
+        IEnumerable<CaptureMessageRule> rules, bool allowFields)
+    {
         var result = new List<Entry>();
         var seen = new HashSet<(string, string, int?, string, string)>();
-        foreach (var rule in registration.Rules)
+        foreach (var rule in rules)
         {
             if (rule?.Message is not { Length: > 0 } || !formats.TryGetValue(rule.Message, out var format) ||
                 rule.Protocol is not (null or "TCP" or "UDP") || rule.Port is < 1 or > 65535)
@@ -110,10 +143,10 @@ public sealed class CaptureMessageCatalog
             if (prefix.Length > 64 || (prefix.Length & 1) != 0 || !prefix.All(Uri.IsHexDigit))
                 throw new InvalidDataException("先頭の16進データは最大32バイトです。");
             var fields = CompileFields(format, rule.Fields);
-            if (fields.Length > 0 && registration.Version == 1)
+            if (fields.Length > 0 && !allowFields)
                 throw new InvalidDataException("ヘッダ照合には登録ファイル version: 2 を指定してください。");
             if (rule.Port is null && prefix.Length == 0 && fields.Length == 0)
-                throw new InvalidDataException("ヘッダの識別条件、照合ポート、または先頭の16進データが必要です。");
+                throw new InvalidDataException($"「{rule.Message}」には、ヘッダの識別条件・照合ポート・先頭の16進データのいずれかが必要です。");
             string fieldKey = string.Concat(fields.Select(field => $"{field.Field.Length}:{field.Field}{field.Value.Length}:{field.Value}"));
             if (!seen.Add((rule.Message, rule.Protocol, rule.Port, prefix.ToUpperInvariant(), fieldKey))) continue;
             // 展開時に表示名を保持しない形式にも、元定義の和名・英名を使う。

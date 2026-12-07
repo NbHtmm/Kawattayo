@@ -45,7 +45,7 @@ internal sealed class FormatDesigner : UserControl
         layout.RowStyles.Add(previewHeight);
         Controls.Add(layout);
         layout.Controls.Add(new Label { Dock = DockStyle.Fill, ForeColor = Graph.Ink,
-            Text = "セルを直接編集できます。同じ形式名の行を上から順に送受信します。\nStruct の参照先には「共通型」にチェックした形式名を指定します。可変長には先行する UInt の項目名を指定します。" }, 0, 0);
+            Text = (readOnly ? "表示のみです（編集はできません）。" : "セルを直接編集できます。") + "同じ形式名の行を上から順に送受信します。\nStruct の参照先には「共通型」にチェックした形式名を指定します。可変長には先行する UInt の項目名を指定します。" }, 0, 0);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         void AddAction(string label, Action action, bool availableWhenRunning = false)
@@ -70,7 +70,7 @@ internal sealed class FormatDesigner : UserControl
         AddColumn("形式名", 102);
         AddColumn("フィールド名", 115);
         fields.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "型", Width = 64,
-            DataSource = new[] { "UInt", "Hex", "Text", "Struct" }, DisplayStyle = DataGridViewComboBoxDisplayStyle.Nothing });
+            DataSource = new[] { "UInt", "Hex", "Text", "Struct", "Repeat" }, DisplayStyle = DataGridViewComboBoxDisplayStyle.Nothing });
         AddColumn("幅 (bit)", 64);
         AddColumn("固定長 (B)", 76);
         AddColumn("参照先", 89);
@@ -193,13 +193,27 @@ internal sealed class FormatDesigner : UserControl
         throw new InvalidDataException($"{row.Index + 1} 行目の「{row.Cells[column].OwningColumn.HeaderText}」には整数を指定してください。");
     }
 
-    private static MessageField ReadField(DataGridViewRow row) => new() {
+    // この表に列のない値（繰り返しの回数・初期値）は、読み込んだ項目から引き継ぐ。編集はメッセージ定義の画面で行う。
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridViewRow, MessageField> loadedFields = new();
+
+    private static MessageField ReadField(DataGridViewRow row)
+    {
+        var field = ReadColumns(row);
+        if (loadedFields.TryGetValue(row, out var loaded))
+        {
+            field.Default = loaded.Default;
+            if (field.Kind == "Repeat") { field.Count = loaded.Count; field.CountFrom = loaded.CountFrom; field.MaxCount = loaded.MaxCount; }
+        }
+        return field;
+    }
+
+    private static MessageField ReadColumns(DataGridViewRow row) => new() {
         Name = Cell(row, NameColumn).Trim(),
         Names = row.Tag as ProtocolNames,
         Kind = Cell(row, KindColumn) is { Length: > 0 } kind ? kind : "UInt",
         Bits = IntValue(row, BitsColumn, 8), Bytes = IntValue(row, BytesColumn, 0),
-        LengthFrom = Cell(row, KindColumn) == "Struct" ? null : Cell(row, LengthColumn).Trim(),
-        Structure = Cell(row, KindColumn) == "Struct" ? Cell(row, LengthColumn).Trim() : null,
+        LengthFrom = Cell(row, KindColumn) is "Struct" or "Repeat" ? null : Cell(row, LengthColumn).Trim(),
+        Structure = Cell(row, KindColumn) is "Struct" or "Repeat" && Cell(row, LengthColumn).Trim() is { Length: > 0 } type ? type : null,
         WhenField = Cell(row, WhenFieldColumn).Trim(),
         WhenEquals = Cell(row, WhenEqualsColumn).Trim(),
         IsHeader = row.Cells[HeaderColumn].Value is true,
@@ -244,10 +258,11 @@ internal sealed class FormatDesigner : UserControl
                 if (format.Names != null) typeNames[format.Name] = format.Names;
                 foreach (var field in format.Fields)
                 {
-                    int index = fields.Rows.Add(format.Name, field.Name, field.Kind, field.Kind == "UInt" ? field.Bits : null,
+                    int index = fields.Rows.Add(format.Name, field.Name, field.Kind, field.Kind == "UInt" || (field.Kind == "Repeat" && string.IsNullOrEmpty(field.Structure)) ? field.Bits : null,
                         field.Bytes == 0 ? null : field.Bytes, field.Structure ?? field.LengthFrom, field.LittleEndian,
                         null, null, format.IsStructure, field.WhenField, field.WhenEquals, null, field.IsHeader);
                     fields.Rows[index].Tag = field.Names;
+                    loadedFields.AddOrUpdate(fields.Rows[index], field);
                 }
             }
             if (fields.Rows.Count > 0) fields.CurrentCell = fields.Rows[0].Cells[NameColumn];

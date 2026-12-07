@@ -91,6 +91,7 @@ internal sealed partial class CommunicationMapWindow
         await Task.Yield();
         CheckCaptureSmoke(_livePaneDock.IsShown("Graph") && _livePaneDock.IsShown("Inspector") &&
             _livePaneDock.IsShown("Processes") && _livePaneDock.IsShown(TimelinePane), "ライブの既定配置へ戻せません。");
+        await VerifyPaneWindowsForSmoke();
     }
 
     private static async Task InvokeNativeCloseForSmoke(Button button)
@@ -104,15 +105,22 @@ internal sealed partial class CommunicationMapWindow
     private T FindMapDockControl<T>(string id) where T : Control => this.GetVisualDescendants().OfType<T>()
         .First(child => AutomationProperties.GetAutomationId(child) == id);
 
+    /// @brief 表示メニューを開き、一覧（入れ子を含む）から項目を選ぶ。
     private static void OpenPaneForSmoke(Button menuButton, string id)
     {
-        var menu = (Flyout)menuButton.Flyout!;
+        var menu = (MenuFlyout)menuButton.Flyout!;
         menu.ShowAt(menuButton);
-        var open = ((StackPanel)menu.Content!).Children.OfType<Button>()
-            .Single(child => AutomationProperties.GetAutomationId(child) == id);
-        CheckCaptureSmoke(open.IsEnabled, "閉じたパネルの表示ボタンが無効です。");
-        open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        try
+        {
+            var item = DisplayMenuItemsForSmoke(menu).Single(child => AutomationProperties.GetAutomationId(child) == id);
+            CheckCaptureSmoke(item.IsEnabled, $"表示メニューの {id} が選べません。");
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        finally { menu.Hide(); }
     }
+
+    private static IEnumerable<MenuItem> DisplayMenuItemsForSmoke(MenuFlyout menu) => menu.Items.OfType<MenuItem>()
+        .SelectMany(item => item.Items.OfType<MenuItem>().Prepend(item));
 
     private static bool HasDockTabs(MapPaneNode root, string first, string second) =>
         (root.Panes.Contains(first) && root.Panes.Contains(second)) ||

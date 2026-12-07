@@ -10,7 +10,13 @@ $worker = Join-Path $build 'worker'
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'bin/tools/TrafficLab' }
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 
-dotnet publish (Join-Path $source 'src/Desktop/TrafficLab.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -o $desktop | Out-Host
+# dotnet prints localized messages as UTF-8. Decode the piped output as UTF-8 so a non-UTF-8 console does not
+# show garbled text, then give the caller its code page back.
+$callerEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+    dotnet publish (Join-Path $source 'src/Desktop/TrafficLab.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -o $desktop | Out-Host
+} finally { [Console]::OutputEncoding = $callerEncoding }
 if ($LASTEXITCODE) { throw 'TrafficLab launcher publish failed.' }
 & (Join-Path $PSScriptRoot 'publish-traffic-node.ps1') -OutputDirectory $worker
 [void][IO.Directory]::CreateDirectory($OutputDirectory)

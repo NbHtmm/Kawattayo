@@ -314,6 +314,10 @@ internal sealed class AppState
     } //!< 監視一時停止・通知領域への常駐設定。
     public bool KeepInTray { get; set; } = true; //!< 監視一時停止・通知領域への常駐設定。
     public List<WatchItem> Items { get; set; } = []; //!< 登録した監視対象の一覧。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NameTranslationOptions? NameTranslation { get; set; } //!< メッセージ定義の和名・英名を補う翻訳AI。未設定なら保存しない。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? MessageDesignChecksOff { get; set; } //!< メッセージ定義の設計の検査のうち、外した項目の番号。すべて検査するなら保存しない。
 
     internal AppState CaptureForSave()
     {
@@ -322,6 +326,15 @@ internal sealed class AppState
         copy.Items = Items.Select(item => item.CaptureForSave()).ToList();
         return copy;
     }
+}
+
+/// @brief OpenAI 互換の翻訳AIの接続先。APIキーは Windows のユーザー単位で暗号化した値だけを持つ。
+internal sealed class NameTranslationOptions
+{
+    public string BaseUrl { get; set; } = ""; //!< 例: https://api.openai.com/v1
+    public string Model { get; set; } = "";
+    public string ProtectedKey { get; set; } = ""; //!< DPAPI で暗号化した APIキー（Base64）。キー不要の接続先では空。
+    public bool AutoTranslate { get; set; } = true; //!< 入力欄を離れたときに、片方だけの和名・英名を自動で補う。
 }
 
 /// @brief 検知時刻・パス・変更種別を記録する履歴項目。

@@ -56,8 +56,9 @@ internal sealed partial class CommunicationMapWindow
             sizes[node.Key] = new(Math.Max(size.Width, 208), Math.Max(size.Height, 72 + 14 * summaries));
         }
         var normal = WithoutSelfLinks(ports.Diagram);
-        return CommunicationRoutes.Route(normal, layout.Place(normal, reset), _preferences.Display.PreferStraightLinks,
-            boundary, positions, _preferences.Display.StraightOnly, sizes);
+        var places = layout.Place(normal, reset);
+        return CommunicationRoutes.Route(normal, places, _preferences.Display.PreferStraightLinks,
+            boundary, positions, _preferences.Display.StraightOnly, sizes, layout.Shape);
     }
 
     private void DrawMapDrawing(MapGraph graph, MapDrawing drawing, bool boundaryPreview = false)
@@ -135,9 +136,12 @@ internal sealed partial class CommunicationMapWindow
 
     private static bool IsExternalKey(string key) => key.StartsWith("remote:", StringComparison.OrdinalIgnoreCase);
     private static bool IsExternal(MapNode node) => IsExternalKey(node.Key);
+    /// @brief 見た目で別ホストとして示す箱。ライブの外部の箱に加え、再生で記録した PC の外と判断した端点も含む。
+    private static bool LooksExternal(MapNode node) => IsExternal(node) || node.ReplayExternal;
 
     private static string NodeScope(MapNode node) => node.MissingPath is not null ? "未検出・表示セットに登録済み" :
         node.Historical ? "以前に検出・現在は未確認" : IsExternal(node) ? "別ホスト" :
+        node.ReplayExternal ? "別ホスト（記録した PC の外）" :
         node.Process is null ? "この PC・プロセス不明" : "この PC・プロセス";
 
     private static Point[] ToCanvasPoints(MapPoint[] points) => points.Select(p => new Point(p.X, p.Y)).ToArray();
@@ -283,8 +287,8 @@ internal sealed partial class CommunicationMapWindow
             Width = box.Width, Height = box.Height, Padding = new Thickness(10, 4),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(10),
-            Background = MapBrush(_selected == node.Key ? SelectedSurface : IsExternal(node) ? RemoteSurface : LocalNodeSurface),
-            BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : IsExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
+            Background = MapBrush(_selected == node.Key ? SelectedSurface : LooksExternal(node) ? RemoteSurface : LocalNodeSurface),
+            BorderBrush = MapBrush(_selected == node.Key ? SelectionColor : LooksExternal(node) ? RemoteNodeBorder : LocalNodeBorder),
             BorderThickness = new Thickness(_selected == node.Key ? 2 : 1.5),
             Content = content
         };

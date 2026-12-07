@@ -58,10 +58,8 @@ internal sealed partial class TestWorkspaceWindow : Window
 
         _openIntegrations = openIntegrations;
         _winMergeExecutable = winMergeExecutable ?? (() => "");
-        var commands = new List<Button> { WorkspaceSettingsMenu() };
-        if (commonSettings is not null) commands.Add(commonSettings(this));
-        if (createToolsMenu is not null) commands.Add(createToolsMenu());
-        Content = WindowCommandBar.Wrap(this, BuildContent(), "collector-caption.png", commands.ToArray());
+        Content = WindowCommandBar.WrapTool(this, BuildContent(), "collector-caption.png", new ToolWindowCommands(commonSettings, createToolsMenu),
+            WorkspaceSettingsMenu());
 
         _saveTimer.Tick += async (_, _) => { _saveTimer.Stop(); await SaveAsync(); };
         _cases.SelectionChanged += async (_, _) => await SelectCase();

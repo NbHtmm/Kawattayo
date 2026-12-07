@@ -154,4 +154,53 @@ public sealed class CommunicationMapTests
         Assert.Contains(graph.Nodes, n => n.Key == "remote:192.0.2.20");
         Assert.DoesNotContain(graph.Nodes, n => n.Key == "remote:192.0.2.10");
     }
+
+    [Fact]
+    public void PlannedLayout_PutsBoxesAtPlannedPlacesWhateverOrderTheyAppear()
+    {
+        MapNode[] nodes = new[] { "hub", "x", "y", "z" }.Select(key => new MapNode(key, key, null, [])).ToArray();
+        var plan = new MapLayoutPlan(new Dictionary<string, (int Lane, int Slot)>
+        {
+            ["hub"] = (1, 1), ["x"] = (2, 0), ["y"] = (0, 1), ["z"] = (2, 2)
+        }, 3, 3);
+        var layout = new CommunicationMapLayout();
+        Assert.Equal(new MapGridShape(3, 2), layout.Shape);
+        layout.UsePlan(plan);
+        // 再生では外部の区画を持たない。まだ出ていない箱の行と列も確保する。
+        Assert.Equal(new MapGridShape(3, 3, 3), layout.Shape);
+
+        var late = layout.Place(new([nodes[3], nodes[0]], [], 0)).ToDictionary();
+        Assert.Equal((2, 2), late["z"]);
+        Assert.Equal((1, 1), late["hub"]);
+        var extra = new MapNode("extra", "extra", null, []);
+        var all = layout.Place(new([extra, .. nodes], [], 0));
+        Assert.All(plan.Places, pair => Assert.Equal(pair.Value, all[pair.Key]));
+        // 計画にない箱は、計画の行より下へ置く。
+        Assert.Equal((0, 3), all["extra"]);
+
+        layout.UsePlan(null);
+        Assert.Equal(new MapGridShape(3, 2), layout.Shape);
+    }
+
+    [Fact]
+    public void Layout_SpreadsManyExternalHostsOverSeveralColumnsAndKeepsThemWhenAHostAppears()
+    {
+        MapNode[] nodes = [new("app", "app", null, []),
+            .. Enumerable.Range(1, 18).Select(i => new MapNode($"remote:192.0.2.{i}", "host", null, []))];
+        MapEdge[] edges = nodes.Skip(1).Select(node => new MapEdge(node.Key, "app", "a", node.Key, "b", MapServer.Unknown)).ToArray();
+        var layout = new CommunicationMapLayout();
+        var placed = layout.Place(new(nodes, edges, 0)).ToDictionary();
+        Assert.True(layout.Shape.Lanes > 3, $"lanes {layout.Shape.Lanes}");
+        Assert.Equal(2, layout.Shape.ExternalLane);
+        Assert.Equal(1, placed["app"].Lane);
+        Assert.All(nodes.Skip(1), node => Assert.InRange(placed[node.Key].Lane, 2, layout.Shape.Lanes - 1));
+        Assert.True(placed.Values.Max(place => place.Slot) < 17);
+
+        var added = new MapNode("remote:192.0.2.99", "host", null, []);
+        var next = layout.Place(new([.. nodes, added],
+            [.. edges, new MapEdge("new", "app", "a", added.Key, "b", MapServer.Unknown)], 0));
+        Assert.All(placed, pair => Assert.Equal(pair.Value, next[pair.Key]));
+        Assert.InRange(next[added.Key].Lane, 2, layout.Shape.Lanes - 1);
+        Assert.Equal(nodes.Length + 1, next.Values.Distinct().Count());
+    }
 }

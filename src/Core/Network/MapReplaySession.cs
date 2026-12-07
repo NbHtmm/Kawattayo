@@ -27,8 +27,8 @@ internal sealed record MapReplayRow(string File, MapReplayPacket Packet, MapRepl
     internal string SourceLabel => SourceOwner?.Label ?? AddressLabel(Packet.Source);
     internal string DestinationLabel => DestinationOwner?.Label ?? AddressLabel(Packet.Destination);
 
-    // ループバックやリンクローカルを他の採取元と混ぜない。
-    private static bool HostLocal(IPAddress address) =>
+    // ループバックやリンクローカルを他の採取元と混ぜない（別ホストとしても扱わない）。
+    internal static bool HostLocal(IPAddress address) =>
         IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address) ||
         address.IsIPv6LinkLocal ||
         (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&

@@ -17,7 +17,7 @@ public sealed class EmbeddedLauncher
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool ShowWindow(IntPtr window, int command);
 
-    public void Open(string workerPath, string registrationDirectory, Action<Exception> failed)
+    public void Open(string workerPath, string registrationDirectory, Action<Exception> failed, Action<string> openDefinitions = null)
     {
         lock (gate)
         {
@@ -30,7 +30,7 @@ public sealed class EmbeddedLauncher
             closing = false;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             finished = completion;
-            var thread = new Thread(() => Run(workerPath, registrationDirectory, failed, completion))
+            var thread = new Thread(() => Run(workerPath, registrationDirectory, failed, openDefinitions, completion))
             {
                 Name = "Kawattayo TrafficLab UI",
                 IsBackground = true
@@ -51,13 +51,13 @@ public sealed class EmbeddedLauncher
         }
     }
 
-    private void Run(string workerPath, string registrationDirectory, Action<Exception> failed,
+    private void Run(string workerPath, string registrationDirectory, Action<Exception> failed, Action<string> openDefinitions,
         TaskCompletionSource<bool> completion)
     {
         try
         {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, threadScope: true);
-            using var form = new Launcher(workerPath, registrationDirectory);
+            using var form = new Launcher(workerPath, registrationDirectory, openDefinitions);
             form.Text = "かわったよ | 通信模擬";
             form.Shown += (_, _) =>
             {

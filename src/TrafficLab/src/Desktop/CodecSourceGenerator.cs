@@ -100,6 +100,13 @@ internal static class CodecSourceGenerator
                     code.Append(", Conditions = [")
                         .Append(string.Join(", ", field.Conditions.Select(c => $"({Literal(c.Field)}, {Literal(c.EqualsValue)})")))
                         .Append(']');
+                if (field.Repeats.Length != 0)
+                    code.Append(", Repeats = [")
+                        .Append(string.Join(", ", field.Repeats.Select(r => $"({Literal(r.Field)}, {Format.Num(r.Index)})")))
+                        .Append(']');
+                if (field.RepeatLimit > 0) code.Append($", RepeatLimit = {Format.Num(field.RepeatLimit)}");
+                if (field.SizeStart >= 0)
+                    code.Append($", SizeStart = {Format.Num(field.SizeStart)}, SizeUnit = {Format.Num(field.SizeUnit)}");
                 code.AppendLine(" },");
             }
             code.AppendLine("        } }),");
@@ -135,6 +142,10 @@ internal static class CodecSourceGenerator
         public string LengthFrom { get; init; }
         public string Structure => null; // Shared definitions were resolved at generation time.
         public (string Field, string EqualsValue)[] Conditions { get; init; } = [];
+        public (string Field, int Index)[] Repeats { get; init; } = [];
+        public int RepeatLimit { get; init; }
+        public int SizeStart { get; init; } = -1;
+        public int SizeUnit { get; init; }
     }
 
 """);

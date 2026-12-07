@@ -13,11 +13,18 @@ internal sealed class ScenarioEditor : Form
     private readonly FormatDesigner designer;
     private readonly DataGridView rules = Grid();
     private readonly bool relay;
+    private readonly string registrations;
+    private MessageLibrary shared;
+    private DateTime sharedStamp;
     public ProtocolScenario Result { get; private set; }
 
-    public ScenarioEditor(ProtocolScenario source, bool relay, bool readOnly = false, string registrationDirectory = null)
+    public ScenarioEditor(ProtocolScenario source, bool relay, bool readOnly = false, string registrationDirectory = null,
+        Action<string> openDefinitions = null)
     {
         this.relay = relay;
+        registrations = registrationDirectory ?? Environment.GetEnvironmentVariable(CaptureRegistrationEditor.DirectoryVariable);
+        shared = ChooseShared(source, readOnly, registrations, out string sharedNote);
+        sharedStamp = SharedStamp();
         Text = relay ? "中継ノード  /  メッセージとシーケンス" : "対向模擬ノード  /  メッセージとシーケンス";
         AccessibleName = "メッセージとシーケンス";
         Font = new Font("Yu Gothic UI", 10);
@@ -33,9 +40,19 @@ internal sealed class ScenarioEditor : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         Controls.Add(layout);
         layout.Controls.Add(tabs, 0, 0);
-        designer = new FormatDesigner(readOnly);
+        designer = new FormatDesigner(readOnly || shared != null);
         var formatPage = new TabPage("メッセージ形式") { BackColor = Color.FromArgb(20, 27, 40), Padding = new Padding(8) };
         formatPage.Controls.Add(designer);
+        // 共有のメッセージ定義を使うときは、ここでは編集させず、編集画面への入口と読み直しを置く。
+        if (shared != null)
+        {
+            formatPage.Controls.Add(SharedBar(openDefinitions, sharedNote));
+            Activated += (_, _) => ReloadShared(explicitRequest: false);
+        }
+        else if (sharedNote != null)
+        {
+            formatPage.Controls.Add(new Label { Text = sharedNote, ForeColor = Graph.Ink, Dock = DockStyle.Top, Height = 40 });
+        }
         tabs.TabPages.Add(formatPage);
         designer.FormatRenamed += UpdateFormatReferences;
         designer.FieldRenamed += UpdateFieldReferences;
@@ -73,21 +90,22 @@ internal sealed class ScenarioEditor : Form
         actions.Controls.Add(cancel); CancelButton = cancel;
         var save = Button("登録"); save.Enabled = !readOnly; actions.Controls.Add(save);
         var validate = Button("入力を確認"); validate.Enabled = !readOnly; actions.Controls.Add(validate);
-        var sample = Button("サンプルに置換…"); sample.Enabled = !readOnly; actions.Controls.Add(sample);
+        var sample = Button("サンプルに置換…"); sample.Enabled = !readOnly && shared == null; actions.Controls.Add(sample);
         var compose = Button("メッセージ作成…"); actions.Controls.Add(compose);
         compose.Click += (_, _) => OpenBuilder();
         var export = Button("コード生成 ▾"); actions.Controls.Add(export);
         var exports = new ContextMenuStrip();
         exports.Items.Add("編集中の定義から C# ソース (.cs)", null, (_, _) => ExportCodec(portable: false));
         exports.Items.Add("編集中の定義から C / C++・Python・C# (.zip)", null, (_, _) => ExportCodec(portable: true));
-        if ((registrationDirectory ?? Environment.GetEnvironmentVariable(CaptureRegistrationEditor.DirectoryVariable)) is { Length: > 0 } registrations)
+        // 共有のメッセージ定義では識別条件も同じ画面で登録するため、従来の登録ボタンは個別の形式のときだけ出す。
+        if (shared == null && registrations is { Length: > 0 })
         {
             var register = Button("通信マップに登録…");
             actions.Controls.Add(register);
             register.Click += (_, _) =>
                 ProtocolFiles.Run(this, "通信マップに登録", () =>
                 {
-                    using var editor = new CaptureRegistrationEditor(designer.Snapshot(), registrations);
+                    using var editor = new CaptureRegistrationEditor(Definitions(), registrations);
                     editor.ShowDialog(this);
                 });
         }
@@ -121,6 +139,150 @@ internal sealed class ScenarioEditor : Form
         Populate(source);
         rules.ReadOnly = readOnly;
         rules.AllowUserToDeleteRows = rules.AllowUserToAddRows = !readOnly;
+    }
+
+    /// <summary>編集中の形式。共有のメッセージ定義を使うときは、その全件を返す。</summary>
+    private List<MessageFormat> Definitions() => shared?.Definitions.Select(MessageLibrary.Copy).ToList() ?? designer.Snapshot();
+
+    /// <summary>
+    /// 共有のメッセージ定義を使うかを決める。ノードが独自の形式を持つときは、共有の定義へ移すかを確認する。
+    /// 使うときは共有の定義を返し、使わないとき（移行を断った・読めない・定義フォルダーがない）は null を返す。
+    /// </summary>
+    private static MessageLibrary ChooseShared(ProtocolScenario source, bool readOnly, string directory, out string note)
+    {
+        note = null;
+        // 定義フォルダーがない起動（単独の通信ラボ）では、ノードの形式だけを使う。
+        if (string.IsNullOrEmpty(directory))
+        {
+            return null;
+        }
+        try
+        {
+            var library = MessageLibrary.Load(directory);
+            var own = (source?.Formats ?? []).Where(format =>
+                library.Find(format.Name) is not { } found || !MessageLibrary.SameDefinition(found, format)).ToList();
+            // 独自の形式がなければ、共有の定義をそのまま参照する。
+            if (own.Count == 0)
+            {
+                return library;
+            }
+            // 表示専用で開いたときは移行を尋ねず、ノードが持つ形式を表示する。
+            if (readOnly)
+            {
+                return null;
+            }
+            string names = string.Join("、", own.Take(8).Select(format => format.Name)) + (own.Count > 8 ? " など" : "");
+            var answer = MessageBox.Show(Form.ActiveForm,
+                $"このノードは、共有のメッセージ定義にない、または内容の違う形式を {own.Count} 件持っています：{names}\n\n" +
+                "共有のメッセージ定義へ移して、通信マップやほかのノードと同じ定義を名前で参照しますか？\n" +
+                "「いいえ」を選ぶと、このノードだけの形式として従来どおり編集します。",
+                "メッセージ定義の共有", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            // 移行を断ったときは、ノードの形式を従来どおり編集する。
+            if (answer != DialogResult.Yes)
+            {
+                return null;
+            }
+            var merged = library.Import(own, out var conflicts);
+            // 同名で内容が違う形式は、どちらを残すかを利用者に選ばせる。
+            if (conflicts.Length > 0)
+            {
+                var choice = MessageBox.Show(Form.ActiveForm,
+                    $"共有の定義と名前が同じで内容が違う形式があります：{string.Join("、", conflicts.Select(item => item.Name))}\n\n" +
+                    "「はい」：このノードの内容で共有の定義を上書きします（同じ名前を参照するほかのノードや通信マップにも反映されます）。\n" +
+                    "「いいえ」：共有の定義の内容を使います。\n" +
+                    "「キャンセル」：移さずに、このノードだけの形式として編集します。",
+                    "メッセージ定義の共有", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+                // キャンセルしたときは何も移さない。
+                if (choice == DialogResult.Cancel)
+                {
+                    return null;
+                }
+                // 上書きを選んだときだけ、同名の定義をノードの内容で置き換える。
+                if (choice == DialogResult.Yes)
+                {
+                    merged = library.Import(own, out _, conflicts.Select(item => item.Name).ToHashSet(StringComparer.Ordinal));
+                }
+            }
+            merged.Save(directory);
+            note = $"{own.Count} 件の形式を共有のメッセージ定義へ移しました。";
+            return merged;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            // 共有の定義を読めない・保存できないときは空として扱わず、ノードが持つ形式で編集を続ける。
+            note = "共有のメッセージ定義を使えないため、このノードの形式を表示しています：" + e.Message;
+            return null;
+        }
+    }
+
+    private DateTime SharedStamp()
+    {
+        string path = string.IsNullOrEmpty(registrations) ? null : MessageLibrary.PathIn(registrations);
+        return path != null && File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+    }
+
+    private Control SharedBar(Action<string> openDefinitions, string note)
+    {
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 72, WrapContents = true, Padding = new Padding(0, 0, 0, 6) };
+        var info = new Label
+        {
+            AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Graph.Ink, Margin = new Padding(0, 6, 12, 0),
+            Text = "メッセージ形式は「かわったよ → ツール → メッセージ定義」で編集します。ここでは共有の定義を名前で参照し、表示だけを行います。" +
+                (note == null ? "" : "\n" + note)
+        };
+        bar.Controls.Add(info);
+        // 本体から開いたときだけ、編集画面を直接開ける。
+        if (openDefinitions != null)
+        {
+            var open = Button("メッセージ定義を開く…");
+            open.Click += (_, _) => openDefinitions(designer.SelectedName);
+            bar.Controls.Add(open);
+        }
+        var reload = Button("再読み込み");
+        reload.Click += (_, _) => ReloadShared(explicitRequest: true);
+        bar.Controls.Add(reload);
+        return bar;
+    }
+
+    /// <summary>共有の定義が保存し直されていれば読み直す。利用者が押したときは、変更がなくても読み直して結果を知らせる。</summary>
+    private void ReloadShared(bool explicitRequest)
+    {
+        var stamp = SharedStamp();
+        // 自動の確認では、保存し直されていないときに表示を作り直さない。
+        if (shared == null || (!explicitRequest && stamp == sharedStamp))
+        {
+            return;
+        }
+        try
+        {
+            shared = MessageLibrary.Load(registrations);
+            sharedStamp = stamp;
+            designer.LoadFormats(shared.Definitions);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            sharedStamp = stamp;
+            MessageBox.Show(this, "共有のメッセージ定義を読み直せませんでした。直前に読んだ定義を使います。\n" + e.Message, Text,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>シーケンスが参照する形式だけを共有の定義から集める。共有の定義を使わないときはそのまま返す。</summary>
+    private ProtocolScenario ResolveShared(ProtocolScenario scenario)
+    {
+        // ノードだけの形式を編集しているときは、入力した形式をそのまま使う。
+        if (shared == null)
+        {
+            return scenario;
+        }
+        var resolved = shared.Refresh(new ProtocolScenario { States = scenario.States }, out string[] missing);
+        // 共有の定義にない名前は、作成先を示して止める。
+        if (missing.Length > 0)
+        {
+            throw new InvalidDataException($"共有のメッセージ定義に「{string.Join("」「", missing)}」がありません。" +
+                "「メッセージ定義」で作成するか、受信形式・応答形式の名前を確認してください。");
+        }
+        return resolved;
     }
 
     private static Button Button(string text) => new() { Text = text, AutoSize = true, MinimumSize = new Size(90, 32) };
@@ -159,7 +321,7 @@ internal sealed class ScenarioEditor : Form
 
     private void Populate(ProtocolScenario source)
     {
-        designer.LoadFormats(source.Formats);
+        designer.LoadFormats(shared?.Definitions ?? source.Formats);
         rules.Rows.Clear();
         foreach (var state in source.States)
             foreach (var rule in state.Rules)
@@ -233,7 +395,7 @@ internal sealed class ScenarioEditor : Form
 
     private void ExportCodec(bool portable)
     {
-        ProtocolFiles.Run(this, "コード生成", () => SaveCodec(designer.Snapshot(), portable));
+        ProtocolFiles.Run(this, "コード生成", () => SaveCodec(Definitions(), portable));
     }
 
     private void SaveCodec(IReadOnlyList<MessageFormat> definitions, bool portable)
@@ -255,7 +417,7 @@ internal sealed class ScenarioEditor : Form
         {
             rules.EndEdit();
             if (row?.IsNewRow == true) return;
-            var definitions = designer.Snapshot();
+            var definitions = Definitions();
             var schema = new FormatSchema(definitions);
             // Shared types are not standalone packets. The builder edits their leaf values
             // under the field path of each concrete instance.
@@ -291,7 +453,7 @@ internal sealed class ScenarioEditor : Form
         {
             rules.EndEdit();
             var scenario = new ProtocolScenario();
-            scenario.Formats = designer.Snapshot();
+            scenario.Formats = Definitions();
             foreach (DataGridViewRow row in rules.Rows)
             {
                 if (row.IsNewRow) continue;
@@ -307,6 +469,7 @@ internal sealed class ScenarioEditor : Form
                 state.Rules.Add(rule);
             }
             current = null;
+            scenario = ResolveShared(scenario);
             Format.CheckNode(new Node { Kind = relay ? "Relay" : "Scenario", Scenario = scenario });
             if (!commit)
             {

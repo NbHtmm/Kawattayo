@@ -34,6 +34,7 @@ public sealed class MapReplayEtlOwnersTests
     [Theory]
     [InlineData(10, "TCP", true)]
     [InlineData(43, "UDP", false)]
+    [InlineData(42, "UDP", true)]
     public void DecodeNetwork_UsesPayloadPidAndDirectedAddresses(int id, string protocol, bool send)
     {
         byte[] data = new byte[20];
@@ -49,6 +50,28 @@ public sealed class MapReplayEtlOwnersTests
         Assert.Equal("192.0.2.1:40000", result.Source.ToString());
         Assert.Equal("192.0.2.2:8080", result.Destination.ToString());
         Assert.Null(MapReplayEtlOwners.DecodeNetwork(id, data.AsSpan(0, 12), DateTimeOffset.UnixEpoch));
+    }
+
+    /// @brief 実機の Kernel-Network では TCP 受信も daddr=相手・saddr=自PC で記録される（Edge の記録で確認）。
+    [Theory]
+    [InlineData(11)]
+    [InlineData(27)]
+    public void DecodeNetwork_TcpReceiveTurnsConnectionTupleIntoPacketDirection(int id)
+    {
+        int width = id == 27 ? 16 : 4;
+        byte[] data = new byte[12 + 2 * width];
+        BinaryPrimitives.WriteInt32LittleEndian(data, 42);
+        byte[] remote = width == 4 ? [203, 0, 113, 5] : System.Net.IPAddress.Parse("2001:db8::5").GetAddressBytes();
+        byte[] local = width == 4 ? [192, 168, 0, 10] : System.Net.IPAddress.Parse("2001:db8::10").GetAddressBytes();
+        remote.CopyTo(data, 8);
+        local.CopyTo(data, 8 + width);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(8 + 2 * width), 443);
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(10 + 2 * width), 50000);
+        var result = MapReplayEtlOwners.DecodeNetwork(id, data, DateTimeOffset.UnixEpoch);
+        Assert.NotNull(result);
+        Assert.False(result.Send);
+        Assert.Equal(new System.Net.IPEndPoint(new System.Net.IPAddress(remote), 443), result.Source);
+        Assert.Equal(new System.Net.IPEndPoint(new System.Net.IPAddress(local), 50000), result.Destination);
     }
 
     [Fact]

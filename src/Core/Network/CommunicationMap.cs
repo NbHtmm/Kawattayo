@@ -17,7 +17,11 @@ internal sealed record MapSnapshot(DateTimeOffset Observed, MapSocket[] Sockets,
     internal IReadOnlySet<IPAddress> LocalAddresses { get; init; } = new HashSet<IPAddress>();
 }
 
-internal sealed record MapTraffic(DateTimeOffset Time, int Pid, string Protocol, IPEndPoint Source, IPEndPoint Destination, bool Send, uint Bytes);
+/// @brief 送受信の観測。受信側で同じ流れをまとめたときは、最後の時刻・合計バイト数・件数を持つ。
+internal sealed record MapTraffic(DateTimeOffset Time, int Pid, string Protocol, IPEndPoint Source, IPEndPoint Destination, bool Send, uint Bytes)
+{
+    internal int Count { get; init; } = 1;
+}
 
 internal sealed record MapPin(string Key, IPEndPoint Endpoint, string Protocol, string Status);
 internal sealed record MapNode(string Key, string Name, MapProcess? Process, MapPin[] Pins)
@@ -27,6 +31,8 @@ internal sealed record MapNode(string Key, string Name, MapProcess? Process, Map
     internal string? Machine { get; init; }
     internal string? MachineLabel { get; init; }
     internal IPAddress? ReplayAddress { get; init; }
+    /// @brief 再生で、記録した PC の外（別ホスト）と判断した端点。ライブの remote: の箱と同じ見た目にする。
+    internal bool ReplayExternal { get; init; }
 }
 internal enum MapServer { Unknown, Left, Right }
 [Flags]
@@ -216,6 +222,19 @@ internal static class CommunicationMap
 internal sealed class CommunicationMapLayout
 {
     private readonly Dictionary<string, (int Lane, int Slot)> _placed = new(StringComparer.Ordinal);
+    private MapLayoutPlan? _plan;
+    private int _externalLanes = 1;
+
+    /// @brief 配線へ渡す列と行の数。計画がなければ、この PC の 2 列と外部の 1 列。
+    internal MapGridShape Shape => _plan is { } plan
+        ? new(Math.Max(1, plan.Lanes), Math.Max(1, plan.Lanes), plan.Slots) : new(2 + _externalLanes, 2);
+
+    /// @brief つながり全体から決めた配置を使う。null で、出現順に空きへ置く従来の配置へ戻す。
+    internal void UsePlan(MapLayoutPlan? plan)
+    {
+        _plan = plan;
+        _placed.Clear();
+    }
 
     internal IReadOnlyDictionary<string, (int Lane, int Slot)> Place(MapGraph graph, bool reset = false)
     {
@@ -228,13 +247,32 @@ internal sealed class CommunicationMapLayout
         {
             _placed.Remove(stale);
         }
+        // 計画があれば、箱が現れた順に関係なく計画の場所へ置く。
+        if (_plan is { } plan)
+        {
+            return PlacePlanned(graph, plan);
+        }
         bool freshLayout = _placed.Count == 0;
+        int arrangedRows = 0;
+        // 最初の配置と整列では、外部と通信する箱とその相手を、つながりごとにまとめて先に置く。以後の更新では置いた箱を動かさない。
+        if (freshLayout && graph.Nodes.Length > 0)
+        {
+            var arranged = MapClusterLayout.Plan(graph.Nodes,
+                graph.Edges.Select(e => new MapLink(e.LeftNode, e.LeftPin, e.RightNode, e.RightPin)), zoned: true);
+            _externalLanes = Math.Max(1, arranged.Lanes - 2);
+            arrangedRows = arranged.Slots;
+            foreach (var (key, place) in arranged.Places)
+            {
+                _placed[key] = place;
+            }
+        }
         var occupied = _placed.Values.ToHashSet();
         var neighbors = graph.Edges.Where(e => e.LeftNode != e.RightNode)
             .SelectMany(e => new[] { (Node: e.LeftNode, Peer: e.RightNode), (Node: e.RightNode, Peer: e.LeftNode) })
             .ToLookup(e => e.Node, e => e.Peer, StringComparer.Ordinal);
         int localCount = graph.Nodes.Count(n => !IsRemote(n));
-        int localRows = Math.Max(1, (localCount + 1) / 2);
+        // 外部の相手に合わせて縦に並べた箱があれば、その行数まではこの PC の箱も近くへ置けるようにする。
+        int localRows = Math.Max(Math.Max(1, (localCount + 1) / 2), arrangedRows);
         var ordered = graph.Nodes.Select(n => (Node: n, Remote: IsRemote(n),
                 Peers: neighbors[n.Key].Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()))
             .OrderBy(n => n.Remote)
@@ -253,7 +291,8 @@ internal sealed class CommunicationMapLayout
             int centerRow = (localRows - 1) / 2;
             int preferredLane = remote ? 2 : peers.Length > 1 ? 1 : 0;
             var position = Enumerable.Range(0, graph.Nodes.Length + 1)
-                .SelectMany(i => remote ? new[] { (Lane: 2, Slot: i) } : new[] { (Lane: 0, Slot: i), (Lane: 1, Slot: i) })
+                .SelectMany(i => remote ? Enumerable.Range(2, _externalLanes).Select(lane => (Lane: lane, Slot: i))
+                    : new[] { (Lane: 0, Slot: i), (Lane: 1, Slot: i) })
                 .Where(p => !occupied.Contains(p))
                 // 行数を抑えた候補の中で、接続先までの横・縦の距離を短くする。
                 // 同じ相手への複数ポートはまとめて扱い、特定の相手だけに引っ張られないようにする。
@@ -270,6 +309,38 @@ internal sealed class CommunicationMapLayout
         {
             var hub = ordered.FirstOrDefault(n => !n.Remote && n.Peers.Length > 1).Node?.Key;
             ReduceCrossings(graph, ordered.Select(n => n.Node.Key).Where(k => k != hub).ToArray());
+        }
+        return _placed;
+    }
+
+    /// @brief 計画にある箱は計画の場所へ、計画にない箱（上限を超えた端点など）は計画の下の空きへ置く。
+    private IReadOnlyDictionary<string, (int Lane, int Slot)> PlacePlanned(MapGraph graph, MapLayoutPlan plan)
+    {
+        var occupied = _placed.Values.ToHashSet();
+        int lanes = Math.Max(1, plan.Lanes);
+        int next = 0;
+        foreach (var node in graph.Nodes)
+        {
+            // 置いた箱は動かさない。
+            if (_placed.ContainsKey(node.Key))
+            {
+                continue;
+            }
+            // 計画の場所が空いていれば、そこへ置く。
+            if (plan.Places.TryGetValue(node.Key, out var planned) && occupied.Add(planned))
+            {
+                _placed.Add(node.Key, planned);
+                continue;
+            }
+            // 計画にない箱、または計画の場所が使われていた箱は、計画より下の行の空きを左から探す。
+            (int Lane, int Slot) free;
+            do
+            {
+                free = (next % lanes, plan.Slots + next / lanes);
+                next++;
+            }
+            while (!occupied.Add(free));
+            _placed.Add(node.Key, free);
         }
         return _placed;
     }
@@ -300,7 +371,8 @@ internal sealed class CommunicationMapLayout
                     string a = movable[i], b = movable[j];
                     var p = _placed[a];
                     var q = _placed[b];
-                    if ((p.Lane == 2) != (q.Lane == 2))
+                    // この PC の箱と外部の箱は、区画をまたいで入れ替えない。
+                    if ((p.Lane >= 2) != (q.Lane >= 2))
                     {
                         continue;
                     }

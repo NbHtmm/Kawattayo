@@ -32,27 +32,34 @@ public sealed class MapReplaySupportImportTests
                 throw new InvalidDataException("broken file");
             });
             Assert.Equal(2, groups.Length);
-            Assert.True(MapReplaySupportImport.NeedsNetshConverter(groups));
             Assert.All(groups, group => Assert.Single(group.PacketFiles));
             var runner = new Conversion();
-            var capture = await MapReplaySupportImport.Load(groups, @"C:\Trusted\etl2pcapng.exe", runner, CancellationToken.None);
+            var direct = new List<string>();
+            // netsh の ETL は外部コマンドを使わず、直接読み取った結果として既知の1件を返す。
+            int ReadNdis(string source, string output, CancellationToken _)
+            {
+                direct.Add(source);
+                File.WriteAllBytes(output, Conversion.Demo);
+                return 1;
+            }
+            var capture = await MapReplaySupportImport.Load(groups, runner, CancellationToken.None, ReadNdis);
             Assert.Equal(new[] { "任意A.etl", "任意B.etl" }, capture.Rows.Select(row => row.File).Order());
             Assert.Equal(2, capture.Rows.Select(row => row.Machine).Distinct().Count());
             Assert.Contains(capture.ImportWarnings, warning => warning.Contains("broken.etl", StringComparison.Ordinal));
             Assert.Equal("Demo.exe", capture.Rows.Single(row => row.File == "任意A.etl").SourceOwner?.Name);
             Assert.Contains(runner.Commands, command => command.Executable.EndsWith("pktmon.exe", StringComparison.Ordinal));
-            Assert.Contains(runner.Commands, command => command.Executable == @"C:\Trusted\etl2pcapng.exe");
+            Assert.Equal([netsh], direct);
             Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(netsh));
             Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(pktmon));
-            Assert.Equal(2, runner.Commands.Count);
+            Assert.Single(runner.Commands);
             Assert.All(runner.Commands, command => Assert.False(File.Exists(command.Arguments[^1])));
             Assert.All(groups, group => Assert.Single(Directory.GetFiles(Path.Combine(group.Path,
                 MapReplayCaptureCache.FolderName), "*.pcapng")));
-            Assert.False(MapReplaySupportImport.NeedsNetshConverter(groups));
             var secondRunner = new Conversion();
-            var repeated = await MapReplaySupportImport.Load(groups, null, secondRunner, TestContext.Current.CancellationToken);
+            var repeated = await MapReplaySupportImport.Load(groups, secondRunner, TestContext.Current.CancellationToken, ReadNdis);
             Assert.Equal(capture.Rows.Select(row => row.File), repeated.Rows.Select(row => row.File));
             Assert.Empty(secondRunner.Commands);
+            Assert.Single(direct);
         }
         finally { temp.Delete(recursive: true); }
     }
@@ -67,7 +74,6 @@ public sealed class MapReplaySupportImportTests
             (_, _) => new(MapReplayEtlOwners.PacketKind.None, [], [], false, HasWfpTransport: true));
         var folder = Assert.Single(folders);
         Assert.Empty(folder.PacketFiles);
-        Assert.False(MapReplaySupportImport.NeedsNetshConverter(folders));
         Assert.Contains("Windows WFP", Assert.Single(folder.Warnings));
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(path));
     }
@@ -116,15 +122,16 @@ public sealed class MapReplaySupportImportTests
             bool captureOutput = true, int maxOutputCharacters = 32768, bool stopProcessOnCancellation = true)
         {
             Commands.Add(command);
-            // 既知のEthernet / IPv4 / UDP 1件を変換結果の代わりに返す。
-            byte[] demo = Convert.FromHexString(
+            File.WriteAllBytes(command.Arguments[^1], Demo);
+            return Task.FromResult(new CommandResult(0, "", ""));
+        }
+        public void Launch(ProcessCommand command) => throw new NotSupportedException();
+
+        /// @brief 既知のEthernet / IPv4 / UDP 1件。変換結果の代わりに使う。
+        internal static byte[] Demo { get; } = Convert.FromHexString(
                 "0A0D0D0A1C0000004D3C2B1A01000000FFFFFFFFFFFFFFFF1C000000" +
                 "010000001400000001000000FFFF000014000000" +
                 "060000004C0000000000000000000000010000002B0000002B000000" +
                 "00000000000000000000000008004500001D00000000401100007F0000017F00000104D2162E0009000041004C000000");
-            File.WriteAllBytes(command.Arguments[^1], demo);
-            return Task.FromResult(new CommandResult(0, "", ""));
-        }
-        public void Launch(ProcessCommand command) => throw new NotSupportedException();
     }
 }

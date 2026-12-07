@@ -77,9 +77,7 @@ internal sealed class CollectorWindow : Window
         var commands = new List<Button>();
         if (preferences is not null && savePreferences is not null) commands.Add(CreatePin(preferences, savePreferences));
         commands.Add(Command("設定…", () => { ShowCollectionSettings(preferences, savePreferences); return Task.CompletedTask; }));
-        if (commonSettings is not null) commands.Add(commonSettings(this));
-        if (tools is not null) commands.Add(tools());
-        Content = WindowCommandBar.Wrap(this, body, "collector-caption.png", commands.ToArray());
+        Content = WindowCommandBar.WrapTool(this, body, "collector-caption.png", new ToolWindowCommands(commonSettings, tools), commands.ToArray());
         Opened += async (_, _) => await Run(stop => Reload(stop));
         Closing += (_, e) => { if (RestoreBusy?.Invoke() == true) e.Cancel = true; else work?.Cancel(); };
         saved.SelectionChanged += (_, _) => { ClearPreview(); UpdateButtons(); };

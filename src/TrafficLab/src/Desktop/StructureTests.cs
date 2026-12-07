@@ -74,7 +74,7 @@ internal static class StructureTests
         var read = contextual.Read(new MemoryStream(bytes), true).Values;
         Assert(read["first.size"] == "2" && read["second.size"] == "3", "the length reference stays local to each instance");
         var badPlacement = Definition("bad", false, Ref("first", "payload"));
-        Reject(() => _ = new MessageCodec(schema.Expand(badPlacement).Format), "byte field follows unaligned bits");
+        Reject(() => _ = new MessageCodec(schema.Expand(badPlacement).Format), "message does not end on a byte boundary");
         var missing = Definition("missing", true, Ref("x", "undefined"));
         Reject(() => new FormatSchema([missing]).Expand(missing), "missing type");
         var a = Definition("a", true, Ref("x", "b"));
@@ -85,6 +85,8 @@ internal static class StructureTests
         var notShared = Definition("ordinary", false, UInt("value"));
         var wrong = Definition("wrong", false, Ref("x", "ordinary"));
         Reject(() => new FormatSchema([wrong, notShared]).Expand(wrong), "normal message is not a shared type");
+
+        RepeatAndDefault();
 
         var bitScenario = BitExample();
         var bitCodec = bitScenario.Compile(false).Codec("byte-frame");
@@ -120,6 +122,74 @@ internal static class StructureTests
         bitUdp.Connect(IPAddress.Loopback, simulation.GetNodes().Single(n => n.Id == bitRoute.Id).UdpPort);
         await bitUdp.SendAsync(packedFrame);
         Assert((await bitUdp.ReceiveAsync(time.Token)).Buffer.SequenceEqual(packedFrame), "worker UDP bit-structure round trip");
+    }
+
+    /// <summary>繰り返し（固定回数・回数項目つき）と初期値を、展開・送受信・保存形式・コード生成で確かめる。</summary>
+    private static void RepeatAndDefault()
+    {
+        var item = Definition("item", true, UInt("id"), UInt("level", 4), UInt("flag", 4));
+        var list = Definition("list", false, new() { Name = "kind", Bits = 8, Default = "7" }, UInt("count"),
+            new() { Name = "items", Kind = "Repeat", Structure = "item", CountFrom = "count", MaxCount = 3 },
+            new() { Name = "tail", Kind = "Repeat", Bits = 16, Count = 2 },
+            new() { Name = "label", Kind = "Text", Bytes = 4, Default = "OK" });
+        var definitions = new List<MessageFormat> { item, list };
+        var expanded = new FormatSchema(definitions).Expand(list).Format;
+        Assert(expanded.Fields.Select(f => f.Name).SequenceEqual(new[] { "kind", "count", "items[0].id", "items[0].level", "items[0].flag",
+            "items[1].id", "items[1].level", "items[1].flag", "items[2].id", "items[2].level", "items[2].flag", "tail[0]", "tail[1]", "label" }),
+            "repeat expands up to the maximum count");
+        var codec = new MessageCodec(expanded);
+        var values = new Dictionary<string, string> { ["kind"] = "1", ["count"] = "2", ["items[0].id"] = "10", ["items[0].level"] = "1",
+            ["items[0].flag"] = "2", ["items[1].id"] = "11", ["items[1].level"] = "3", ["items[1].flag"] = "4",
+            ["tail[0]"] = "258", ["tail[1]"] = "3", ["label"] = "ABCD" };
+        byte[] wire = codec.Encode(values);
+        Assert(wire.SequenceEqual(Convert.FromHexString("01020A120B3401020003" + "41424344")), "only counted items are sent");
+        var decoded = codec.Read(new MemoryStream(wire), datagram: true).Values;
+        Assert(decoded["items[1].id"] == "11" && !decoded.ContainsKey("items[2].id") && decoded["tail[1]"] == "3", "counted items decode");
+        values["count"] = "4";
+        Reject(() => codec.Encode(values), "count above the maximum");
+        Reject(() => codec.Read(new MemoryStream(Convert.FromHexString("0104")), datagram: true), "received count above the maximum");
+        values["count"] = "0";
+        Assert(codec.Encode(values).Length == 1 + 1 + 4 + 4, "zero items");
+        var tolerant = codec.ActiveFields(new() { ["count"] = "x" }, tolerant: true);
+        Assert(tolerant.All(f => !f.Name.StartsWith("items", StringComparison.Ordinal)), "invalid count hides counted items in the trial form");
+
+        var sample = FormatSample.Build(expanded, new string[expanded.Fields.Count]);
+        Assert(sample.Bytes[0] == 7 && sample.Bytes[1] == 1 && sample.Bytes[^4..].SequenceEqual("OK  "u8.ToArray()),
+            "defaults and one sample item fill the preview");
+        var bad = Definition("bad", false, new MessageField { Name = "small", Bits = 4, Default = "16" });
+        Reject(() => new FormatSchema([bad]).Expand(bad), "default above the width");
+        var countUsedTwice = Definition("twice", false, UInt("n"),
+            new() { Name = "a", Kind = "Repeat", Bits = 8, CountFrom = "n", MaxCount = 2 },
+            new() { Name = "b", Kind = "Repeat", Bits = 8, CountFrom = "n", MaxCount = 2 });
+        Reject(() => new FormatSchema([countUsedTwice]).Expand(countUsedTwice), "one count field for two repeats");
+        var unbounded = Definition("unbounded", false, UInt("n"), new() { Name = "a", Kind = "Repeat", Bits = 8, CountFrom = "n" });
+        Reject(() => new FormatSchema([unbounded]).Expand(unbounded), "counted repeat without a maximum");
+
+        string document = ProtocolDocument.Write(definitions);
+        var restored = ProtocolDocument.Parse(Format.Utf8.GetBytes(document));
+        Assert(document.Contains("\"version\": 4", StringComparison.Ordinal) && ProtocolDocument.Write(restored) == document,
+            "repeat and default survive the protocol document");
+        Reject(() => ProtocolDocument.Parse(Format.Utf8.GetBytes(document.Replace("\"version\": 4", "\"version\": 3", StringComparison.Ordinal))),
+            "repeat in an older document version");
+
+        // 名前付きのコードでは、繰り返しを配列として扱う。
+        list.Names = ProtocolNames.Create("一覧", "List", null, null);
+        item.Names = ProtocolNames.Create("要素", "Item", null, null);
+        string csharp = CodecSourceGenerator.Generate(definitions);
+        Assert(csharp.Contains("public Item[] Items { get; } = [new(), new(), new()];", StringComparison.Ordinal) &&
+            csharp.Contains("value.Items[1].Id", StringComparison.Ordinal) && csharp.Contains("public string[] Tail", StringComparison.Ordinal),
+            "named C# code exposes repeats as arrays");
+        using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(PortableCodecGenerator.Generate(definitions)));
+        string Read(string path)
+        {
+            using var reader = new StreamReader(zip.GetEntry(path)!.Open());
+            return reader.ReadToEnd();
+        }
+        string header = Read("c/protocol_codec.h"), python = Read("python/protocol_codec.py");
+        Assert(header.Contains("tl_msg_Item Items[3];", StringComparison.Ordinal) && header.Contains("value->Items[2].Flag", StringComparison.Ordinal),
+            "named C code exposes repeats as fixed arrays");
+        Assert(python.Contains("Items: _types.list", StringComparison.Ordinal) && python.Contains("\"count\": 3", StringComparison.Ordinal),
+            "Python code keeps lists and the count limit");
     }
 
     private static void Assert(bool condition, string note)

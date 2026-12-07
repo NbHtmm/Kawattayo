@@ -18,16 +18,21 @@ internal sealed partial class CommunicationMapWindow
     private readonly TextBlock _captureMode = Label("ライブ観測");
     private readonly SelectableTextBlock _captureStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TextBox _captureMinutes = new() { Text = "5", Width = 70 };
-    private readonly TextBox _captureSize = new() { Text = "256", Width = 80 };
-
+    private const string DefaultCaptureSize = "256";
+    private const string PktmonCaptureSize = "1024"; // Pktmon は通過した層ごとに記録するため、同じ通信でも原本が大きくなる。
+    private readonly TextBox _captureSize = new() { Text = DefaultCaptureSize, Width = 80 };
+    private string _captureSizeDefault = DefaultCaptureSize;
+    private Func<string?> _wfpUnavailable = MapWfpCapture.UnavailableReason;
     private readonly ComboBox _packetMethod = new() { MinWidth = 250 };
     private readonly ComboBox _ownerMethod = new() { MinWidth = 250 };
     private readonly CheckBox _captureLoopback = new() { Content = "PC内（localhost）の通信も同時に記録（Npcap）" };
-
+    private Func<bool> _npcapInstalled = MapNpcapCapture.IsInstalled;
     private readonly Button _captureOptions = new() { Content = "記録設定…" };
     private readonly Button _recordingMenu = new() { Content = "記録を開く ▾" };
     private readonly MapPacketReplayView _packetReplay;
 
+    /// @brief メッセージ定義の画面で保存したとき、記録再生の識別と解析表示を読み直す。
+    internal void ReloadMessageDefinitions() => _ = _packetReplay.ReloadMessages(TrafficLabIntegration.RegistrationDirectory, showStatus: false);
     private Control? _liveToolbar;
 
     private IMapCaptureSession? _activeCapture;
@@ -48,7 +53,8 @@ internal sealed partial class CommunicationMapWindow
         AutomationProperties.SetName(_ownerMethod, "EXE照合情報の取得方法");
         AutomationProperties.SetAutomationId(_captureLoopback, "MapCaptureLoopback");
         ToolTip.SetTip(_captureLoopback, "外部との通信を netsh trace または Pktmon で記録しながら、同じ PC 内のアプリ同士の通信も Npcap で記録します。Npcap の導入が必要です。");
-
+        // 既定では通信の対象を広げず、利用者が選んだときだけ PC 内も記録する。
+        _captureLoopback.IsChecked = false;
         var notice = Hint("");
         AutomationProperties.SetAutomationId(notice, "MapCaptureNotice");
         var start = new Button { Content = "この設定で開始" };
@@ -99,11 +105,13 @@ internal sealed partial class CommunicationMapWindow
     private void UpdateCaptureMenu(Button start, TextBlock notice)
     {
         var plan = ReadCapturePlan();
-        start.IsEnabled = plan.HasSelection;
+        // この Windows で使えない方式は、開始する前に理由を示して止める。
+        string? unavailable = CaptureUnavailable(plan);
+        start.IsEnabled = plan.HasSelection && unavailable is null;
         // PC 内の同時記録は、外部との通信を記録する方式を選んだときだけ選べる。
         _captureLoopback.IsEnabled = plan.CanAddLoopback;
-
-        notice.Text = (plan.UsesSharedNetsh ? "netsh の1セッションでパケットとEXE照合を記録します。" : "選んだ方式だけを実行します。") +
+        ApplyDefaultCaptureSize(plan.Packets);
+        notice.Text = unavailable ?? (plan.UsesSharedNetsh ? "netsh の1セッションでパケットとEXE照合を記録します。" : "選んだ方式だけを実行します。") +
             ScopeNote(plan) + Environment.NewLine + CaptureLimitSummary();
     }
 
@@ -119,9 +127,23 @@ internal sealed partial class CommunicationMapWindow
         if (plan.CanAddLoopback && !plan.Loopback)
         {
             return Environment.NewLine + "外部との通信を記録します。PC内（localhost）の通信は記録されません。" +
-                (MapNpcapCapture.IsInstalled() ? "" : "PC内の通信も記録するには Npcap を導入してください。");
+                (_npcapInstalled() ? "" : "PC内の通信も記録するには Npcap を導入してください。");
         }
         return plan.Loopback ? Environment.NewLine + "外部との通信と、PC内（localhost）の通信を同時に記録します。" : "";
+    }
+
+    private string? CaptureUnavailable(MapCapturePlan plan) =>
+        plan.Packets == MapCaptureMethod.Wfp ? _wfpUnavailable() : null;
+
+    /// @brief 容量上限が既定値のままのときだけ、方式に合った既定値へ入れ替える。利用者が入力した値は変えない。
+    private void ApplyDefaultCaptureSize(MapCaptureMethod packets)
+    {
+        string preferred = packets == MapCaptureMethod.Pktmon ? PktmonCaptureSize : DefaultCaptureSize;
+        if (preferred == _captureSizeDefault || (_captureSize.Text ?? "").Trim() != _captureSizeDefault)
+        {
+            return;
+        }
+        _captureSize.Text = _captureSizeDefault = preferred;
     }
 
     private string CaptureLimitSummary()
@@ -312,7 +334,12 @@ internal sealed partial class CommunicationMapWindow
         {
             return;
         }
-
+        // メニューを通らない開始でも、使えない方式のために採取用のフォルダーや EXE 照合の記録を作らない。
+        if (CaptureUnavailable(plan) is { } unavailable)
+        {
+            SetCaptureStatus(unavailable);
+            return;
+        }
         PacketCaptureOptions options;
         try
         {
@@ -359,7 +386,7 @@ internal sealed partial class CommunicationMapWindow
         }
         catch (Exception e) when (IsCaptureError(e))
         {
-            AppLog.Warning("map.full_capture.failed", e);
+            AppLog.Failure("map.full_capture.failed", e);
             // 収集の途中で失敗しても、起動済みセッションを残さない。
             _activeCapture?.RequestStop();
             SetCaptureStatus(e.Message + (Directory.Exists(pending) ? Environment.NewLine + "記録途中のファイル：" + pending : ""));

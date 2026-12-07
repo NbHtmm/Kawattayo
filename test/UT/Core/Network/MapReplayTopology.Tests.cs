@@ -74,6 +74,44 @@ public sealed class MapReplayTopologyTests
         Assert.Equal(MapDataDirection.ToRight, graph.Edges.Single(edge => edge.Key == rows[^1].FlowKey).Data);
     }
 
+    [Fact]
+    public void Participants_MarkOnlyAddressesOutsideTheRecordedPcAsExternal()
+    {
+        var app = new MapReplayOwner(10, 1, "client", @"C:\demo\client.exe");
+        var own = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 5000);
+        var remote = new IPEndPoint(IPAddress.Parse("198.51.100.20"), 443);
+        var unowned = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 6000);
+        var loopback = new IPEndPoint(IPAddress.Loopback, 7000);
+        var topology = new MapReplayTopology([
+            Packet(own, remote) with { SourceOwner = app },
+            Packet(unowned, loopback)]);
+        var nodes = topology.Participants.ToDictionary(node => node.ReplayAddress?.ToString() ?? node.Name);
+        Assert.True(nodes["198.51.100.20"].ReplayExternal);
+        // プロセスと照合できた PC のアドレス・ループバック・照合済みのプロセスは、記録した PC の中として扱う。
+        Assert.False(nodes["192.0.2.10"].ReplayExternal);
+        Assert.False(nodes["127.0.0.1"].ReplayExternal);
+        Assert.False(topology.Participants.Single(node => node.Process is not null).ReplayExternal);
+
+        // プロセスの照合が一つもない記録では、どこが PC の外か判断できないため印を付けない。
+        var unknown = new MapReplayTopology([Packet(own, remote)]);
+        Assert.All(unknown.Participants, node => Assert.False(node.ReplayExternal));
+    }
+
     private static MapReplayRow Packet(IPEndPoint source, IPEndPoint destination) =>
         new("test.pcap", new(1, DateTimeOffset.UnixEpoch, "UDP", source, destination, 20, 20, [0xA1], 1), null, null);
+
+    [Fact]
+    public void Links_ListEveryFlowIncludingLinesBeyondTheVisibleLimit()
+    {
+        var origin = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 9000);
+        var rows = Enumerable.Range(1, 60).Select(host => Packet(origin, new IPEndPoint(IPAddress.Parse("192.0.2." + (host + 1)), 80)))
+            .Append(Packet(origin, origin)).ToArray();
+        var topology = new MapReplayTopology(rows);
+        Assert.Equal(42, topology.ObserveThrough(rows.Length - 1, overview: true).Edges.Length);
+        // 表示する線の上限を超えた通信も、箱の配置を決める材料として返す。同じ箱の中の通信も含む。
+        var links = topology.Links.ToArray();
+        Assert.Equal(61, links.Length);
+        Assert.Equal(60, links.Count(link => link.Left != link.Right));
+        Assert.All(links, link => Assert.Contains(topology.Participants, node => node.Key == link.Left));
+    }
 }

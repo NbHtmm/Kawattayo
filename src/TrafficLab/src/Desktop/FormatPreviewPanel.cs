@@ -7,46 +7,6 @@ using System.Windows.Forms;
 
 namespace TrafficLab;
 
-internal sealed record SampleField(string Name, int Start, int Width, string Value, bool Automatic)
-{
-    public bool ContainsBit(int bit) => Start <= bit && bit - Start < Width;
-}
-
-internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
-{
-    public static FormatSample Build(MessageFormat format, IReadOnlyList<string> inputs, bool sharedPreview = false)
-    {
-        // Use the same encoder and decoder as the worker; the UI never has its own wire rules.
-        var codec = new MessageCodec(format, allowPartialByteForPreview: sharedPreview);
-        var lengths = format.Fields.Where(f => !string.IsNullOrEmpty(f.LengthFrom))
-            .Select(f => f.LengthFrom).ToHashSet(StringComparer.Ordinal);
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (int i = 0; i < format.Fields.Count; i++)
-        {
-            var f = format.Fields[i];
-            if (lengths.Contains(f.Name)) continue;
-            string input = inputs[i] ?? (f.Kind switch {
-                "UInt" => "0", "Hex" => new string('0', f.Bytes * 2), _ => new string(' ', f.Bytes)
-            });
-            values.Add(f.Name, f.Kind == "Hex" ? string.Concat(input.Where(c => !char.IsWhiteSpace(c))) : input);
-        }
-        var data = codec.Encode(values);
-        using var stream = new MemoryStream(data, writable: false);
-        var actual = codec.Read(stream, datagram: true).Values;
-        var ranges = new List<SampleField>();
-        int bit = 0;
-        foreach (var f in format.Fields)
-        {
-            if (!actual.TryGetValue(f.Name, out string value)) continue;
-            int size = f.Kind == "UInt" ? f.Bits :
-                (f.Kind == "Hex" ? value.Length / 2 : Format.Utf8.GetByteCount(value)) * 8;
-            ranges.Add(new(f.Name, bit, size, value, lengths.Contains(f.Name)));
-            bit += size;
-        }
-        return new(data, ranges.ToArray());
-    }
-}
-
 internal sealed class FormatPreviewPanel : UserControl
 {
     private static readonly Color Surface = Color.FromArgb(13, 19, 32), Highlight = Color.FromArgb(43, 80, 115);

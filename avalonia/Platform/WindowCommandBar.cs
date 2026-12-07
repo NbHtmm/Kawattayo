@@ -46,8 +46,9 @@ internal static class WindowCommandBar
         DockPanel.SetDock(icon, PanelDock.Left);
         bar.Children.Add(icon);
         window.Closed += (_, _) => bitmap.Dispose();
-        bar.Children.Add(new TextBlock { Text = window.Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false });
+        var title = new TextBlock { Text = window.Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false };
+        bar.Children.Add(title);
         DockPanel.SetDock(bar, PanelDock.Top);
         var page = new DockPanel { Children = { bar, body }, Margin = window.OffScreenMargin };
         window.PropertyChanged += (_, e) =>
@@ -56,6 +57,11 @@ internal static class WindowCommandBar
             if (e.Property == Window.OffScreenMarginProperty)
             {
                 page.Margin = window.OffScreenMargin;
+            }
+            // 未保存の印など、画面がタイトルを変えたときはタイトルバーの表示も合わせる。
+            if (e.Property == Window.TitleProperty)
+            {
+                title.Text = window.Title;
             }
             if (e.Property == Window.WindowStateProperty)
             {
@@ -83,10 +89,53 @@ internal static class WindowCommandBar
     private static PathIcon Glyph(string shape) => new() { Data = Geometry.Parse(shape), Width = 10,
         Height = shape == MinimizeShape ? 1 : 10, IsHitTestVisible = false };
 
-    internal static Button ToolsMenu(Action monitor, Action collector, Action workspace, Action network, Action? simulator)
+    /// @brief 画面ごとの部品（表示・設定など）の後ろに、共通設定・ツールを同じ順で並べてタイトルバーを作る。
+    internal static Control WrapTool(Window window, Control body, string iconResource, ToolWindowCommands shared, params Button[] own) =>
+        Wrap(window, body, iconResource, [.. own, .. shared.Create(window)]);
+
+    /// @brief 押すと一覧を開くタイトルバー用のボタン（「表示」「設定」など）。
+    internal static Button DropDown(string label, string automationId, params Control[] items)
+    {
+        var menu = new MenuFlyout();
+        foreach (var item in items)
+        {
+            menu.Items.Add(item);
+        }
+        var button = new Button { Content = label, Flyout = menu };
+        AutomationProperties.SetAutomationId(button, automationId);
+        return button;
+    }
+
+    /// @brief チェックで切り替えるメニュー項目。押すと current の反対を set に渡し、表示は current に合わせる。
+    internal static MenuItem Check(string header, string automationId, Func<bool> current, Action<bool> set)
+    {
+        var item = new MenuItem { Header = header, ToggleType = MenuItemToggleType.CheckBox, IsChecked = current() };
+        AutomationProperties.SetAutomationId(item, automationId);
+        item.Click += (_, _) =>
+        {
+            set(!current());
+            // メニュー側の切り替えと順序に依らず、実際の状態を表示する。
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => item.IsChecked = current());
+        };
+        // 開くたびに、画面の外で変わった状態も反映する。
+        item.AttachedToVisualTree += (_, _) => item.IsChecked = current();
+        return item;
+    }
+
+    /// @brief 押すと action を実行するメニュー項目。
+    internal static MenuItem Item(string header, string automationId, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        AutomationProperties.SetAutomationId(item, automationId);
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    internal static Button ToolsMenu(Action monitor, Action collector, Action workspace, Action network, Action messages, Action? simulator)
     {
         var menu = new ContextMenu();
-        foreach (var (label, show) in new[] { ("更新監視", monitor), ("差分収集…", collector), ("試験ワークスペース", workspace), ("通信マップ", network), ("通信模擬", simulator) })
+        foreach (var (label, show) in new[] { ("更新監視", monitor), ("差分収集…", collector), ("試験ワークスペース", workspace), ("通信マップ", network),
+            ("メッセージ定義", messages), ("通信模擬", simulator) })
         {
             // 軽量ビルドでは未搭載の通信模擬をメニューに出さない。
             if (show is null)

@@ -44,6 +44,24 @@ public sealed class MapLocalCaptureTests
         Assert.False(Directory.Exists(root.Saved));
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public void Wfp_UnavailableReasonIsShownOnlyWhenDriverAndProviderAreBothMissing(bool driver, bool provider, bool usable)
+    {
+        string? reason = MapWfpCapture.UnavailableReason(driver, provider);
+
+        Assert.Equal(usable, reason is null);
+        // 使えない場合は、別の方式を選ぶよう案内する。
+        if (!usable)
+        {
+            Assert.Contains("使えません", reason);
+            Assert.Contains("別の取得方法", reason);
+        }
+    }
+
     [Fact]
     public async Task Wfp_DiagnosticsReturnPlainTextWithoutPowerShellProgressXml()
     {

@@ -12,16 +12,24 @@ using DockOrientation = Dock.Model.Core.Orientation;
 
 namespace ShareFileWatch;
 
-/// @brief ウィンドウ内の操作・データを保持したまま、表示部品だけを組み替える。
+/// @brief ウィンドウ内の操作・データを保持したまま、表示部品だけを組み替える。部品は別ウィンドウにも出せる。
 internal sealed class MapPaneDock
 {
     private const string GraphPaneId = "Graph";
     private readonly DockControl _control = new() { InitializeFactory = true, InitializeLayout = false };
     private readonly Factory _factory = new();
     private readonly Dictionary<string, Tool> _tools;
+    private readonly Dictionary<string, Control> _contents;
     private readonly MapPaneNode _defaults;
     private bool _showGraphGrip;
     private bool _gripRefreshQueued;
+    private bool _closingWindows;
+    private MapPaneNode? _finalLayout;
+    // 閉じた別ウィンドウのうち、利用者が閉じたのか親の終了に伴うのかをまだ判定していないパネル。
+    private readonly HashSet<string> _pendingWindowPanes = new(StringComparer.Ordinal);
+    // 直前まで別ウィンドウにあったパネル。ウィンドウが閉じた後に、どのパネルが消えたかを判定する。
+    private HashSet<string> _knownFloating = new(StringComparer.Ordinal);
+    private Action? _save;
 
     internal Control Control => _control;
     internal event Action<string>? PaneClosed;
@@ -30,6 +38,7 @@ internal sealed class MapPaneDock
         MapPaneNode defaults, MapPaneNode? saved)
     {
         _tools = panes.ToDictionary(pane => pane.Id, pane => CreateTool(pane.Id, pane.Title, pane.Content));
+        _contents = panes.ToDictionary(pane => pane.Id, pane => pane.Content);
         _defaults = defaults;
         AutomationProperties.SetAutomationId(_control, automationId);
         _control.Factory = _factory;
@@ -37,8 +46,25 @@ internal sealed class MapPaneDock
         {
             if (args.Dockable?.Id is { } id)
             {
+                // 見出しの×で閉じたパネルは、ウィンドウが閉じたときに重ねて閉じた扱いにしない。
+                _knownFloating.Remove(id);
                 PaneClosed?.Invoke(id);
             }
+        };
+        // 別ウィンドウの開閉は、メニューとドラッグのどちらから起きたかを問わず調査用に残す。パネルIDは固定の内部名。
+        _factory.WindowOpened += (_, args) =>
+        {
+            RememberFloating();
+            AppLog.Debug("map.pane.window_opened",
+                $"dock={automationId} panes={string.Join(",", args.Window?.Layout is { } layout ? ToolIds(layout) : [])} windows={Windows().Count}");
+        };
+        // Dock はウィンドウを一覧から外し、中身を外してから閉じる通知を出すことがあるため、
+        // 通知の中身ではなく、直前まで別ウィンドウにあったパネルの記録から判定する。
+        _factory.WindowClosing += (_, _) => OnWindowClosed();
+        _factory.WindowClosed += (_, _) =>
+        {
+            AppLog.Debug("map.pane.window_closed", $"dock={automationId} by_app={_closingWindows} windows={Windows().Count}");
+            OnWindowClosed();
         };
         // Dock の移動でグループの順番・個数が変わった後は、図専用かどうかを判定し直す。
         _factory.DockableAdded += (_, _) => QueueGraphGripRefresh();
@@ -63,51 +89,131 @@ internal sealed class MapPaneDock
     /// @brief テンプレート再生成時も部品の状態を残し、Avalonia の親はひとつに保つ。
     private static Tool CreateTool(string id, string title, Control content)
     {
-        Border? host = null;
-        var tool = new Tool
+        // 画面に表示中の入れ物。最後に表示されたものへ部品を載せる。
+        var attached = new List<Border>();
+        void Place()
         {
-            Id = id, Title = title, CanClose = true, CanPin = false, CanFloat = false,
-            AllowedDockOperations = DockOperationMask.All & ~DockOperationMask.Window
-        };
+            // 表示中の入れ物がない間は、最後に載せた場所に置いたままにする。
+            if (attached.LastOrDefault() is not { } target || ReferenceEquals(target.Child, content))
+            {
+                return;
+            }
+            if (content.Parent is Border previous)
+            {
+                previous.Child = null;
+            }
+            target.Child = content;
+        }
+        // 見出しのドラッグやメニューから、部品だけを別ウィンドウへ出せるようにする。
+        var tool = new Tool { Id = id, Title = title, CanClose = true, CanPin = false, CanFloat = true };
         tool.Content = new Func<IServiceProvider, object>(_ =>
         {
-            // 移動前のテンプレートが残っていても、同じ部品を二重に載せない。
-            if (host is not null)
+            var host = new Border();
+            // 別ウィンドウへ移すと、Dock は新旧の画面で入れ物を作り直す。表示された側へ部品を移す。
+            host.AttachedToVisualTree += (_, _) =>
             {
-                host.Child = null;
+                attached.Remove(host);
+                attached.Add(host);
+                Place();
+            };
+            host.DetachedFromVisualTree += (_, _) =>
+            {
+                attached.Remove(host);
+                // 表示中の別の入れ物があれば、部品をそちらへ戻す。
+                if (ReferenceEquals(host.Child, content))
+                {
+                    host.Child = null;
+                    Place();
+                }
+            };
+            // 表示中の入れ物に載っていなければ、表示される前でも新しい入れ物に載せておく。
+            if (content.Parent is not Border current || !attached.Contains(current))
+            {
+                if (content.Parent is Border previous)
+                {
+                    previous.Child = null;
+                }
+                host.Child = content;
             }
-            host = new Border { Child = content };
             return host;
         });
         return tool;
     }
 
-    /// @brief 表示メニューはドックの現在の状態から作る。閉じても観測や再生は止めない。
-    internal void SaveOnClose(Action save) => _factory.DockableClosed += (_, _) => save();
-
-    internal Control BuildDisplayMenu(string prefix, Action closeMenu, Action save)
+    /// @brief 閉じる・別ウィンドウを閉じるたびに配置を保存する。閉じても観測や再生は止めない。
+    internal void SaveOnClose(Action save)
     {
-        var menu = new StackPanel { Spacing = 4 };
-        var shown = Snapshot();
+        _save = save;
+        _factory.DockableClosed += (_, _) => save();
+    }
+
+    /// @brief 表示メニューの一覧を一度だけ作る。開くたびに作り直すと、開いたメニューに項目が描画されないため、
+    /// 開くときはチェックと表示状態だけを現在のドックに合わせる。
+    internal MenuFlyout CreateDisplayMenu(string prefix, Action save)
+    {
+        var menu = new MenuFlyout();
+        var showItems = new Dictionary<string, MenuItem>(StringComparer.Ordinal);
+        var floatItems = new Dictionary<string, MenuItem>(StringComparer.Ordinal);
         foreach (var tool in _tools.Values)
         {
-            var open = new Button { Content = tool.Title, IsEnabled = !shown.Contains(tool.Id!) };
-            AutomationProperties.SetAutomationId(open, prefix + "ShowPane" + tool.Id);
-            open.Click += (_, _) =>
+            string id = tool.Id!;
+            var item = CheckItem(tool.Title!, prefix + "ShowPane" + id, false);
+            item.Click += (_, _) =>
             {
-                closeMenu();
-                ShowAndActivate(tool.Id!);
+                // 表示中なら閉じ、閉じていれば元の画面に戻す。
+                if (IsShown(id))
+                {
+                    SetShown(id, false);
+                }
+                else
+                {
+                    ShowAndActivate(id);
+                }
                 save();
             };
-            menu.Children.Add(open);
+            showItems.Add(id, item);
+            menu.Items.Add(item);
         }
-        AddGraphDisplayActions(menu, prefix, shown, closeMenu, save);
-        var reset = new Button { Content = "配置を初期化" };
+        menu.Items.Add(new Separator());
+        var windows = new MenuItem { Header = "別ウィンドウで開く" };
+        AutomationProperties.SetAutomationId(windows, prefix + "PaneWindows");
+        ToolTip.SetTip(windows, "チェックしたパネルを別ウィンドウで表示します。外すと元の画面に戻します。見出しを画面の外へドラッグしても別ウィンドウにできます。");
+        foreach (var tool in _tools.Values)
+        {
+            string id = tool.Id!;
+            var item = CheckItem(tool.Title!, prefix + "FloatPane" + id, false);
+            item.Click += (_, _) =>
+            {
+                // 別ウィンドウのパネルは元の画面に戻し、それ以外は別ウィンドウへ出す。
+                if (IsFloating(id))
+                {
+                    DockBack(id);
+                }
+                else
+                {
+                    Float(id);
+                }
+                save();
+            };
+            floatItems.Add(id, item);
+            windows.Items.Add(item);
+        }
+        menu.Items.Add(windows);
+        var grip = CheckItem("図の見出しを表示（配置変更）", prefix + "ToggleGraphGrip", false);
+        grip.Click += (_, _) =>
+        {
+            _showGraphGrip = !_showGraphGrip;
+            RefreshGraphGrip();
+        };
+        menu.Items.Add(grip);
+        menu.Items.Add(new Separator());
+        var reset = new MenuItem { Header = "配置を初期化" };
         AutomationProperties.SetAutomationId(reset, prefix + "ResetPanes");
-        ToolTip.SetTip(reset, "パネルの配置と表示を既定に戻します。");
+        ToolTip.SetTip(reset, "パネルの配置と表示を既定に戻します。別ウィンドウのパネルも元の画面に戻します。");
         reset.Click += (_, _) =>
         {
-            closeMenu();
+            var shown = Snapshot();
+            CloseWindows();
             Apply(null);
             // 初期配置に含まれないパネルは、個別に閉じた時と同じ後処理を行う。
             foreach (string id in _tools.Keys)
@@ -119,37 +225,31 @@ internal sealed class MapPaneDock
             }
             save();
         };
-        menu.Children.Add(reset);
+        menu.Items.Add(reset);
+        menu.Opening += (_, _) =>
+        {
+            var shown = Snapshot();
+            var separate = FloatingPanes();
+            foreach (var (id, item) in showItems)
+            {
+                item.IsChecked = shown.Contains(id);
+            }
+            foreach (var (id, item) in floatItems)
+            {
+                item.IsChecked = separate.Contains(id);
+            }
+            // 図を閉じているか別ウィンドウにある場合は、本体の見出しを切り替える対象がない。
+            grip.IsVisible = shown.Contains(GraphPaneId) && !separate.Contains(GraphPaneId);
+            grip.IsChecked = _showGraphGrip;
+        };
         return menu;
     }
 
-    /// @brief 単独の図では標準ヘッダーを省き、表示メニューに配置と閉じる操作を残す。
-    private void AddGraphDisplayActions(StackPanel menu, string prefix, MapPaneNode shown, Action closeMenu, Action save)
+    private static MenuItem CheckItem(string header, string automationId, bool isChecked)
     {
-        // 図を閉じている場合は、ほかのパネルと同じ「表示する」操作だけを出す。
-        if (!shown.Contains(GraphPaneId))
-        {
-            return;
-        }
-
-        var grip = new Button { Content = _showGraphGrip ? "図の見出しを隠す" : "図の見出しを表示（配置変更）" };
-        AutomationProperties.SetAutomationId(grip, prefix + "ToggleGraphGrip");
-        grip.Click += (_, _) =>
-        {
-            closeMenu();
-            _showGraphGrip = !_showGraphGrip;
-            RefreshGraphGrip();
-        };
-        var close = new Button { Content = "通信トポロジーを閉じる" };
-        AutomationProperties.SetAutomationId(close, prefix + "HidePaneGraph");
-        close.Click += (_, _) =>
-        {
-            closeMenu();
-            SetShown(GraphPaneId, false);
-            save();
-        };
-        menu.Children.Add(grip);
-        menu.Children.Add(close);
+        var item = new MenuItem { Header = header, ToggleType = MenuItemToggleType.CheckBox, IsChecked = isChecked };
+        AutomationProperties.SetAutomationId(item, automationId);
+        return item;
     }
 
     private void QueueGraphGripRefresh()
@@ -164,12 +264,17 @@ internal sealed class MapPaneDock
         {
             _gripRefreshQueued = false;
             RefreshGraphGrip();
+            // ドラッグで別ウィンドウへ移したパネルも、閉じたときの判定に使えるよう記録する。
+            if (!_closingWindows)
+            {
+                RememberFloating();
+            }
         }, DispatcherPriority.Loaded);
     }
 
     private void RefreshGraphGrip()
     {
-        // モードごとの現在のドックだけを操作する。
+        // モードごとの現在のドックだけを操作する。別ウィンドウは見出しで動かすため常に表示する。
         if (_control.Layout is IDock root)
         {
             RefreshGraphGrip(root);
@@ -191,9 +296,42 @@ internal sealed class MapPaneDock
         }
     }
 
+#if KAWATTAYO_SMOKE
+    /// @brief 終了処理の試験の後で、同じ画面を使う後続の試験のために通常の状態へ戻す。
+    internal void EndShutdownForSmoke()
+    {
+        _finalLayout = null;
+        _closingWindows = false;
+    }
+
+    /// @brief Dock がドラッグ終了時に別ウィンドウ化を許すかを、実際の判定と同じ規則で調べる。
+    /// 見出しのドラッグはパネルだけでなく、パネルを収めたグループを動かすこともあるため両方を調べる。
+    internal string[] PanesBlockedFromDragFloatForSmoke()
+    {
+        static bool Blocked(IDockable dockable) =>
+            !Dock.Model.DockCapabilityResolver.IsEnabled(dockable, DockCapability.Float,
+                Dock.Model.DockCapabilityResolver.ResolveOperationDock(dockable)) ||
+            !Dock.Model.DockCapabilityResolver.IsEnabled(dockable, DockCapability.Drag,
+                Dock.Model.DockCapabilityResolver.ResolveOperationDock(dockable));
+        var groups = _control.Layout is IDock root ? Groups(root) : [];
+        return [.. _tools.Values.Where(Blocked).Select(tool => tool.Id!)
+            .Concat(groups.Where(Blocked).Select(group => "group:" + string.Join("+", ToolIds(group))))];
+    }
+
+    private static IEnumerable<IToolDock> Groups(IDock dock) =>
+        (dock is IToolDock tools ? new[] { tools } : [])
+            .Concat((dock.VisibleDockables ?? []).OfType<IDock>().SelectMany(Groups));
+#endif
+
     internal bool IsShown(string id) => Snapshot().Contains(id);
 
-    /// @brief 表示済みのパネルが他の部品の裏にある場合は、そのタブも選択する。
+    internal bool IsFloating(string id) => FloatingPanes().Contains(id);
+
+    internal Control PaneContent(string id) => _contents[id];
+
+    internal Window[] FloatingWindowHosts() => [.. Windows().Select(window => window.Host).OfType<Window>()];
+
+    /// @brief 表示済みのパネルが他の部品の裏や別ウィンドウにある場合は、そのタブとウィンドウを前に出す。
     internal void ShowAndActivate(string id)
     {
         SetShown(id, true);
@@ -202,31 +340,233 @@ internal sealed class MapPaneDock
         {
             dock.ActiveDockable = tool;
         }
+        // 別ウィンドウにある場合は、そのウィンドウを前面に出す。
+        if (WindowOf(id)?.Host is Window window)
+        {
+            window.Activate();
+        }
     }
 
-    /// @brief 閉じた部品を独立した領域に戻し、それ以外の分割・タブ構成は維持する。
+    /// @brief 閉じた部品を独立した領域に戻し、それ以外の分割・タブ構成と別ウィンドウは維持する。
     internal void SetShown(string id, bool shown)
     {
-        var current = Snapshot();
         // 変化がなければテンプレートの再生成や保存は行わない。
-        if (current.Contains(id) == shown)
+        if (IsShown(id) == shown)
         {
             return;
         }
-        // 閉じるときは Dock 側のタブ選択と分割の整理を利用する。
+        // 閉じるときは Dock 側のタブ選択と分割の整理を利用する。別ウィンドウでも同じ。
         if (!shown)
         {
             _factory.CloseDockable(_tools[id]);
             return;
         }
-        var added = MapPaneNode.Tab(id);
-        // すべて閉じた場合でもメニューから最初のパネルを戻せる。
-        if (current.IsEmpty)
+        var main = MainLayout();
+        // 別ウィンドウがなければ、保存形式から本体を組み直す。
+        if (Windows().Count == 0)
         {
-            Apply(added);
+            var added = MapPaneNode.Tab(id);
+            Apply(main.IsEmpty ? added :
+                MapPaneNode.Split("horizontal", main with { Weight = 0.72 }, added with { Weight = 0.28 }));
             return;
         }
-        Apply(MapPaneNode.Split("horizontal", current with { Weight = 0.72 }, added with { Weight = 0.28 }));
+        // 別ウィンドウを残したまま、本体の右側へ加える。組み直すと別ウィンドウが外れるため。
+        AddToMain(id, main.IsEmpty);
+    }
+
+    private void AddToMain(string id, bool mainEmpty)
+    {
+        var root = (IRootDock)_control.Layout!;
+        var tool = _tools[id];
+        var added = new ToolDock
+        {
+            VisibleDockables = _factory.CreateList<IDockable>(tool), ActiveDockable = tool,
+            Proportion = 0.28, IsCollapsable = true, CanCloseLastDockable = true,
+            CanClose = false, CanPin = false, CanFloat = true
+        };
+        // 本体が空のときは、新しいグループを本体の唯一の部品にする。
+        if (mainEmpty || root.ActiveDockable is not IDock content)
+        {
+            added.Proportion = double.NaN;
+            var list = root.VisibleDockables ?? _factory.CreateList<IDockable>();
+            list.Clear();
+            root.VisibleDockables = list;
+            _factory.AddDockable(root, added);
+            _factory.InitDockable(added, root);
+            root.DefaultDockable = added;
+            root.ActiveDockable = added;
+            RefreshGraphGrip(root);
+            return;
+        }
+        _factory.SplitToDock(content, added, DockOperation.Right);
+        RefreshGraphGrip(root);
+    }
+
+    /// @brief 本体にあるパネルを別ウィンドウへ出す。閉じているパネルは表示してから出す。
+    internal void Float(string id)
+    {
+        // 既に別ウィンドウにあるなら、そのウィンドウを前に出すだけにする。
+        if (IsFloating(id))
+        {
+            ShowAndActivate(id);
+            return;
+        }
+        SetShown(id, true);
+        _factory.FloatDockable(_tools[id]);
+        QueueGraphGripRefresh();
+        RememberFloating();
+    }
+
+    /// @brief 別ウィンドウのパネルを本体の右側に戻し、空になったウィンドウは閉じる。
+    internal void DockBack(string id)
+    {
+        // 別ウィンドウにないパネルは、閉じていれば本体に表示するだけにする。
+        if (WindowOf(id) is not { } window)
+        {
+            SetShown(id, true);
+            return;
+        }
+        _closingWindows = true;
+        try
+        {
+            _factory.RemoveDockable(_tools[id], collapse: true);
+            // 残りのパネルがないウィンドウは閉じる。ほかのパネルがあれば残す。
+            if (window.Layout is not { } layout || !ToolIds(layout).Any())
+            {
+                CloseWindow(window);
+            }
+        }
+        finally { _closingWindows = false; }
+        SetShown(id, true);
+        RememberFloating();
+    }
+
+    /// @brief 画面の切り替えで、表示していない側の別ウィンドウを隠す。閉じないので配置と部品は残る。
+    internal void SetWindowsVisible(bool visible)
+    {
+        foreach (var dockWindow in Windows())
+        {
+            // 前面のモードのウィンドウだけを表示する。
+            if (dockWindow.Host is not Window window || window.IsVisible == visible)
+            {
+                continue;
+            }
+            if (visible)
+            {
+                window.Show();
+            }
+            else
+            {
+                window.Hide();
+            }
+        }
+    }
+
+    /// @brief 親ウィンドウを閉じる前に呼ぶ。別ウィンドウの配置を本体側に含めた状態で保存できるようにする。
+    internal void BeginShutdown()
+    {
+        _finalLayout ??= Snapshot();
+        _closingWindows = true;
+        _pendingWindowPanes.Clear();
+    }
+
+    /// @brief 親ウィンドウを閉じた後に残った別ウィンドウを閉じる。
+    internal void CloseWindows()
+    {
+        bool closing = _closingWindows;
+        _closingWindows = true;
+        try
+        {
+            foreach (var window in Windows().ToArray())
+            {
+                CloseWindow(window);
+            }
+        }
+        finally { _closingWindows = closing; }
+        RememberFloating();
+    }
+
+    private void CloseWindow(IDockWindow window)
+    {
+        window.Exit();
+        // ホストの終了で一覧から外れなかった場合も、閉じたウィンドウを残さない。
+        if (Windows().Contains(window))
+        {
+            _factory.RemoveWindow(window);
+        }
+    }
+
+    /// @brief 別ウィンドウの開閉後に、現在どのパネルが別ウィンドウにあるかを記録し直す。
+    private void RememberFloating() => _knownFloating = FloatingPanes();
+
+    /// @brief 利用者が別ウィンドウを閉じたら、中のパネルを閉じた扱いにして保存する。
+    private void OnWindowClosed()
+    {
+        // 自分で閉じる場合と親ウィンドウの終了時は、閉じた扱いにも保存もしない。
+        if (_closingWindows)
+        {
+            return;
+        }
+        // 直前まで別ウィンドウにあり、今は別ウィンドウにも本体にもないパネルが、閉じたウィンドウの中身。
+        var main = MainLayout();
+        var floating = FloatingPanes();
+        string[] ids = [.. _knownFloating.Where(id => !floating.Contains(id) && !main.Contains(id))];
+        _knownFloating = floating;
+        if (ids.Length == 0)
+        {
+            return;
+        }
+        // 親ウィンドウを閉じると、Avalonia は親の終了処理より先に別ウィンドウを閉じる。
+        // 親の終了が続くかどうかは同じ操作の後でしか分からないため、判定までは表示中として扱う。
+        _pendingWindowPanes.UnionWith(ids);
+        Dispatcher.UIThread.Post(() =>
+        {
+            _pendingWindowPanes.ExceptWith(ids);
+            // 親の終了に伴って閉じた場合は、閉じた扱いにも保存もしない（終了時の配置に残す）。
+            if (_closingWindows)
+            {
+                AppLog.Debug("map.pane.window_closed_with_owner", $"panes={string.Join(",", ids)}");
+                return;
+            }
+            foreach (string id in ids)
+            {
+                // 同じパネルを別の場所へ移していた場合は閉じた扱いにしない。
+                if (!IsShown(id))
+                {
+                    PaneClosed?.Invoke(id);
+                }
+            }
+            _save?.Invoke();
+        });
+    }
+
+    private IList<IDockWindow> Windows() =>
+        (_control.Layout as IRootDock)?.Windows ?? (IList<IDockWindow>)[];
+
+    private IDockWindow? WindowOf(string id) =>
+        Windows().FirstOrDefault(window => window.Layout is { } layout && ToolIds(layout).Contains(id));
+
+    private HashSet<string> FloatingPanes() => Windows()
+        .SelectMany(window => window.Layout is { } layout ? ToolIds(layout) : [])
+        .ToHashSet(StringComparer.Ordinal);
+
+    private static IEnumerable<string> ToolIds(IDock dock)
+    {
+        foreach (var dockable in dock.VisibleDockables ?? [])
+        {
+            // タブの中身は部品、入れ子は分割として辿る。
+            if (dockable is Tool { Id: { } id })
+            {
+                yield return id;
+            }
+            else if (dockable is IDock child)
+            {
+                foreach (string nested in ToolIds(child))
+                {
+                    yield return nested;
+                }
+            }
+        }
     }
 
     private void Apply(MapPaneNode? saved)
@@ -247,6 +587,7 @@ internal sealed class MapPaneDock
         _factory.InitLayout(root);
         _control.Layout = root;
         RefreshGraphGrip(root);
+        RememberFloating();
     }
 
     private IDock CreateDock(MapPaneNode node)
@@ -255,12 +596,13 @@ internal sealed class MapPaneDock
         if (node.Mode == "tabs")
         {
             var tools = node.Panes.Select(id => _tools[id]).ToArray();
+            // 見出しをドラッグすると Dock はグループごと動かすため、グループも別ウィンドウへ出せるようにする。
             return new ToolDock
             {
                 VisibleDockables = _factory.CreateList<IDockable>(tools),
                 ActiveDockable = tools.FirstOrDefault(tool => tool.Id == node.Active) ?? tools.FirstOrDefault(),
                 Proportion = node.Weight, IsCollapsable = tools.Length > 0, CanCloseLastDockable = true,
-                CanClose = false, CanPin = false, CanFloat = false
+                CanClose = false, CanPin = false, CanFloat = true
             };
         }
         var children = _factory.CreateList<IDockable>();
@@ -280,8 +622,29 @@ internal sealed class MapPaneDock
         };
     }
 
-    /// @brief 実行時オブジェクトを保存せず、順序・分割幅・選択タブだけ取り出す。
-    internal MapPaneNode Snapshot() =>
+    /// @brief 保存用の配置。別ウィンドウの配置は保存せず、次回は本体の右側にタブでまとめて戻す。
+    internal MapPaneNode Snapshot()
+    {
+        // 親ウィンドウの終了中は、別ウィンドウが閉じる前の状態を保存する。
+        if (_finalLayout is { } final)
+        {
+            return final;
+        }
+        var main = MainLayout();
+        var floating = FloatingPanes();
+        floating.UnionWith(_pendingWindowPanes);
+        string[] separate = [.. _tools.Keys.Where(id => floating.Contains(id) && !main.Contains(id))];
+        if (separate.Length == 0)
+        {
+            return main;
+        }
+        var windows = MapPaneNode.Tab(separate);
+        return main.IsEmpty ? windows :
+            MapPaneNode.Split("horizontal", main with { Weight = 0.72 }, windows with { Weight = 0.28 });
+    }
+
+    /// @brief 実行時オブジェクトを保存せず、本体の順序・分割幅・選択タブだけ取り出す。
+    private MapPaneNode MainLayout() =>
         _control.Layout is IDock root ? ReadDock(root) ?? MapPaneNode.Empty : MapPaneNode.Empty;
 
     private static MapPaneNode? ReadDock(IDock dock)

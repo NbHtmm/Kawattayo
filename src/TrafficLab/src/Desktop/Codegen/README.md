@@ -22,5 +22,7 @@ In C initialize input structs to zero; members use tl_bytes as in the generic AP
 field-value strings as the generic API. Python named fields use int, str or bytes. Inactive fields are
 unset on decode (null/None or an empty C slice). All helpers call the same generic codecs.
 
+Repeats use indexed paths such as items[0].id: C# exposes arrays, C fixed-size arrays and Python lists.
+With a count field, only the first count elements are sent; a count above the maximum is rejected.
 Nested members use dotted paths. Automatic length fields are calculated in bytes. Inactive fields are ignored during encode and omitted on decode (C returns an empty slice with a NULL pointer). Buffers and framing details are in the C header.
 C and Python do not set socket timeouts; configure them in your caller. No application or scenario rules are exported.

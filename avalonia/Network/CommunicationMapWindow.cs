@@ -55,10 +55,8 @@ internal sealed partial class CommunicationMapWindow : Window
             _replayGraphHost, _replayMockHost, _preferences, () => SaveWorkspace(replay: true));
         _packetReplay.TopologyChanged += () => RefreshReplayTopology();
         ConfigureReplaySearchCommand();
-        var commands = new List<Button> { _replayFindButton, BuildMockCommand(), CreateDisplayMenu(), MapSettingsButton() };
-        if (commonSettings is not null) commands.Add(commonSettings(this));
-        if (tools is not null) commands.Add(tools());
-        Content = WindowCommandBar.Wrap(this, BuildBody(), "collector-caption.png", commands.ToArray());
+        Content = WindowCommandBar.WrapTool(this, BuildBody(), "collector-caption.png", new ToolWindowCommands(commonSettings, tools),
+            _replayFindButton, BuildMockCommand(), CreateDisplayMenu(), MapSettingsButton());
         SetReplayVisible(false);
         ApplyDisplayPreferences();
         UpdateObservationStatus();
@@ -80,6 +78,17 @@ internal sealed partial class CommunicationMapWindow : Window
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Opened += async (_, _) => { _timer.Start(); await Refresh(); };
         Closing += ProtectCaptureOnClose;
+        Closing += (_, args) =>
+        {
+            // 閉じるのを取りやめた場合は、別ウィンドウをそのまま使い続ける。
+            if (args.Cancel)
+            {
+                return;
+            }
+            // 別ウィンドウは親より先に閉じるため、閉じる前の配置を保存対象として固定する。
+            _livePaneDock.BeginShutdown();
+            _packetReplay.PaneDock.BeginShutdown();
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -89,6 +98,8 @@ internal sealed partial class CommunicationMapWindow : Window
             StopObservation();
             _traceWork?.Cancel();
             SaveWorkspace(_showingReplay);
+            _livePaneDock.CloseWindows();
+            _packetReplay.PaneDock.CloseWindows();
             _packetReplay.Close();
             _mockEditor.Close();
         };
@@ -338,7 +349,7 @@ internal sealed partial class CommunicationMapWindow : Window
             visible = visible.Where(m => m.Pid == process.Pid);
         }
         var labels = visible.OrderByDescending(m => m.Time).Take(20)
-            .Select(m => $"{m.Time.ToLocalTime():HH:mm:ss.fff}   {m.Protocol}   {m.Source} → {m.Destination}   {(m.Send ? "送信" : "受信")}  ·  {m.Bytes} B")
+            .Select(m => $"{m.Time.ToLocalTime():HH:mm:ss.fff}   {m.Protocol}   {m.Source} → {m.Destination}   {(m.Send ? "送信" : "受信")}  ·  {m.Bytes} B{(m.Count > 1 ? $"（{m.Count} 件）" : "")}")
             .ToArray();
         if (_timeline.ItemsSource is not string[] old || !labels.SequenceEqual(old))
         {

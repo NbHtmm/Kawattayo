@@ -42,7 +42,8 @@ internal sealed partial class DesktopWindow
             OptionGroup("更新監視 · 更新フック",
                 IntegrationText("ファイルの追加・更新時に、監視対象ごとに指定したプログラムへ変更ファイルのパスを渡します。"),
                 targets, hooks, info),
-            BuildLauncherOptions(owner)
+            BuildLauncherOptions(owner),
+            BuildNameTranslationOptions()
         }};
         if (TrafficLabIntegration.Available)
         {

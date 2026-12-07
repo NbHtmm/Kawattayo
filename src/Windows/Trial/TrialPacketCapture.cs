@@ -125,7 +125,7 @@ internal sealed class TrialPacketCapture : IMapCaptureSession
             }
             catch (Exception cleanup)
             {
-                AppLog.Error("trial.packet_capture.start_cleanup_failed", cleanup);
+                AppLog.Failure("trial.packet_capture.start_cleanup_failed", cleanup);
                 throw new IOException($"パケット取得の状態を確認できません。Pktmonを確認してください：{cleanup.Message} 一時保存先：{directory}", e);
             }
             throw;
@@ -306,7 +306,7 @@ internal sealed class TrialPacketCapture : IMapCaptureSession
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
         {
             // 容量照会が失敗したら継続せず停止し、停止済みの原本と理由を回収する。
-            AppLog.Warning("trial.packet_capture.storage_check_failed", e);
+            AppLog.Failure("trial.packet_capture.storage_check_failed", e);
             reason = "容量を確認できないため停止しました：" + e.Message;
         }
         finally
@@ -318,7 +318,7 @@ internal sealed class TrialPacketCapture : IMapCaptureSession
                 catch (Exception e) when (e is IOException or TimeoutException or Win32Exception)
                 {
                     // 後片付けだけ失敗しても、取得済みの原本は保存できるようにする。
-                    AppLog.Warning("trial.packet_capture.filter_cleanup_failed", e);
+                    AppLog.Failure("trial.packet_capture.filter_cleanup_failed", e);
                     stopOutput += Environment.NewLine + "フィルターを自動解除できません：" + e.Message;
                 }
             }
@@ -377,7 +377,7 @@ internal sealed class TrialPacketCapture : IMapCaptureSession
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // 別の分割ファイルは続け、移動できなかった原本の場所を表示する。
-                AppLog.Warning("trial.packet_capture.archive_failed", e);
+                AppLog.Failure("trial.packet_capture.archive_failed", e);
                 artifacts.Add(new(name, "", "収集失敗", $"{e.Message} 一時ファイル：{log}"));
                 continue;
             }
@@ -392,7 +392,7 @@ internal sealed class TrialPacketCapture : IMapCaptureSession
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or TimeoutException)
             {
-                AppLog.Warning("trial.packet_capture.convert_failed", e);
+                AppLog.Failure("trial.packet_capture.convert_failed", e);
                 artifacts.Add(new(Path.GetFileName(pcap), "", "収集失敗", e.Message));
             }
         }

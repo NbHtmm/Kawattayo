@@ -59,6 +59,7 @@ internal sealed partial class CommunicationMapWindow
         _mapViewport = view;
         _boundaryFrames.Tick += (_, _) => PaintBoundaryPreview();
         InstallSelfHover(view);
+        InstallMapPan(view);
         view.ScrollChanged += (_, _) => _scopeBackdrop?.InvalidateVisual();
         view.AddHandler(PointerWheelChangedEvent, (_, e) =>
         {

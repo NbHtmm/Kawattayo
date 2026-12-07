@@ -10,6 +10,7 @@ internal sealed partial class DesktopWindow
     private RestoreCheckpointWindow? restoreWindow;
     private CheckpointCreateWindow? _checkpointCreator;
     private readonly TrafficLabIntegration _trafficLab = new();
+    private MessageDefinitionWindow? _messageDefinitions;
 
     internal void ActivateWindow(WindowRequest request)
     {
@@ -38,7 +39,54 @@ internal sealed partial class DesktopWindow
     }
 
     private Button BuildToolsMenu() => WindowCommandBar.ToolsMenu(ShowFromTray, ShowCollector, ShowTestWorkspace,
-        ShowCommunicationMap, TrafficLabIntegration.Available ? ShowTrafficLab : null);
+        ShowCommunicationMap, () => ShowMessageDefinitions(), TrafficLabIntegration.Available ? ShowTrafficLab : null);
+
+    /// @brief 共有のメッセージ定義を編集する独立ウィンドウを開く。select を指定すると、その定義を選んで開く。
+    internal void ShowMessageDefinitions(string? select = null)
+    {
+        // 終了処理中は新しい画面を開かない。
+        if (__closing)
+        {
+            return;
+        }
+        // まだ開いていないときだけ作り、開いているときは前面に出すだけにする。
+        if (_messageDefinitions is null)
+        {
+            var view = new MessageDefinitionView(TrafficLabIntegration.RegistrationDirectory)
+            {
+                TranslationOptions = () => __state.NameTranslation,
+                DesignChecksOff = () => __state.MessageDesignChecksOff ?? [],
+                SaveDesignChecksOff = off =>
+                {
+                    // すべて検査する既定の状態は、設定に書かない。
+                    __state.MessageDesignChecksOff = off.Length == 0 ? null : off;
+                    __monitor.UpdateSettings();
+                },
+                OpenTranslationSettings = owner => ShowCommonSettings(owner, integrations: true),
+                SaveTranslationOptions = options =>
+                {
+                    __state.NameTranslation = options;
+                    __monitor.UpdateSettings();
+                }
+            };
+            _messageDefinitions = new(view, new ToolWindowCommands(CommonSettingsButton, BuildToolsMenu));
+
+            _messageDefinitions.Saved += () => _communicationMap?.ReloadMessageDefinitions();
+            _messageDefinitions.Closed += (_, _) =>
+            {
+                _messageDefinitions = null;
+                RestoreMonitorIfOnlyWindow();
+            };
+            _messageDefinitions.Show();
+        }
+        FocusTool(_messageDefinitions);
+        // 他の画面から特定の定義を指定されたときは、読み込み後にその定義を選ぶ。
+        if (select is not null)
+        {
+            var window = _messageDefinitions;
+            _ = window.Ready.ContinueWith(_ => window.SelectDefinition(select), TaskScheduler.FromCurrentSynchronizationContext());
+        }
+    }
 
     private void ShowTrafficLab()
     {
@@ -46,7 +94,8 @@ internal sealed partial class DesktopWindow
         try
         {
             AppLog.Info("traffic_lab.open");
-            _trafficLab.Open(__state.TrafficNodeExecutable, error => Dispatcher.UIThread.Post(() => ShowTrafficLabError(error)));
+            _trafficLab.Open(__state.TrafficNodeExecutable, error => Dispatcher.UIThread.Post(() => ShowTrafficLabError(error)),
+                name => Dispatcher.UIThread.Post(() => ShowMessageDefinitions(name)));
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
@@ -154,7 +203,7 @@ internal sealed partial class DesktopWindow
 
     private void RestoreMonitorIfOnlyWindow()
     {
-        if (!__closing && !IsVisible && !__native.IsVisible && collector?.IsVisible != true && trialWorkspace?.IsVisible != true && _communicationMap?.IsVisible != true)
+        if (!__closing && !IsVisible && !__native.IsVisible && collector?.IsVisible != true && trialWorkspace?.IsVisible != true && _communicationMap?.IsVisible != true && _messageDefinitions?.IsVisible != true)
             ShowFromTray();
     }
 

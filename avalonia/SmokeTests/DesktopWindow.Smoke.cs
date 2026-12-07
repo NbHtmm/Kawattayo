@@ -17,6 +17,8 @@ internal sealed partial class DesktopWindow
             {
                 await VerifySaveRetry();
                 await VerifyCommunicationMap(fixture);
+                Require(BuildToolsMenu().ContextMenu!.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "メッセージ定義")), "ツールからメッセージ定義を開ける");
+                await MessageDefinitionView.VerifyForSmoke(fixture);
                 var inventoryFixture = Directory.CreateDirectory(Path.Combine(fixture, "inventory")).FullName;
                 InventoryTests.TestSplit(inventoryFixture);
                 InventoryTests.VerifyBulkFileRemoval(inventoryFixture);

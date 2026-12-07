@@ -203,7 +203,7 @@ internal sealed partial class CommunicationMapWindow
             }
             catch (Exception e) when (IsCaptureError(e))
             {
-                AppLog.Warning("map.packet_capture.failed", e);
+                AppLog.Failure("map.packet_capture.failed", e);
                 status.Text = e.Message;
                 if (Directory.Exists(temporary))
                 {

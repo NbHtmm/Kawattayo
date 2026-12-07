@@ -78,7 +78,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
             }
             catch (Exception cleanup) when (cleanup is IOException or TimeoutException or Win32Exception or UnauthorizedAccessException)
             {
-                AppLog.Warning("map.capture.netsh.recovery_failed", cleanup);
+                AppLog.Failure("map.capture.netsh.recovery_failed", cleanup);
                 throw new IOException(error.Message + " 自動回収できませんでした。既存トレースは変更しません。", error);
             }
             throw;
@@ -177,7 +177,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            AppLog.Warning("map.capture.storage_check_failed", error);
+            AppLog.Failure("map.capture.storage_check_failed", error);
             reason = "記録ファイルのサイズまたは空き容量を確認できないため停止しました。";
         }
         finally
@@ -226,7 +226,7 @@ internal sealed class MapCommandCapture : IMapCaptureSession
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            AppLog.Warning("map.capture.save_metadata_failed", error);
+            AppLog.Failure("map.capture.save_metadata_failed", error);
             artifacts.Add(new("記録の後処理", "", "収集失敗", error.Message));
         }
         return artifacts.ToArray();

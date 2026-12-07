@@ -1,0 +1,309 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using TrafficLab;
+
+namespace ShareFileWatch;
+
+/// @brief 項目の入力欄のうち、表と図の「中身」で共通に使う部分。
+/// 埋め込んだ共通型の中の値（メッセージごとの値）、つながっている項目の色分け、予備の項目の追加を扱う。
+internal sealed partial class MessageDefinitionView
+{
+    // 中の項目が多い共通型は、先頭のこの件数だけを出す。
+    private const int InnerLimit = 40;
+    private static readonly IBrush SelectedRowBrush = new SolidColorBrush(Color.FromArgb(0x30, 0x1E, 0x90, 0xFF));
+    private static readonly IBrush RelatedRowBrush = new SolidColorBrush(Color.FromArgb(0x48, 0xFF, 0x8C, 0x1A));
+    private static readonly IBrush RelatedBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x8C, 0x1A));
+    private const string LinkHint = "行を選ぶと、長さ・回数・分岐でつながっている項目を橙色で示します。";
+
+    private readonly TextBlock _linkInfo = new()
+    {
+        Text = LinkHint, Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap
+    };
+    // 共通型の中の値を開いているか。キーは「定義名＋項目名」。覚えていないものは、値を決めているときだけ開く。
+    private readonly Dictionary<string, bool> _innerOpen = new(StringComparer.Ordinal);
+
+    /// @brief 名前と和名を「名前（和名）」で返す。和名がない・名前と同じときは名前だけにする。
+    private static string FieldLabel(string? name, string? japanese) =>
+        string.IsNullOrWhiteSpace(japanese) || japanese.Trim() == name ? name ?? "" : $"{name}（{japanese.Trim()}）";
+
+    /// @brief 項目の値を入力欄へ流し込む。行を作った直後と、もう一方の画面（表・図の「中身」）で編集されたあとに呼ぶ。
+    private void BindRow(FieldRow row)
+    {
+        var field = row.Field;
+        bool binding = _binding;
+        _binding = true;
+        try
+        {
+            SetText(row.Name, field.Name ?? "");
+            SetText(row.Japanese, field.Names?.Japanese ?? "");
+            SetText(row.English, field.Names?.English ?? "");
+            row.Kind.SelectedItem = Kinds.FirstOrDefault(item => item.Value == KindKey(field));
+            SetText(row.Default, field.Default ?? "");
+            row.Little.IsChecked = field.LittleEndian;
+            // 役割のある項目は常にヘッダとして扱うため、外せないようにする。
+            bool role = !string.IsNullOrEmpty(field.Role);
+            row.Header.IsChecked = field.IsHeader || role;
+            row.Header.IsEnabled = !role;
+            ToolTip.SetTip(row.Header, role
+                ? "プロトコルID・メッセージID・メッセージサイズは、常にヘッダとして通信マップの一覧に表示します。"
+                : "通信マップの一覧に表示し、識別条件に使えるようにします。共通型に付けると中の項目すべてがヘッダになります。");
+            RefreshChoices(row);
+            RefreshInner(row);
+        }
+        finally
+        {
+            _binding = binding;
+        }
+    }
+
+    private static void SetText(TextBox box, string text)
+    {
+        // 同じ文字なら書き換えず、入力位置を動かさない。
+        if (box.Text != text)
+        {
+            box.Text = text;
+        }
+    }
+
+    /// @brief 表と図の「中身」が同じ項目を出しているとき、編集していないほうの入力欄を合わせる。
+    private void SyncPeer(FieldRow row)
+    {
+        var peer = row.Detail
+            ? _rows.FirstOrDefault(item => ReferenceEquals(item.Field, row.Field))
+            : _detailRow is { } detail && ReferenceEquals(detail.Field, row.Field) ? detail : null;
+        // 同じ項目をもう一方で出していなければ、合わせるものがない。
+        if (peer is not null)
+        {
+            BindRow(peer);
+        }
+    }
+
+    private string InnerKey(MessageField field) => (_current?.Name ?? "") + "\n" + field.Name;
+
+    private bool IsInnerOpen(FieldRow row) =>
+        row.Detail || (_innerOpen.TryGetValue(InnerKey(row.Field), out bool open) ? open : row.Field.Values is { Count: > 0 });
+
+    /// @brief 埋め込んだ共通型の中の項目の一覧を、開いているときだけ作り直す。
+    private void RefreshInner(FieldRow row)
+    {
+        bool open = row.Field.Kind == "Struct" && IsInnerOpen(row);
+        UpdateInnerLabel(row, open);
+        row.InnerHost.IsVisible = open;
+        row.InnerHost.Child = open ? BuildInnerValues(row) : null;
+    }
+
+    private static void UpdateInnerLabel(FieldRow row, bool open)
+    {
+        int count = row.Field.Values?.Count ?? 0;
+        row.Inner.Content = (open ? "▾ " : "▸ ") + (count > 0 ? $"中の値（{count}）" : "中の値");
+    }
+
+    /// @brief 共通型の中の項目を並べ、このメッセージ（この項目）だけの値を入れられるようにする。
+    private Control BuildInnerValues(FieldRow row)
+    {
+        var field = row.Field;
+        var panel = new StackPanel { Spacing = 4 };
+        var leaves = MessageFieldLinks.InnerFields(field.Structure, DefinitionMap(), out string problem);
+        // 共通型を選んでいない・誤りがあるときは、理由だけを出す。
+        if (leaves is null)
+        {
+            panel.Children.Add(Hint(problem));
+            return panel;
+        }
+        var title = Hint($"共通型「{field.Structure}」の中の項目です。形は共通のまま、ここに入れた値だけがこの項目の値になります（空欄は共通型の初期値）。");
+        title.FontSize = 12;
+        title.MaxWidth = 760;
+        title.HorizontalAlignment = HorizontalAlignment.Left;
+        panel.Children.Add(title);
+        // 長さを表す数値は、後ろの項目の大きさから自動で入る。
+        var lengths = leaves.Select(leaf => leaf.LengthFrom).Where(name => !string.IsNullOrEmpty(name)).ToHashSet(StringComparer.Ordinal);
+        var empty = new Dictionary<string, MessageFormat>();
+        // 図の「中身」では、幅に合わせて説明の列を縮める。
+        // 名前と値の列は、文字サイズの設定に合わせて広げる。
+        double scale = DesktopAppearance.TextScale();
+        int Scaled(int width) => (int)Math.Round(width * scale);
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(row.Detail ? $"{Scaled(200)},*,{Scaled(170)}" : $"{Scaled(230)},{Scaled(280)},{Scaled(190)}") };
+        foreach (var leaf in leaves.Take(InnerLimit))
+        {
+            int line = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            string label = FieldLabel(leaf.Name, leaf.Names?.Japanese);
+            var name = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            ToolTip.SetTip(name, label);
+            var detail = new TextBlock
+            {
+                Text = MessageDiagramLayout.Describe(leaf, MessageDiagramLayout.FixedBits(leaf, empty)), Opacity = 0.75, FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            ToolTip.SetTip(detail, detail.Text);
+            Place(grid, name, line, 0);
+            Place(grid, detail, line, 1);
+            Place(grid, InnerValueCell(row, leaf, lengths.Contains(leaf.Name)), line, 2);
+        }
+        panel.Children.Add(grid);
+        // 多すぎる項目は、先頭だけを出していることを伝える。
+        if (leaves.Count > InnerLimit)
+        {
+            panel.Children.Add(Hint($"項目が多いため、先頭の {InnerLimit} 件だけを表示しています（全 {leaves.Count} 件）。"));
+        }
+        var known = leaves.Select(leaf => leaf.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (string key in (field.Values?.Keys ?? Enumerable.Empty<string>()).Where(key => !known.Contains(key)).ToArray())
+        {
+            panel.Children.Add(StaleValue(row, key));
+        }
+        var open = new Button { Content = $"共通型「{field.Structure}」の定義を開く", Padding = new Thickness(8, 2), HorizontalAlignment = HorizontalAlignment.Left };
+        AutomationProperties.SetName(open, $"{field.Name} の共通型を開く");
+        ToolTip.SetTip(open, "項目の名前や大きさなど、形そのものは共通型の定義で変えます。変えると、埋め込んでいるすべてのメッセージに反映します。");
+        open.Click += (_, _) => OpenStructure(field);
+        var detach = new Button { Content = "別ウィンドウで開く", Padding = new Thickness(8, 2) };
+        AutomationProperties.SetName(detach, $"{field.Name} の共通型を別ウィンドウで開く");
+        ToolTip.SetTip(detach, "共通型の定義を別のウィンドウに開き、このメッセージと並べて見られるようにします。");
+        detach.Click += (_, _) => OpenStructure(field, detached: true);
+        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { open, detach } });
+        return panel;
+    }
+
+    private Control InnerValueCell(FieldRow row, MessageField leaf, bool isLength)
+    {
+        // 自動で入る項目には、値を入れる欄を出さない。
+        if (leaf.Role == "Size" || isLength)
+        {
+            return new TextBlock
+            {
+                Text = leaf.Role == "Size" ? "自動（メッセージの大きさ）" : "自動（後ろの項目の長さ）", Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        var field = row.Field;
+        string key = leaf.Name;
+        string fallback = leaf.Kind switch { "UInt" => "0", "Hex" => "00 で埋める", _ => "空白で埋める" };
+        var box = new TextBox
+        {
+            Text = field.Values?.GetValueOrDefault(key) ?? "", MaxLength = 2400,
+            PlaceholderText = string.IsNullOrEmpty(leaf.Default) ? fallback : leaf.Default + "（共通型の値）"
+        };
+        AutomationProperties.SetName(box, $"{field.Name} の中の値 {key}");
+        ToolTip.SetTip(box, "この項目だけの値。数値は10進か 0x 付き16進、バイト列は16進、文字列はそのまま入力します。空欄にすると共通型の初期値を使います。");
+        box.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            string text = box.Text ?? "";
+            // バイト列は区切りの空白を除き、数値は前後の空白を除いて持つ。
+            text = leaf.Kind == "Hex" ? string.Concat(text.Where(c => !char.IsWhiteSpace(c))) : leaf.Kind == "UInt" ? text.Trim() : text;
+            SetInnerValue(field, key, text);
+            UpdateInnerLabel(row, open: true);
+        });
+        return box;
+    }
+
+    /// @brief 共通型から消えた（名前が変わった）項目に残っている値。消せるようにして、検証の誤りを直せるようにする。
+    private Control StaleValue(FieldRow row, string key)
+    {
+        var remove = new Button { Content = "この値を消す", Padding = new Thickness(8, 2) };
+        AutomationProperties.SetName(remove, $"{row.Field.Name} の中の値 {key} を消す");
+        remove.Click += (_, _) =>
+        {
+            OnFieldEdited(row, () => SetInnerValue(row.Field, key, ""));
+            RefreshInner(row);
+        };
+        return new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = $"「{key}」＝ {row.Field.Values![key]}（共通型にない項目の値です）", Foreground = Brushes.OrangeRed, VerticalAlignment = VerticalAlignment.Center
+                },
+                remove
+            }
+        };
+    }
+
+    private static void SetInnerValue(MessageField field, string key, string value)
+    {
+        // 空欄は「共通型の初期値を使う」。値がなくなったら、入れ物ごと外す。
+        if (value.Length == 0)
+        {
+            field.Values?.Remove(key);
+            field.Values = field.Values is { Count: > 0 } ? field.Values : null;
+            return;
+        }
+        (field.Values ??= new Dictionary<string, string>(StringComparer.Ordinal))[key] = value;
+    }
+
+    /// @brief 表の行を選んだとき、図と同じ選択にする。
+    private void SelectFromTable(MessageField field)
+    {
+        // 行を作り直している間のフォーカスの移動や、選び直しは扱わない。
+        if (_binding || _rebuildingFields || ReferenceEquals(_diagramSelected, field))
+        {
+            return;
+        }
+        SelectDiagramField(field);
+    }
+
+    /// @brief 表で、選んでいる行と、長さ・回数・分岐でつながっている行に色を付ける。
+    private void ShowTableSelection()
+    {
+        var selected = _diagramSelected;
+        var related = _current is null ? [] : MessageFieldLinks.Related(_current.Fields, selected);
+        foreach (var row in _rows)
+        {
+            // 枠は表の行だけが持つ。
+            if (row.Frame is not { } frame)
+            {
+                continue;
+            }
+            frame.Background = ReferenceEquals(row.Field, selected) ? SelectedRowBrush
+                : related.Contains(row.Field) ? RelatedRowBrush : Brushes.Transparent;
+        }
+        string links = selected is null || _current is null ? "" : MessageFieldLinks.Describe(_current.Fields, selected);
+        _linkInfo.Text = links.Length == 0 ? LinkHint : $"選択中の「{selected!.Name}」：{links}（つながっている項目を橙色で示しています）";
+        ToolTip.SetTip(_linkInfo, _linkInfo.Text);
+    }
+
+    /// @brief 区切り（align ビット）がずれている場所に、予備の項目を入れる。選んだ項目の後ろがずれていれば、そこへ入れる。
+    private void AddPadding(int align)
+    {
+        // 選択がないときは追加先がない。
+        if (_current is null)
+        {
+            return;
+        }
+        int index = MessageDiagramParts.PaddingIndex(_current.Fields, DefinitionMap(), _diagramSelected, align);
+        // どこもそろっていれば、入れる場所がない。
+        if (index < 0)
+        {
+            SetStatus(align == 8 ? "すでにバイトの区切りにそろっています。" : $"すでに {align / 8} バイトの区切りにそろっています。");
+            return;
+        }
+        var before = _current.Fields[index - 1];
+        InsertPadding(index, before.WhenField, before.WhenEquals, align);
+    }
+
+    /// @brief 指定の位置に、区切りまでの残りを埋める予備の項目を入れる。
+    private void InsertPadding(int index, string? whenField, string? whenEquals, int align)
+    {
+        // 選択がないときは追加先がない。
+        if (_current is null)
+        {
+            return;
+        }
+        var fields = _current.Fields;
+        int bits = MessageDiagramParts.PaddingBits(MessageDiagramParts.OffsetAt(fields, DefinitionMap(), index, whenField, whenEquals), align);
+        // その場所がすでにそろっていれば、何も入れない。
+        if (bits == 0)
+        {
+            SetStatus(align == 8 ? "その場所は、すでにバイトの区切りにそろっています。" : $"その場所は、すでに {align / 8} バイトの区切りにそろっています。");
+            return;
+        }
+        var added = MessageDiagramParts.CreatePadding(bits, fields.Select(field => field.Name ?? ""));
+        string place = index > 0 && index <= fields.Count ? $"「{fields[index - 1].Name}」の後ろに" : "先頭に";
+        EditDiagram(() => MessageDiagramParts.Insert(fields, added, index, whenField, whenEquals));
+        AppLog.Debug("message_definitions.padding", $"align={align} bits={bits} count={fields.Count}");
+        SelectDiagramField(added[0]);
+        SetStatus($"{place}、{bits} ビットの予備「{added[0].Name}」を入れました。");
+    }
+}

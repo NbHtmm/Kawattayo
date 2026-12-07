@@ -45,7 +45,12 @@ internal static unsafe partial class MapReplayEtlOwners
             throw new InvalidDataException("ETL が読み込み上限を超えました。");
         }
         var state = new ReadState(token);
-        ReadNative(path, state);
+        uint status = ReadNative(path, state, &ReadRecord, &ContinueBuffer);
+        token.ThrowIfCancellationRequested();
+        if (status != 0)
+        {
+            throw new Win32Exception((int)status);
+        }
         return new(state.Packets, state.Traffic.ToArray(), state.Processes.ToArray(), state.Malformed || state.Limited,
             state.HasWfpTransport);
     }
@@ -66,13 +71,15 @@ internal static unsafe partial class MapReplayEtlOwners
         return (provider == Ndis || provider == Wan) && id == 1001 ? PacketKind.Ndis : PacketKind.None;
     }
 
-    private static void ReadNative(string path, ReadState state)
+    /// @brief ETL を先頭から読み、各イベントを record へ渡す。読み取りの終了コードを返す。
+    private static uint ReadNative(string path, object state, delegate* unmanaged<NativeRecord*, void> record,
+        delegate* unmanaged<nint, uint, nint, nint, int> buffer)
     {
         var context = GCHandle.Alloc(state);
         try
         {
-            var options = new NativeOptions { Record = &ReadRecord, Context = GCHandle.ToIntPtr(context),
-                Buffer = &ContinueBuffer, BufferContext = GCHandle.ToIntPtr(context) };
+            var options = new NativeOptions { Record = record, Context = GCHandle.ToIntPtr(context),
+                Buffer = buffer, BufferContext = GCHandle.ToIntPtr(context) };
             ulong handle = OpenTraceFromFile(path, &options, 0);
             if (handle == ulong.MaxValue)
             {
@@ -80,12 +87,7 @@ internal static unsafe partial class MapReplayEtlOwners
             }
             try
             {
-                uint status = ProcessTrace(&handle, 1, 0, 0);
-                state.Token.ThrowIfCancellationRequested();
-                if (status != 0)
-                {
-                    throw new Win32Exception((int)status);
-                }
+                return ProcessTrace(&handle, 1, 0, 0);
             }
             finally { _ = CloseTrace(handle); }
         }
@@ -265,10 +267,13 @@ internal static unsafe partial class MapReplayEtlOwners
     [StructLayout(LayoutKind.Explicit, Size = 112)]
     private struct NativeRecord
     {
+        [FieldOffset(8)] internal uint Thread;
         [FieldOffset(16)] internal long Time;
         [FieldOffset(24)] internal Guid Provider;
         [FieldOffset(40)] internal ushort Id;
         [FieldOffset(42)] internal byte Version;
+        [FieldOffset(48)] internal ulong Keywords;
+        [FieldOffset(80)] internal ushort Processor;
         [FieldOffset(86)] internal ushort Length;
         [FieldOffset(96)] internal nint Data;
         [FieldOffset(104)] internal nint Context;

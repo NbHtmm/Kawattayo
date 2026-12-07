@@ -224,8 +224,9 @@ internal sealed partial class CommunicationMapWindow
         var replayLegend = new WrapPanel { Margin = new Thickness(10, 5), Orientation = Orientation.Horizontal, IsVisible = false };
         AddLegend(replayLegend, "強調線・矢印＝選択したパケットとその向き", SelectionColor);
         AddLegend(replayLegend, "ほかの線＝ここまでに記録された通信", Muted);
-        AddLegend(legend, "空白をドラッグ：箱の範囲選択", Muted);
-        AddLegend(replayLegend, "空白をドラッグ：箱の範囲選択", Muted);
+        AddLegend(replayLegend, "紫枠＝別ホスト（記録した PC の外）", RemoteScopeColor);
+        AddLegend(legend, "空白をドラッグ：箱の範囲選択　右ドラッグ：表示の移動", Muted);
+        AddLegend(replayLegend, "空白をドラッグ：箱の範囲選択　右ドラッグ：表示の移動", Muted);
         replayLegend.Children.Add(ReplayParticipantsSwitch());
         _updateScopeHeadings = () =>
         {

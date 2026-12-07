@@ -114,7 +114,7 @@ internal static class MapCaptureSelection
             await StopStarted(started.Select(part => part.Session), error).ConfigureAwait(false);
             throw;
         }
-
+        AppLog.Debug("map.capture.parallel_started", $"sessions={started.Count} loopback={plan.Loopback}");
         return new ParallelCapture(started, directory, options.SizeBytes);
     }
 
@@ -143,7 +143,7 @@ internal static class MapCaptureSelection
 
         void ReportFailure(IMapCaptureSession session, Exception cleanup)
         {
-            AppLog.Warning("map.capture.start_cleanup_failed", cleanup);
+            AppLog.Failure("map.capture.start_cleanup_failed", cleanup);
             string message = $"{session.Method} の停止にも失敗しました。";
             if (!failures.Contains(message))
             {
@@ -215,7 +215,7 @@ internal static class MapCaptureSelection
             }
             catch (Exception error) when (IsRecordError(error))
             {
-                AppLog.Warning("map.capture.combined_size_failed", error);
+                AppLog.Failure("map.capture.combined_size_failed", error);
             }
             finally { RequestStop(); }
         }
@@ -264,7 +264,7 @@ internal static class MapCaptureSelection
             try { Directory.Delete(_pending, recursive: false); }
             catch (Exception error) when (IsRecordError(error))
             {
-                AppLog.Warning("map.capture.pending_preserved", error);
+                AppLog.Failure("map.capture.pending_preserved", error);
             }
             return [.. artifacts];
         }
@@ -277,7 +277,7 @@ internal static class MapCaptureSelection
             }
             catch (Exception error) when (IsRecordError(error))
             {
-                AppLog.Warning("map.capture.save_failed", error);
+                AppLog.Failure("map.capture.save_failed", error);
                 return [new(session.Method, "", "収集失敗", error.Message)];
             }
         }

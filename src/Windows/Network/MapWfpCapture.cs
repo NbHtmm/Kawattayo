@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text;
+using Microsoft.Win32;
 
 namespace ShareFileWatch;
 
@@ -9,6 +10,30 @@ internal static class MapWfpCapture
     internal const string FileName = "packets-wfp.etl";
     private const string Setup = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
         "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ";
+
+    /// @brief WFP 採取の部品がこの Windows にないとき、画面に出す文言を返す。使えるときは null。
+    internal static string? UnavailableReason() => UnavailableReason(
+        File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", "wfpcapture.sys")), ProviderRegistered());
+
+    internal static string? UnavailableReason(bool driver, bool provider) =>
+        // どちらか一方でも見つかれば開始を試せる。両方ない Windows では採取を開始できない。
+        driver || provider ? null :
+            "この Windows には Windows WFP の採取機能（ドライバーとイベントプロバイダー）が入っていないため使えません。別の取得方法を選んでください。";
+
+    private static bool ProviderRegistered()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{c22d1b14-c242-49de-9f17-1d76b8b9c458}");
+            return key is not null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // 登録を調べられないだけでは、使えないと断定しない。
+            return true;
+        }
+    }
 
     internal static async Task<MapCommandCapture> Start(ICommandRunner runner, string directory,
         PacketCaptureOptions options, bool owners)
@@ -33,7 +58,7 @@ internal static class MapWfpCapture
             }
             catch (Exception cleanup) when (cleanup is IOException or Win32Exception or TimeoutException or UnauthorizedAccessException)
             {
-                AppLog.Warning("map.capture.wfp.cleanup_failed", cleanup);
+                AppLog.Failure("map.capture.wfp.cleanup_failed", cleanup);
                 throw new IOException(error.Message + Environment.NewLine + "WFP セッションの後片付けにも失敗しました。", error);
             }
             throw;

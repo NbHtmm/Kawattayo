@@ -24,13 +24,14 @@ internal sealed class TrafficLabIntegration
     internal static bool Available => true;
     private readonly TrafficLab.EmbeddedLauncher _launcher = new();
 
-    internal void Open(string setting, Action<Exception> failed) =>
-        _launcher.Open(ResolveExecutable(setting), RegistrationDirectory, failed);
+    /// @brief openDefinitions は通信模擬の画面スレッドから呼ばれる。呼び出し側で本体の画面スレッドへ渡す。
+    internal void Open(string setting, Action<Exception> failed, Action<string?>? openDefinitions = null) =>
+        _launcher.Open(ResolveExecutable(setting), RegistrationDirectory, failed, openDefinitions is null ? null : name => openDefinitions(name));
 
     internal Task Close() => _launcher.CloseAsync();
 #else
     internal static bool Available => false;
-    internal void Open(string setting, Action<Exception> failed) => throw new NotSupportedException("このビルドには通信模擬が含まれていません。");
+    internal void Open(string setting, Action<Exception> failed, Action<string?>? openDefinitions = null) => throw new NotSupportedException("このビルドには通信模擬が含まれていません。");
     internal Task Close() => Task.CompletedTask;
 #endif
 }

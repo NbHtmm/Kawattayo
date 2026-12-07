@@ -57,6 +57,8 @@ internal sealed partial class CommunicationMapWindow
             return;
         }
         _replayPositionTopology = timeline;
+        // 記録全体のつながりから箱の場所を先に決める。再生位置が進んでも、出ている箱は動かない。
+        _replayLayout.UsePlan(MapClusterLayout.Plan(timeline.Participants, timeline.Links));
         _replayDeviceHeights.Clear();
         _selectedBoxes.Clear();
         _replayPlacementKeys.Clear();

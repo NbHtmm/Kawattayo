@@ -12,7 +12,7 @@ internal sealed record ExpandedFormat(MessageFormat Format, int[] RootRows);
 // A relative length reference belongs to this particular occurrence, not to all copies of a type.
 internal sealed class FormatSchema
 {
-    internal const int MaxDepth = 8, MaxLeaves = 192, MaxPathLength = (MaxDepth + 1) * 41 - 1;
+    internal const int MaxDepth = 8, MaxLeaves = 192, MaxRepeat = 64, MaxPathLength = (MaxDepth + 1) * 45 - 1;
     private readonly Dictionary<string, MessageFormat> definitions = new(StringComparer.Ordinal);
 
     internal FormatSchema(IEnumerable<MessageFormat> items)
@@ -30,9 +30,12 @@ internal sealed class FormatSchema
         var result = new MessageFormat { Name = format.Name, Names = format.Names };
         var rows = new List<int>();
         var active = new HashSet<string>(StringComparer.Ordinal);
+        // 埋め込み先で決めた値。キーは展開後の項目名。外側の定義で決めた値を優先する。
+        var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usedOverrides = new HashSet<string>(StringComparer.Ordinal);
         int visited = 0;
         void Walk(MessageFormat definition, string prefix, int rootIndex, int depth,
-            (string Field, string EqualsValue)[] inherited, bool inheritedHeader)
+            (string Field, string EqualsValue)[] inherited, bool inheritedHeader, (string Field, int Index)[] repeats)
         {
             if (depth > MaxDepth) throw new InvalidDataException($"構造体の入れ子は最大 {MaxDepth} 階層です。");
             if (!active.Add(definition.Name))
@@ -42,14 +45,15 @@ internal sealed class FormatSchema
             var prior = new Dictionary<string, MessageField>(StringComparer.Ordinal);
             var selectors = new HashSet<string>(StringComparer.Ordinal);
             var usedLengths = new HashSet<string>(StringComparer.Ordinal);
+            var counters = new HashSet<string>(StringComparer.Ordinal);
             var names = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < definition.Fields.Count; i++)
             {
                 if (++visited > MaxLeaves * 3)
                     throw new InvalidDataException("展開する構造体が多すぎます。");
                 var field = definition.Fields[i];
-                if (field == null || !IsName(field.Name) || !names.Add(field.Name) ||
-                    ((definition.IsStructure || field.Kind == "Struct") && field.Name.Contains('.')))
+                if (field == null || !IsName(field.Name) || !names.Add(field.Name) || field.Name.IndexOfAny(['[', ']']) >= 0 ||
+                    ((definition.IsStructure || field.Kind is "Struct" or "Repeat") && field.Name.Contains('.')))
                     throw new InvalidDataException($"「{definition.Name}」の項目名が空、不正、または重複しています。");
                 string path = prefix + field.Name;
                 ProtocolNames.Validate(field.Names, path);
@@ -59,20 +63,40 @@ internal sealed class FormatSchema
                 if (!string.IsNullOrEmpty(field.WhenField) || !string.IsNullOrEmpty(field.WhenEquals))
                 {
                     if (!prior.TryGetValue(field.WhenField ?? "", out var selector) ||
-                        !string.IsNullOrEmpty(selector.WhenField) || usedLengths.Contains(selector.Name))
+                        !string.IsNullOrEmpty(selector.WhenField) || usedLengths.Contains(selector.Name) || counters.Contains(selector.Name))
                         throw new InvalidDataException($"「{path}」の条件には同じ構造内の先行する通常の UInt を指定してください。");
                     selectors.Add(selector.Name);
                     conditions = [.. inherited, (prefix + selector.Name,
                         MessageCodec.Integer(selector, field.WhenEquals).ToString(CultureInfo.InvariantCulture))];
                 }
+                // 回数に関する指定は、繰り返しの項目だけが持つ。
+                if (field.Kind != "Repeat" && (field.Count != 0 || !string.IsNullOrEmpty(field.CountFrom) || field.MaxCount != 0))
+                    throw new InvalidDataException($"「{path}」の回数は繰り返しの項目だけに指定できます。");
+                // 役割は数値の項目だけ、埋め込み先での値は共通型を埋め込む項目だけが持つ。
+                if (!string.IsNullOrEmpty(field.Role) && (field.Kind != "UInt" || field.Role is not ("ProtocolId" or "MessageId" or "Size")))
+                    throw new InvalidDataException($"「{path}」の役割は数値の項目だけに指定できます。");
+                if (field.Role != "Size" && (field.SizeBody || field.SizeUnit != 0))
+                    throw new InvalidDataException($"「{path}」の数え方はメッセージサイズの項目だけに指定できます。");
+                if (field.Values != null && field.Kind != "Struct")
+                    throw new InvalidDataException($"「{path}」のメッセージごとの値は共通型を埋め込む項目だけに指定できます。");
                 if (field.Kind == "Struct")
                 {
-                    if (field.Bytes != 0 || field.Bits != 8 || field.LittleEndian || !string.IsNullOrEmpty(field.LengthFrom))
-                        throw new InvalidDataException($"「{path}」の幅・固定長・LEは参照先の項目で設定してください。");
-                    if (string.IsNullOrEmpty(field.Structure) || !definitions.TryGetValue(field.Structure, out var nested) ||
-                        !nested.IsStructure)
-                        throw new InvalidDataException($"「{path}」の参照先に登録済みの共通構造を指定してください。");
-                    Walk(nested, path + ".", row, depth + 1, conditions, header);
+                    if (field.Bytes != 0 || field.Bits != 8 || field.LittleEndian || !string.IsNullOrEmpty(field.LengthFrom) ||
+                        !string.IsNullOrEmpty(field.Default))
+                        throw new InvalidDataException($"「{path}」の幅・固定長・LE・初期値は参照先の項目で設定してください。");
+                    if (field.Values != null)
+                        foreach (var (key, value) in field.Values)
+                        {
+                            if (string.IsNullOrEmpty(key) || value == null || overrides.Count >= MaxLeaves * 2)
+                                throw new InvalidDataException($"「{path}」のメッセージごとの値を確認してください。");
+                            overrides.TryAdd(path + "." + key, value);
+                        }
+                    Walk(Nested(field, path), path + ".", row, depth + 1, conditions, header, repeats);
+                    continue;
+                }
+                if (field.Kind == "Repeat")
+                {
+                    ExpandRepeat(field, path, prefix, row, depth, conditions, header, repeats, prior, selectors, usedLengths, counters);
                     continue;
                 }
                 bool variable = !string.IsNullOrEmpty(field.LengthFrom);
@@ -80,26 +104,135 @@ internal sealed class FormatSchema
                     "UInt" => field.Bits is < 1 or > MessageCodec.MaxIntegerBits || field.Bytes != 0 || variable,
                     "Text" or "Hex" => field.LittleEndian || (variable
                         ? field.Bytes != 0 || !prior.TryGetValue(field.LengthFrom, out var length) ||
-                            selectors.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
+                            selectors.Contains(field.LengthFrom) || counters.Contains(field.LengthFrom) || !usedLengths.Add(field.LengthFrom) ||
                             (length.WhenField ?? "") != (field.WhenField ?? "") ||
                             (length.WhenEquals ?? "") != (field.WhenEquals ?? "")
                         : field.Bytes is < 1 or > Format.MaxData),
                     _ => true
                 }) throw new InvalidDataException($"フィールド「{path}」の型・幅・長さ参照を確認してください。");
-                if (field.Kind == "UInt") prior.Add(field.Name, field);
-                if (result.Fields.Count >= MaxLeaves)
-                    throw new InvalidDataException($"展開後の項目は最大 {MaxLeaves} 件です。");
-                result.Fields.Add(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
+                bool size = field.Role == "Size";
+                if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
+                    throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
+                // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
+                if (field.Kind == "UInt" && !size) prior.Add(field.Name, field);
+                string initial = CheckDefault(field, path);
+                // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
+                if (overrides.TryGetValue(path, out string given))
+                {
+                    if (size) throw new InvalidDataException($"「{path}」は自動で入るため、メッセージごとの値を指定できません。");
+                    usedOverrides.Add(path);
+                    initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
+                        Bytes = field.Bytes, LengthFrom = field.LengthFrom, Default = given }, path);
+                }
+                AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
                     LengthFrom = variable ? prefix + field.LengthFrom : null, LittleEndian = field.LittleEndian,
-                    Conditions = conditions, Names = field.Names, IsHeader = header });
-                rows.Add(row);
+                    Conditions = conditions, Repeats = repeats, Names = field.Names,
+                    // 役割のある項目は、通信マップの一覧と識別に使うヘッダとして扱う。
+                    IsHeader = header || !string.IsNullOrEmpty(field.Role),
+                    Role = string.IsNullOrEmpty(field.Role) ? null : field.Role, SizeBody = size && field.SizeBody,
+                    SizeUnit = size ? Math.Max(1, field.SizeUnit) : 0, Default = initial }, row);
             }
             active.Remove(definition.Name);
         }
-        Walk(format, "", 0, 0, [], false);
+
+        void AddLeaf(MessageField leaf, int row)
+        {
+            if (result.Fields.Count >= MaxLeaves)
+                throw new InvalidDataException($"展開後の項目は最大 {MaxLeaves} 件です。");
+            result.Fields.Add(leaf);
+            rows.Add(row);
+        }
+
+        // 繰り返しは最大回数まで要素を展開し、回数を数値項目で決めるときは「回数 > 要素番号」の条件を付ける。
+        void ExpandRepeat(MessageField field, string path, string prefix, int row, int depth,
+            (string Field, string EqualsValue)[] conditions, bool header, (string Field, int Index)[] repeats,
+            Dictionary<string, MessageField> prior, HashSet<string> selectors, HashSet<string> usedLengths, HashSet<string> counters)
+        {
+            bool counted = !string.IsNullOrEmpty(field.CountFrom);
+            if (field.Bytes != 0 || !string.IsNullOrEmpty(field.LengthFrom) || !string.IsNullOrEmpty(field.Default) ||
+                (counted ? field.Count != 0 || field.MaxCount is < 1 or > MaxRepeat : field.Count is < 1 or > MaxRepeat || field.MaxCount != 0))
+                throw new InvalidDataException($"「{path}」の回数は 1～{MaxRepeat} 回の固定値か、先行する数値項目と最大回数で指定してください。");
+            MessageField counter = null;
+            if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || selectors.Contains(field.CountFrom) ||
+                usedLengths.Contains(field.CountFrom) || !counters.Add(field.CountFrom) ||
+                (counter.WhenField ?? "") != (field.WhenField ?? "") || (counter.WhenEquals ?? "") != (field.WhenEquals ?? "")))
+                throw new InvalidDataException($"「{path}」の回数には、同じ構造内の先行する数値項目を1つの繰り返しにだけ指定してください。");
+            bool embedded = !string.IsNullOrEmpty(field.Structure);
+            if (!embedded && (field.Bits is < 1 or > MessageCodec.MaxIntegerBits))
+                throw new InvalidDataException($"「{path}」の要素は共通型か、1～{MessageCodec.MaxIntegerBits} ビットの数値にしてください。");
+            if (embedded && (field.Bits != 8 || field.LittleEndian))
+                throw new InvalidDataException($"「{path}」の要素の幅・LEは共通型の項目で設定してください。");
+            int count = counted ? field.MaxCount : field.Count;
+            string countPath = counted ? prefix + field.CountFrom : null;
+            // 回数の項目には上限を持たせ、範囲外の値で要素の位置がずれないようにする。
+            if (counted)
+            {
+                result.Fields.First(leaf => leaf.Name == countPath).RepeatLimit = count;
+            }
+            var nested = embedded ? Nested(field, path) : null;
+            for (int index = 0; index < count; index++)
+            {
+                string item = $"{path}[{index}]";
+                (string Field, int Index)[] itemRepeats = counted ? [.. repeats, (countPath, index)] : repeats;
+                if (embedded)
+                {
+                    Walk(nested, item + ".", row, depth + 1, conditions, header, itemRepeats);
+                    continue;
+                }
+                AddLeaf(new MessageField { Name = item, Kind = "UInt", Bits = field.Bits, LittleEndian = field.LittleEndian,
+                    Conditions = conditions, Repeats = itemRepeats, Names = field.Names, IsHeader = header }, row);
+            }
+        }
+
+        Walk(format, "", 0, 0, [], false, []);
+        string unused = overrides.Keys.FirstOrDefault(key => !usedOverrides.Contains(key));
+        if (unused != null)
+            throw new InvalidDataException($"メッセージごとの値「{unused}」に当たる項目が、埋め込んだ共通型にありません。");
+        // メッセージサイズが数え始める位置を決める。ヘッダを含めないときは、その項目を含む最上位の項目より後ろから数える。
+        for (int i = 0; i < result.Fields.Count; i++)
+        {
+            var leaf = result.Fields[i];
+            if (leaf.Role != "Size") continue;
+            int start = 0;
+            if (leaf.SizeBody)
+                for (start = i + 1; start < rows.Count && rows[start] == rows[i]; start++) { }
+            leaf.SizeStart = start;
+        }
         if (result.Fields.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count() != result.Fields.Count)
             throw new InvalidDataException($"「{format.Name}」の展開後に同じ名前の項目があります。");
         return new(result, rows.ToArray());
+    }
+
+    private MessageFormat Nested(MessageField field, string path)
+    {
+        if (string.IsNullOrEmpty(field.Structure) || !definitions.TryGetValue(field.Structure, out var nested) || !nested.IsStructure)
+            throw new InvalidDataException($"「{path}」の参照先に登録済みの共通構造を指定してください。");
+        return nested;
+    }
+
+    /// <summary>
+    /// 初期値が項目に収まるかを確かめる。文字列は固定長より短ければ空白で、バイト列は 00 で埋めて使うため、短い値も受け付ける。
+    /// </summary>
+    internal static string CheckDefault(MessageField field, string path)
+    {
+        if (string.IsNullOrEmpty(field.Default)) return null;
+        string value = field.Default;
+        bool valid = field.Kind switch {
+            "UInt" => TryInteger(field, value),
+            "Hex" => value.Length % 2 == 0 && value.All(Uri.IsHexDigit) &&
+                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxData),
+            "Text" => !value.Any(char.IsControl) &&
+                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxData),
+            _ => false
+        };
+        if (!valid) throw new InvalidDataException($"「{path}」の初期値が項目の種類・大きさに合いません。");
+        return value;
+    }
+
+    private static bool TryInteger(MessageField field, string value)
+    {
+        try { _ = MessageCodec.Integer(field, value); return true; }
+        catch (InvalidDataException) { return false; }
     }
 
     private static bool IsName(string value) =>

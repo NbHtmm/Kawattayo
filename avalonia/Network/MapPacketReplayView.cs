@@ -21,8 +21,6 @@ internal sealed partial class MapPacketReplayView
     }
 
     private static readonly FilePickerFileType Captures = new("パケット記録（ETL / PCAPNG / PCAP）") { Patterns = ["*.etl", "*.pcapng", "*.pcap"] };
-    private static readonly FilePickerFileType NetshConverter = new("Microsoft etl2pcapng") { Patterns = ["etl2pcapng.exe"] };
-    private string? _netshConverter;
     private CaptureMessageCatalog? _messageCatalog;
     private readonly StackPanel _decoded = new();
     private readonly ScrollViewer _decodeScroll = new();
@@ -77,7 +75,7 @@ internal sealed partial class MapPacketReplayView
         AutomationProperties.SetAutomationId(_payload, "MapReplayPayload");
         AutomationProperties.SetAutomationId(_decoded, "MapReplayDecoded");
         AutomationProperties.SetAutomationId(_reloadMessages, "MapReplayReloadMessages");
-        ToolTip.SetTip(_reloadMessages, "通信模擬で登録したメッセージ定義を読み直す");
+        ToolTip.SetTip(_reloadMessages, "「ツール → メッセージ定義」で登録した定義を読み直す（保存すると自動で読み直します）");
         _reloadMessages.Click += async (_, _) => await ReloadMessages(TrafficLabIntegration.RegistrationDirectory);
 
         _transport = new MapReplayTransport(TogglePlayback, StepPlayback, QueueSeekInRange, ApplyRange, JumpToSearchPosition);
@@ -182,11 +180,7 @@ internal sealed partial class MapPacketReplayView
             {
                 return (false, null);
             }
-            if (MapReplaySupportImport.NeedsNetshConverter(groups) && !File.Exists(_netshConverter))
-            {
-                _netshConverter = await PickNetshConverter();
-            }
-            bool loaded = !_closed && await OpenSupport(groups, _netshConverter);
+            bool loaded = !_closed && await OpenSupport(groups);
             return (loaded, loaded || _closed ? null : Status);
         }
         catch (OperationCanceledException)
@@ -195,6 +189,7 @@ internal sealed partial class MapPacketReplayView
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
+            AppLog.Failure("map.replay.pick_failed", e);
             return (false, "記録の選択に失敗しました: " + e.Message);
         }
     }
@@ -220,23 +215,13 @@ internal sealed partial class MapPacketReplayView
         return selected.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray();
     }
 
-    private async Task<string?> PickNetshConverter()
-    {
-        var selected = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "netsh の ETL を変換する Microsoft 製 etl2pcapng.exe を指定（不要ならキャンセル）",
-            FileTypeFilter = [NetshConverter]
-        });
-        return selected.FirstOrDefault()?.TryGetLocalPath();
-    }
-
-    internal Task<bool> OpenSupport(MapReplayCaptureFolder[] folders, string? converter = null) =>
-        LoadRecording(token => MapReplaySupportImport.Load(folders, converter, WindowsCommandRunner.Shared, token));
+    internal Task<bool> OpenSupport(MapReplayCaptureFolder[] folders) =>
+        LoadRecording(token => MapReplaySupportImport.Load(folders, WindowsCommandRunner.Shared, token));
 
     internal Task<bool> OpenSaved(string path, ICommandRunner commands,
         Func<string, CancellationToken, MapReplayEtlOwners.Inspection>? inspect) =>
         LoadRecording(token => MapReplaySupportImport.Load(MapReplaySupportImport.Discover([path], token, inspect),
-            null, commands, token));
+            commands, token));
 
     /// @brief 旧版のパケット一覧・詳細の並びは、図を加えた後も引き継ぐ。
     private static MapPaneNode DefaultWorkspace(MapReplayPaneLayout old)
@@ -293,6 +278,7 @@ internal sealed partial class MapPacketReplayView
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
+            AppLog.Failure("map.replay.load_failed", e);
             if (!_closed && !cancellation.IsCancellationRequested)
                 _status.Text = "通信記録を読み込めません: " + e.Message;
             return false;

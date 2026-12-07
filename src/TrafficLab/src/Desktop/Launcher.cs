@@ -26,6 +26,7 @@ namespace TrafficLab
         private readonly TimerUi poll = new TimerUi();
         private readonly string workerPath;
         private readonly string registrationDirectory;
+        private readonly Action<string> openDefinitions;
         private Session session;
         private bool busy, closeRequested;
         private Label peerStatus;
@@ -36,10 +37,11 @@ namespace TrafficLab
 
         private sealed class TimerUi : System.Windows.Forms.Timer { public TimerUi() { Interval = 160; } }
 
-        public Launcher(string workerPath, string registrationDirectory = null)
+        public Launcher(string workerPath, string registrationDirectory = null, Action<string> openDefinitions = null)
         {
             this.workerPath = workerPath;
             this.registrationDirectory = registrationDirectory;
+            this.openDefinitions = openDefinitions;
             Text = "通信ラボ  /  Kawattayo Traffic Lab";
             ClientSize = new Size(1260, 830); MinimumSize = new Size(925, 660);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -128,7 +130,7 @@ namespace TrafficLab
             });
             save.Click += (s, e) => Try(() => {
                 using (var box = new SaveFileDialog { Filter = "通信構成 (*.json)|*.json", DefaultExt = "json", FileName = "traffic-lab.json" })
-                    if (box.ShowDialog(this) == DialogResult.OK) { graph.Model.Save(box.FileName); ShowStatus("構成を保存しました。", false); }
+                    if (box.ShowDialog(this) == DialogResult.OK) { RefreshFormats(); graph.Model.Save(box.FileName); ShowStatus("構成を保存しました。", false); }
             });
             start.Click += async (s, e) => await StartSession();
             stop.Click += async (s, e) => await StopSession();
@@ -216,6 +218,36 @@ namespace TrafficLab
             status.Text = message; status.ForeColor = error ? Graph.Udp : Graph.Muted;
         }
 
+        /// <summary>
+        /// 起動・書き出し・保存の前に、各ノードの形式を共有のメッセージ定義で最新にする。
+        /// 共有の定義を読めないときは空として扱わず、ノードが持つ写しのまま続けて理由を表示する。
+        /// </summary>
+        private void RefreshFormats()
+        {
+            // 定義フォルダーを持たない起動（単独の通信ラボ）では、ノードの写しだけを使う。
+            if (string.IsNullOrEmpty(registrationDirectory))
+            {
+                return;
+            }
+            MessageLibrary library;
+            try
+            {
+                library = MessageLibrary.Load(registrationDirectory);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                ShowStatus("共有のメッセージ定義を読めないため、各ノードが持つ形式のまま続けます：" + e.Message, true);
+                return;
+            }
+            int changed = library.RefreshNodes(graph.Model.Nodes);
+            // 実際に更新したときだけ知らせ、表示中の設定画面にも反映する。
+            if (changed > 0)
+            {
+                ShowStatus($"共有のメッセージ定義から {changed} 個のノードの形式を更新しました。", false);
+                UpdateInspector();
+            }
+        }
+
         private void Try(Action action)
         {
             try { action(); }
@@ -235,6 +267,7 @@ namespace TrafficLab
             var export = ButtonOf("ノードを書き出す…");
             export.Enabled = !busy;
             export.Click += (s, e) => Try(() => {
+                RefreshFormats();
                 var config = NodeConfiguration.Export(graph.Model, node, (dest, protocol) =>
                     session == null ? dest.Port : session.ResolvePort(dest, protocol));
                 if (session != null && session.Peers.TryGetValue(node.Id, out var peer) && node.Port == 0)
@@ -275,6 +308,13 @@ namespace TrafficLab
         private async Task StartSession()
         {
             if (session != null || busy) return;
+            // 共有のメッセージ定義にない形式を参照するノードがあれば、起動前に止めて理由を示す。
+            try { RefreshFormats(); }
+            catch (InvalidDataException ex)
+            {
+                ShowStatus(ex.Message, true);
+                return;
+            }
             busy = true;
             history.Items.Clear();
             var candidate = new Session(workerPath);
@@ -500,7 +540,7 @@ namespace TrafficLab
                 pane.Controls.Add(note);
                 var edit = ButtonOf(graph.Locked ? "形式・シーケンスを表示…" : "形式・シーケンスを編集…");
                 edit.Click += (_, _) => Try(() => {
-                    using var dialog = new ScenarioEditor(node.Scenario, node.Kind == "Relay", graph.Locked, registrationDirectory);
+                    using var dialog = new ScenarioEditor(node.Scenario, node.Kind == "Relay", graph.Locked, registrationDirectory, openDefinitions);
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     node.Scenario = dialog.Result;
                     ShowStatus("形式とシーケンスを登録しました。", false);

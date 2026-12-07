@@ -71,12 +71,30 @@ static int same_number(tl_bytes a, tl_bytes b)
     return a.size == b.size && (!a.size || memcmp(a.data, b.data, a.size) == 0);
 }
 
+static int greater_number(tl_bytes a, tl_bytes b)
+{
+    size_t i;
+    if (a.size > TL_MAX_WIRE_BYTES || (a.size && !a.data)) return 0;
+    while (a.size && !a.data[a.size - 1]) --a.size;
+    while (b.size && !b.data[b.size - 1]) --b.size;
+    if (a.size != b.size) return a.size > b.size;
+    for (i = a.size; i > 0; --i) if (a.data[i - 1] != b.data[i - 1]) return a.data[i - 1] > b.data[i - 1];
+    return 0;
+}
+
+static int within_limit(tl_bytes v, unsigned limit)
+{
+    uint64_t n;
+    return !limit || (tl_bytes_u64(v, &n) == TL_OK && n <= limit);
+}
+
 static int enabled(const tl_field_info *field, const tl_bytes *values)
 {
     size_t i;
     for (i = 0; i < field->condition_count; ++i) {
         const tl_condition *c = &field->conditions[i];
-        if (!same_number(values[c->field_index], c->expected)) return 0;
+        if (c->greater ? !greater_number(values[c->field_index], c->expected)
+                       : !same_number(values[c->field_index], c->expected)) return 0;
     }
     return 1;
 }
@@ -103,7 +121,8 @@ tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
         }
         if (v.size > TL_MAX_WIRE_BYTES || (!v.data && v.size)) return TL_VALUE;
         if (f->kind == TL_UINT) {
-            if (f->width > TL_MAX_WIRE_BYTES * 8u - pos || !fits_unsigned(v, f->width)) return TL_VALUE;
+            if (f->width > TL_MAX_WIRE_BYTES * 8u - pos || !fits_unsigned(v, f->width) ||
+                !within_limit(v, f->repeat_limit)) return TL_VALUE;
             for (j = 0; j < f->width; ++j, ++pos) {
                 size_t k = magnitude_bit(f, j);
                 if (k / 8 < v.size && (v.data[k / 8] & (1u << (k % 8))))
@@ -157,6 +176,12 @@ tl_status tl_decode_prefix(size_t id, const uint8_t *wire, size_t size,
                 size_t bit = pos + j, k = magnitude_bit(f, j);
                 if (wire[bit / 8] & (0x80u >> (bit % 8)))
                     storage[used + k / 8] |= (uint8_t)(1u << (k % 8));
+            }
+            {
+                tl_bytes number;
+                number.data = storage + used;
+                number.size = n;
+                if (!within_limit(number, f->repeat_limit)) return TL_VALUE;
             }
         } else {
             if (f->kind == TL_TEXT && !valid_utf8(wire + pos / 8, n)) return TL_VALUE;

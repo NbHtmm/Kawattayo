@@ -8,5 +8,6 @@
     <InternalsVisibleTo Include="TrafficLab" />
     <InternalsVisibleTo Include="TrafficNode" />
     <InternalsVisibleTo Include="Kawattayo.Core.Tests" />
+    <InternalsVisibleTo Include="Kawattayo.Avalonia" />
   </ItemGroup>
 </Project>

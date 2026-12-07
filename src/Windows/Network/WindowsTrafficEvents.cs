@@ -13,10 +13,12 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
     private readonly string _name = "KawattayoMap-" + Guid.NewGuid().ToString("N");
     private HashSet<int> _scope;
     private readonly bool _captureAll;
-    private readonly Queue<MapTraffic> _events = new();
+    // 同じ流れのイベントは画面が受け取るまで1件にまとめ、パケット数ではなく流れの数で上限をかける。
+    private readonly TrafficBatch _events = new(TrafficBatch.MaxFlows);
     private ulong _session;
     private ulong _consumer = ulong.MaxValue;
     private long _dropped;
+    private long _received;
     private readonly GCHandle _context;
     private readonly Task _worker;
 
@@ -70,9 +72,7 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
     {
         lock (_events)
         {
-            var result = _events.ToArray();
-            _events.Clear();
-            return result;
+            return _events.Drain();
         }
     }
 
@@ -109,6 +109,13 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
                 if (result != 0)
                 {
                     AppLog.Warning("map.etw.stop_failed", new Win32Exception((int)result));
+                }
+                else
+                {
+                    // 停止時に返る統計で、OS側の取りこぼしと画面側の欠落を区別できるようにする。
+                    var stats = (TraceProperties*)address;
+                    AppLog.Debug("map.etw.session_stats", $"received={Interlocked.Read(ref _received)} dropped={Dropped} " +
+                        $"os_lost={stats->Lost} realtime_lost={stats->RealTimeLost} capture_all={_captureAll}");
                 }
             }
             _session = 0;
@@ -165,14 +172,16 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
             {
                 return;
             }
+            Interlocked.Increment(ref owner._received);
+            bool kept;
             lock (owner._events)
             {
-                if (owner._events.Count == 4096)
-                {
-                    owner._events.Dequeue();
-                    Interlocked.Increment(ref owner._dropped);
-                }
-                owner._events.Enqueue(hit);
+                kept = owner._events.Add(hit);
+            }
+            // 新しい流れを入れる余地がないときだけ欠落として数える。
+            if (!kept)
+            {
+                Interlocked.Increment(ref owner._dropped);
             }
         }
         catch (Exception)
@@ -193,9 +202,15 @@ internal sealed unsafe partial class WindowsTrafficEvents : IDisposable
         {
             return null;
         }
-        var dest = new IPEndPoint(new IPAddress(data.Slice(8, width)), BinaryPrimitives.ReadUInt16BigEndian(data[ports..]));
-        var source = new IPEndPoint(new IPAddress(data.Slice(8 + width, width)), BinaryPrimitives.ReadUInt16BigEndian(data[(ports + 2)..]));
-        return new(time, BinaryPrimitives.ReadInt32LittleEndian(data), protocol, source, dest, opcode is 10 or 26,
+        var daddr = new IPEndPoint(new IPAddress(data.Slice(8, width)), BinaryPrimitives.ReadUInt16BigEndian(data[ports..]));
+        var saddr = new IPEndPoint(new IPAddress(data.Slice(8 + width, width)), BinaryPrimitives.ReadUInt16BigEndian(data[(ports + 2)..]));
+        bool send = opcode is 10 or 26;
+        // TCPの受信は接続の組（daddr=相手・saddr=自分）で記録されるため、パケットの向きに直す。
+        // UDPの受信はパケットの向き（saddr=相手）で記録されるため、そのまま使う。
+        bool connectionTuple = protocol == "TCP" && !send;
+        var source = connectionTuple ? daddr : saddr;
+        var destination = connectionTuple ? saddr : daddr;
+        return new(time, BinaryPrimitives.ReadInt32LittleEndian(data), protocol, source, destination, send,
             BinaryPrimitives.ReadUInt32LittleEndian(data[4..]));
     }
 
