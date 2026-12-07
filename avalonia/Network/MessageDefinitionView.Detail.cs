@@ -133,7 +133,7 @@ internal sealed partial class MessageDefinitionView
         var field = row.Field;
         row.Info = new TextBlock { Opacity = 0.8, TextWrapping = TextWrapping.Wrap, FontSize = 12.5 };
         row.Little.Content = "LE（下位バイトから送る）";
-        row.Header.Content = "ヘッダ（通信マップの一覧に出し、識別に使う）";
+
         row.InnerHost.Margin = new Thickness(0, 6, 0, 0);
         row.InnerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.DefaultLabel = Label("初期値");
@@ -157,7 +157,7 @@ internal sealed partial class MessageDefinitionView
         Add(Label("種類"), row.Kind);
         Add(Label("大きさ・設定"), row.SizePanel);
         Add(row.DefaultLabel, row.DefaultCell);
-        Add(Label(""), new WrapPanel { Children = { row.Little, row.Header } });
+        Add(Label(""), row.Little);
         row.Little.Margin = new Thickness(0, 0, 16, 0);
 
         var close = new Button { Content = "✕", Padding = new Thickness(8, 2) };

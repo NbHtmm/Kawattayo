@@ -92,6 +92,7 @@ internal sealed partial class MessageDefinitionView
 
             // 旧登録は、識別タブを廃止しても同じ規則で読み書きできる。
             await Settle();
+            window._definitions.Single(item => item.Name == "common1").Fields[0].IsHeader = true;
             window._rules.Add(RuleDraft.From(new CaptureMessageRule("message1", null, 5000, null,
                 [new CaptureFieldMatch("header.kind", "1")])));
             window.MarkChanged();
@@ -189,6 +190,7 @@ internal sealed partial class MessageDefinitionView
             await VerifyMergeDefinitionsForSmoke(fixture);
             await VerifyEnumsForSmoke(fixture);
             await VerifyIdentificationForSmoke(fixture);
+            await VerifyInheritedRangesForSmoke(fixture);
         }
         finally
         {

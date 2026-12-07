@@ -225,6 +225,7 @@ internal sealed class FormatDesigner : UserControl
             if (field.Kind == "UInt")
             {
                 field.EnumType = loaded.EnumType;
+                field.Ranges = loaded.Ranges is null ? null : new(loaded.Ranges, StringComparer.Ordinal);
                 field.MinValue = loaded.MinValue;
                 field.MaxValue = loaded.MaxValue;
             }

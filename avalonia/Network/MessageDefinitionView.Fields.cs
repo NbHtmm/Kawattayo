@@ -13,6 +13,9 @@ internal sealed partial class MessageDefinitionView
 {
     // 中の項目が多い共通型は、先頭のこの件数だけを出す。
     private const int InnerLimit = 40;
+    private readonly Dictionary<string, int> _innerPages = new(StringComparer.Ordinal);
+    private static bool HasInnerFields(MessageField field) =>
+        field.Kind == "Struct" || field.Kind == "Repeat" && !string.IsNullOrEmpty(field.Structure);
     private static readonly IBrush SelectedRowBrush = new SolidColorBrush(Color.FromArgb(0x30, 0x1E, 0x90, 0xFF));
     private static readonly IBrush RelatedRowBrush = new SolidColorBrush(Color.FromArgb(0x48, 0xFF, 0x8C, 0x1A));
     private static readonly IBrush RelatedBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x8C, 0x1A));
@@ -22,7 +25,7 @@ internal sealed partial class MessageDefinitionView
     {
         Text = LinkHint, Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap
     };
-    // 共通型の中の値を開いているか。キーは「定義名＋項目名」。覚えていないものは、値を決めているときだけ開く。
+    // 共通型の中の値を開いているか。キーは「定義名＋項目名」。未記録なら閉じる。
     private readonly Dictionary<string, bool> _innerOpen = new(StringComparer.Ordinal);
 
     /// @brief 名前と和名を「名前（和名）」で返す。和名がない・名前と同じときは名前だけにする。
@@ -43,13 +46,6 @@ internal sealed partial class MessageDefinitionView
             row.Kind.SelectedItem = Kinds.FirstOrDefault(item => item.Value == KindKey(field));
             SetText(row.Default, field.Default ?? "");
             row.Little.IsChecked = field.LittleEndian;
-            // 役割のある項目は常にヘッダとして扱うため、外せないようにする。
-            bool role = !string.IsNullOrEmpty(field.Role);
-            row.Header.IsChecked = field.IsHeader || role;
-            row.Header.IsEnabled = !role;
-            ToolTip.SetTip(row.Header, role
-                ? "プロトコルID・メッセージID・メッセージサイズは、常にヘッダとして通信マップの一覧に表示します。"
-                : "通信マップの一覧に表示し、識別条件に使えるようにします。共通型に付けると中の項目すべてがヘッダになります。");
             RefreshChoices(row);
             RefreshInner(row);
         }
@@ -89,7 +85,7 @@ internal sealed partial class MessageDefinitionView
     /// @brief 埋め込んだ共通型の中の項目の一覧を、開いているときだけ作り直す。
     private void RefreshInner(FieldRow row)
     {
-        bool open = row.Field.Kind == "Struct" && IsInnerOpen(row);
+        bool open = HasInnerFields(row.Field) && IsInnerOpen(row);
         UpdateInnerLabel(row, open);
         row.InnerHost.IsVisible = open;
         row.InnerHost.Child = open ? BuildInnerValues(row) : null;
@@ -97,7 +93,7 @@ internal sealed partial class MessageDefinitionView
 
     private static void UpdateInnerLabel(FieldRow row, bool open)
     {
-        int count = row.Field.Values?.Count ?? 0;
+        int count = (row.Field.Values?.Count ?? 0) + (row.Field.Ranges?.Count ?? 0);
         row.Inner.Content = open ? "▼" : "▶";
         string label = open ? "中の値を閉じる" : "中の値を開く";
         if (count > 0) label += $"（指定済み {count} 件）";
@@ -117,20 +113,34 @@ internal sealed partial class MessageDefinitionView
             panel.Children.Add(Hint(problem));
             return panel;
         }
-        var title = Hint($"共通型「{field.Structure}」の中の項目です。形は共通のまま、ここに入れた値だけがこの項目の値になります（空欄は共通型の初期値）。");
+        var title = Hint($"共通型「{field.Structure}」の中の項目です。値域は下位の型の指定を引き継ぎます。下位が未指定ならここで指定できます。");
         title.FontSize = 12;
         title.MaxWidth = 760;
         title.HorizontalAlignment = HorizontalAlignment.Left;
         panel.Children.Add(title);
         // 長さを表す数値は、後ろの項目の大きさから自動で入る。
-        var lengths = leaves.Select(leaf => leaf.LengthFrom).Where(name => !string.IsNullOrEmpty(name)).ToHashSet(StringComparer.Ordinal);
+        var lengths = leaves.Where(leaf => !string.IsNullOrEmpty(leaf.LengthFrom))
+            .ToDictionary(leaf => leaf.LengthFrom!, leaf => leaf.MaxBytes, StringComparer.Ordinal);
         var empty = new Dictionary<string, MessageFormat>();
         // 図の「中身」では、幅に合わせて説明の列を縮める。
         // 名前と値の列は、文字サイズの設定に合わせて広げる。
         double scale = DesktopAppearance.TextScale();
         int Scaled(int width) => (int)Math.Round(width * scale);
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(row.Detail ? $"{Scaled(200)},*,{Scaled(170)}" : $"{Scaled(230)},{Scaled(280)},{Scaled(190)}") };
-        foreach (var leaf in leaves.Take(InnerLimit))
+        var grid = new Grid { ColumnSpacing = 5, ColumnDefinitions = new ColumnDefinitions(row.Detail
+            ? $"{Scaled(140)},*,{Scaled(116)},{Scaled(162)}"
+            : $"{Scaled(210)},{Scaled(205)},{Scaled(170)},{Scaled(215)}") };
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        string[] titles = ["項目", "詳細", "初期値・固定値", "値域（最小／最大）"];
+        for (int column = 0; column < titles.Length; column++)
+            Place(grid, Hint(titles[column]), 0, column);
+        // 初期値は要素ごと。値域だけは繰り返しの先頭に出し、全要素で共有する。
+        var editable = leaves.Select(leaf => (Leaf: leaf, Key: FormatSchema.RangeKey(leaf.Name))).ToArray();
+        var firstByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (leaf, key) in editable) firstByKey.TryAdd(key, leaf.Name);
+        string pageKey = InnerKey(field);
+        int lastPage = Math.Max(0, (editable.Length - 1) / InnerLimit);
+        int page = Math.Min(lastPage, _innerPages.GetValueOrDefault(pageKey));
+        foreach (var (leaf, key) in editable.Skip(page * InnerLimit).Take(InnerLimit))
         {
             int line = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -145,14 +155,35 @@ internal sealed partial class MessageDefinitionView
             ToolTip.SetTip(detail, detail.Text);
             Place(grid, name, line, 0);
             Place(grid, detail, line, 1);
-            Place(grid, InnerValueCell(row, leaf, lengths.Contains(leaf.Name)), line, 2);
+            bool isLength = lengths.TryGetValue(leaf.Name, out long? maximumBytes);
+            if (field.Kind == "Struct")
+                Place(grid, InnerValueCell(row, leaf, isLength), line, 2);
+            if (leaf.Kind == "UInt")
+            {
+                Control range = firstByKey[key] == leaf.Name
+                    ? InnerRangeCell(row, leaf, key, isLength, maximumBytes)
+                    : Hint($"「{firstByKey[key]}」と共通");
+                Place(grid, range, line, 3);
+            }
         }
         panel.Children.Add(grid);
-        // 多すぎる項目は、先頭だけを出していることを伝える。
-        if (leaves.Count > InnerLimit)
+        if (lastPage > 0)
         {
-            panel.Children.Add(Hint($"項目が多いため、先頭の {InnerLimit} 件だけを表示しています（全 {leaves.Count} 件）。"));
+            var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            void AddPage(string caption, int target)
+            {
+                var button = new Button { Content = caption, IsEnabled = target >= 0 && target <= lastPage };
+                button.Click += (_, _) => { _innerPages[pageKey] = target; RefreshInner(row); };
+                pager.Children.Add(button);
+            }
+            AddPage("前へ", page - 1);
+            pager.Children.Add(Hint($"{page + 1} / {lastPage + 1} ページ"));
+            AddPage("次へ", page + 1);
+            panel.Children.Add(pager);
         }
+        var numeric = editable.Where(item => item.Leaf.Kind == "UInt").Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (string key in (field.Ranges?.Keys ?? Enumerable.Empty<string>()).Where(key => !numeric.Contains(key)).ToArray())
+            panel.Children.Add(RemoveInnerRange(row, key, $"「{key}」に対応する数値項目がありません。"));
         var known = leaves.Select(leaf => leaf.Name).ToHashSet(StringComparer.Ordinal);
         foreach (string key in (field.Values?.Keys ?? Enumerable.Empty<string>()).Where(key => !known.Contains(key)).ToArray())
         {
@@ -168,6 +199,59 @@ internal sealed partial class MessageDefinitionView
         detach.Click += (_, _) => OpenStructure(field, detached: true);
         panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { open, detach } });
         return panel;
+    }
+
+
+    private Control InnerRangeCell(FieldRow row, MessageField leaf, string key, bool isLength, long? maximumBytes)
+    {
+        var field = row.Field;
+        var own = field.Ranges?.GetValueOrDefault(key);
+        if (MessageCodec.HasNumericRange(leaf))
+        {
+            var inherited = MessageCodec.NumericBounds(leaf);
+            string label = $"{inherited.Min} ～ {inherited.Max}（継承）";
+            return own is null ? Hint(label) : RemoveInnerRange(row, key, label + "：上位の指定が重複しています。");
+        }
+        string maximum = isLength && maximumBytes.HasValue ? maximumBytes.Value.ToString() : DefaultNumericMaximum(leaf);
+        var min = new TextBox { Text = own?.MinValue ?? "", PlaceholderText = _current?.IsStructure == true ? "最小" : "0", MaxLength = 3000 };
+        var max = new TextBox { Text = own?.MaxValue ?? "", PlaceholderText = _current?.IsStructure == true ? "最大" : maximum, MaxLength = 3000 };
+        min.GotFocus += (_, _) => SelectFromTable(field);
+        max.GotFocus += (_, _) => SelectFromTable(field);
+        AutomationProperties.SetName(min, $"{field.Name} の値域 {key} の最小値");
+        AutomationProperties.SetName(max, $"{field.Name} の値域 {key} の最大値");
+        var bounds = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 4 };
+        Place(bounds, min, 0, 0);
+        Place(bounds, max, 0, 1);
+        ToolTip.SetTip(bounds, $"両方空欄なら未指定です。メッセージでは他に指定がないとき 0 ～ {maximum} を使います。");
+        void Update() => OnFieldEdited(row, () =>
+        {
+            string lower = min.Text?.Trim() ?? "", upper = max.Text?.Trim() ?? "";
+            if (lower.Length == 0 && upper.Length == 0)
+                ClearInnerRange(field, key);
+            else
+                (field.Ranges ??= new(StringComparer.Ordinal))[key] = new(lower, upper);
+            UpdateInnerLabel(row, open: true);
+        });
+        min.TextChanged += (_, _) => Update();
+        max.TextChanged += (_, _) => Update();
+        return bounds;
+    }
+
+    private Control RemoveInnerRange(FieldRow row, string key, string reason)
+    {
+        var button = new Button { Content = "上位の指定を削除", Padding = new Thickness(6, 2) };
+        button.Click += (_, _) =>
+        {
+            OnFieldEdited(row, () => ClearInnerRange(row.Field, key));
+            RefreshInner(row);
+        };
+        return new StackPanel { Children = { Hint(reason), button } };
+    }
+
+    private static void ClearInnerRange(MessageField field, string key)
+    {
+        field.Ranges?.Remove(key);
+        if (field.Ranges?.Count == 0) field.Ranges = null;
     }
 
     private Control InnerValueCell(FieldRow row, MessageField leaf, bool isLength)

@@ -100,7 +100,7 @@ internal sealed partial class MessageDefinitionView
             // 図の下の欄で和名と大きさを変える。数字でない大きさは反映しない。
             view.PressBlock(host, view.DiagramBlock("type")!);
             Require(ReferenceEquals(view._diagramSelected, fields[0]) && view._stripPanel.IsVisible && view._stripName.Text == "type" &&
-                view._stripInfo.Text!.Contains("8 ビット・ヘッダ"), "選んだブロックの内容を図の下に表示する");
+                view._stripInfo.Text!.Contains("8 ビット") && !view._stripInfo.Text.Contains("・ヘッダ"), "選んだブロックの内容を図の下に表示する");
             view._stripJapanese.Text = "種別";
             view.PressKey(view._stripJapanese, Key.Enter);
             view._stripSize.Text = "abc";

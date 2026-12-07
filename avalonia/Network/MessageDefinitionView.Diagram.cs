@@ -64,7 +64,7 @@ internal sealed partial class MessageDefinitionView
     private readonly TextBox _stripJapanese = new() { Width = 150, MaxLength = 120, PlaceholderText = "任意" };
     private readonly TextBox _stripSize = new() { Width = 80 };
     private readonly TextBlock _stripSizeLabel = Label("大きさ"), _stripUnit = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly CheckBox _stripHeader = new() { Content = "ヘッダ" }, _stripLittle = new() { Content = "LE" };
+    private readonly CheckBox _stripLittle = new() { Content = "LE" };
     private readonly Dictionary<MessageField, List<Border>> _diagramBlocks = [];
     private MessageDiagram? _diagramLayout;
     private MessageFormat? _diagramFor;
@@ -165,7 +165,7 @@ internal sealed partial class MessageDefinitionView
         AutomationProperties.SetName(_stripJapanese, "図の項目の和名");
         AutomationProperties.SetName(_stripSize, "図の項目の大きさ");
         AutomationProperties.SetAutomationId(_stripInfo, "MessageDiagramSelection");
-        ToolTip.SetTip(_stripHeader, "通信マップの一覧に表示し、識別条件に使えるようにします。");
+
         ToolTip.SetTip(_stripLittle, "数値を下位バイトから送ります（リトルエンディアン）。");
         // 入力の途中では反映せず、Enter か欄を離れたときに確定する。
         void Commit(TextBox box, Action apply)
@@ -184,7 +184,7 @@ internal sealed partial class MessageDefinitionView
         Commit(_stripName, CommitStripName);
         Commit(_stripJapanese, CommitStripJapanese);
         Commit(_stripSize, CommitStripSize);
-        _stripHeader.IsCheckedChanged += (_, _) => EditSelected(field => field.IsHeader = _stripHeader.IsChecked == true);
+
         _stripLittle.IsCheckedChanged += (_, _) => EditSelected(field => field.LittleEndian = _stripLittle.IsChecked == true);
         var table = Command("表で開く", "MessageDiagramOpenTable", () =>
         {
@@ -221,7 +221,7 @@ internal sealed partial class MessageDefinitionView
         _stripPanel.Children.Add(Group(Label("名前"), _stripName));
         _stripPanel.Children.Add(Group(Label("和名"), _stripJapanese));
         _stripPanel.Children.Add(_stripSizeGroup);
-        _stripPanel.Children.Add(Group(_stripHeader, _stripLittle));
+        _stripPanel.Children.Add(Group(_stripLittle));
         _stripPanel.Children.Add(Group(detail, table));
         var actions = Group(copy, paste, remove);
         return new StackPanel { Spacing = 2, Children = { _stripHint, _stripPanel, _stripInfo, actions } };
@@ -734,11 +734,6 @@ internal sealed partial class MessageDefinitionView
             ("中身を開く（Enter）", () => OpenDetail(field)),
             ("名前を変える（F2）", () => BeginDiagramRename(field))
         };
-        // 役割のある項目は常にヘッダとして扱うため、切り替えを出さない。
-        if (string.IsNullOrEmpty(field.Role))
-        {
-            entries.Add((field.IsHeader ? "ヘッダを外す" : "ヘッダにする（通信マップの一覧に出す）", () => EditDiagram(() => field.IsHeader = !field.IsHeader)));
-        }
         // 条件のない数値の項目だけを、分岐の選択項目にできる（自動で入るメッセージサイズは使えない）。
         if (string.IsNullOrEmpty(field.WhenField) && field.Kind == "UInt" && field.Role != "Size")
         {
@@ -857,10 +852,6 @@ internal sealed partial class MessageDefinitionView
             _stripSizeLabel.Text = field.Kind == "Repeat" ? "回数" : "大きさ";
             _stripSize.Text = (field.Kind switch { "UInt" => field.Bits, "Repeat" => field.Count, _ => field.Bytes }).ToString(CultureInfo.InvariantCulture);
             _stripUnit.Text = field.Kind switch { "UInt" => "ビット", "Repeat" => "回", _ => "バイト" };
-            // 役割のある項目は常にヘッダとして扱うため、外せないようにする。
-            bool role = !string.IsNullOrEmpty(field.Role);
-            _stripHeader.IsChecked = field.IsHeader || role;
-            _stripHeader.IsEnabled = !role;
             _stripLittle.IsVisible = field.Kind == "UInt" || (field.Kind == "Repeat" && string.IsNullOrEmpty(field.Structure));
             _stripLittle.IsChecked = field.LittleEndian;
             string links = _current is null ? "" : MessageFieldLinks.Describe(_current.Fields, field);

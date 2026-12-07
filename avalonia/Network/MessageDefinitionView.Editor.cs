@@ -80,7 +80,7 @@ internal sealed partial class MessageDefinitionView
             }
             DefaultCell = new Panel { Children = { Default, Auto } };
             IdentifyCell.Children.Add(Identify);
-            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, EnumType, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Header];
+            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MinByteCount, MaxByteCount, EnumType, Terminator, Alignment, AlignmentCount, SizeScope, SizeUnit, Default, Little, Identify];
         }
 
         internal MessageField Field { get; }
@@ -116,7 +116,7 @@ internal sealed partial class MessageDefinitionView
             MinWidth = 0, MinHeight = 28, HorizontalContentAlignment = HorizontalAlignment.Center
         };
         internal CheckBox Little { get; } = new();
-        internal CheckBox Header { get; } = new();
+
         internal CheckBox Identify { get; } = new();
         internal Panel IdentifyCell { get; } = new();
         internal Button Settings { get; } = new() { Content = "設定…", Padding = new Thickness(7, 4) };
@@ -430,7 +430,7 @@ internal sealed partial class MessageDefinitionView
     /// @brief 項目の表の列幅を、文字サイズの倍率に合わせて返す。色の目印の列（2 列目）だけは、文字を出さないので広げない。
     internal static string FieldColumnsText(bool english, double scale, bool ranges = false)
     {
-        int[] widths = [60, 10, 120, 104, english ? 104 : 0, 152, 306, 78, ranges ? 232 : 0, 124, 32, 46, 62];
+        int[] widths = [60, 10, 120, 104, english ? 104 : 0, 152, 306, 78, ranges ? 232 : 0, 124, 32, 62];
         return string.Join(",", widths.Select((width, index) => index == 1 ? width : (int)Math.Round(width * scale)));
     }
     private const int EnglishColumn = 4, RangeColumn = 8;
@@ -856,7 +856,7 @@ internal sealed partial class MessageDefinitionView
         MigrateLengthValueRanges([_current]);
         SetTabHeader(_fieldsTab, $"項目（{_current.Fields.Count}）");
         var header = new Grid { ColumnDefinitions = FieldColumns(), Opacity = 0.75, Margin = new Thickness(0, 0, 0, 2) };
-        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ", "詳細", "値域", "初期値・固定値", "LE", "ヘッダ", "識別"];
+        string[] titles = ["", "", "名前＊", "和名", "英名", "種類", "大きさ", "詳細", "値域", "初期値・固定値", "LE", "識別"];
         for (int i = 0; i < titles.Length; i++)
         {
             var title = new TextBlock { Text = titles[i], Margin = new Thickness(2, 0, 6, 0), IsVisible = i switch { EnglishColumn => _showEnglish, RangeColumn => _showNumericRanges, _ => true } };
@@ -864,7 +864,7 @@ internal sealed partial class MessageDefinitionView
             header.Children.Add(title);
         }
         ToolTip.SetTip(header, "初期値：お試し入力や送信で値を指定しないときに使う値です。LE：数値を下位バイトから送ります。"
-            + "ヘッダ：通信マップの一覧に表示し、識別条件に使う項目です。");
+            + "識別：通信マップがメッセージの種類を判定する固定値です。");
         _fieldRows.Children.Add(header);
         _binding = true;
         try
@@ -1072,6 +1072,9 @@ internal sealed partial class MessageDefinitionView
         {
             field.Structure = (row.Element.SelectedItem as Choice)?.Value;
             // 共通型を並べるときは、幅と並びを共通型の項目で決める。
+            if (field.Structure is null) field.Ranges = null;
+            else MessageFieldLinks.PruneValues(field, DefinitionMap());
+            RefreshInner(row);
             if (field.Structure is not null)
             {
                 field.Bits = 8;
@@ -1122,16 +1125,6 @@ internal sealed partial class MessageDefinitionView
         {
             field.LittleEndian = row.Little.IsChecked == true;
         });
-        row.Header.IsCheckedChanged += (_, _) => OnFieldEdited(row, () =>
-        {
-            // 役割のある項目は常にヘッダとして扱うため、チェックの状態を定義へ書かない。
-            if (!string.IsNullOrEmpty(field.Role))
-            {
-                return;
-            }
-            field.IsHeader = row.Header.IsChecked == true;
-            RebuildRules();
-        });
         row.Inner.Click += (_, _) =>
         {
             _innerOpen[InnerKey(field)] = !IsInnerOpen(row);
@@ -1171,7 +1164,7 @@ internal sealed partial class MessageDefinitionView
         Place(left, row.Inner, 0, 0);
         Place(left, actions, 0, 1);
         Control[] cells = [left, chip, row.Name, row.Japanese, row.English, row.Kind, row.SizePanel, row.Settings,
-            row.RangeCell, row.DefaultCell, row.Little, row.Header, row.IdentifyCell];
+            row.RangeCell, row.DefaultCell, row.Little, row.IdentifyCell];
         for (int i = 0; i < cells.Length; i++)
         {
             cells[i].Margin = new Thickness(0, 0, i == 1 ? 4 : 6, 0);
@@ -1270,7 +1263,8 @@ internal sealed partial class MessageDefinitionView
             var prior = new Dictionary<string, MessageField>(StringComparer.Ordinal);
             foreach (var field in format.Fields)
             {
-                if (field.LengthFrom is { } reference && prior.TryGetValue(reference, out var source))
+                if (field.LengthFrom is { } reference && prior.TryGetValue(reference, out var source) &&
+                    (!format.IsStructure || field.MinBytes.HasValue || field.MaxBytes.HasValue))
                 {
                     source.MinValue ??= (field.MinBytes ?? 0).ToString(CultureInfo.InvariantCulture);
                     source.MaxValue ??= field.MaxBytes?.ToString(CultureInfo.InvariantCulture) ?? DefaultNumericMaximum(source);
@@ -1324,7 +1318,7 @@ internal sealed partial class MessageDefinitionView
         var box = minimum ? row.MinByteCount : row.MaxByteCount;
         string value = box.Text?.Trim() ?? "";
         // 長さ欄を空にした場合は未入力エラーとし、通常の数値では型の端まで許容する。
-        string? bound = value.Length == 0 && !IsLengthSource(row.Field) ? null : value;
+        string? bound = value.Length == 0 && (_current?.IsStructure == true || !IsLengthSource(row.Field)) ? null : value;
         if (minimum)
         {
             row.Field.MinValue = bound;
@@ -1366,7 +1360,8 @@ internal sealed partial class MessageDefinitionView
             field.Bytes = 0;
             field.MinBytes = terminated ? 0 : null;
             field.MaxBytes = terminated ? Format.MaxMessageBytes : null;
-            if (field.LengthFrom is not null && _current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom) is { } source)
+            if (field.LengthFrom is not null && _current is { IsStructure: false } &&
+                _current.Fields.FirstOrDefault(item => item.Name == field.LengthFrom) is { } source)
             {
                 source.MinValue ??= "0";
                 source.MaxValue ??= DefaultNumericMaximum(source);
@@ -1499,6 +1494,7 @@ internal sealed partial class MessageDefinitionView
         field.SizeBody = role == "Size" && field.SizeBody;
         field.SizeUnit = role == "Size" ? field.SizeUnit : 0;
         field.Values = kind == "Struct" ? field.Values : null;
+        if (kind is not ("Struct" or "Repeat") || string.IsNullOrEmpty(field.Structure)) field.Ranges = null;
         // 種類が変われば初期値の意味も変わるため、引き継がない。メッセージサイズは自動で入るため、初期値を持たない。
         if (previous != kind || role == "Size")
         {
@@ -1695,7 +1691,7 @@ internal sealed partial class MessageDefinitionView
         // メッセージサイズは自動で入るため初期値を出さず、共通型は中の項目ごとの値を開くボタンを出す。
         row.Default.IsVisible = field.Kind is "UInt" or "Hex" or "Text" && !size;
         row.Auto.IsVisible = size || padding;
-        row.Inner.IsVisible = field.Kind == "Struct" && !row.Detail;
+        row.Inner.IsVisible = HasInnerFields(field) && !row.Detail;
         row.Default.PlaceholderText = field.Identify ? "固定値（必須）" :
             field.Kind switch { "UInt" => "0", "Hex" => "00 で埋める", _ => "空白で埋める" };
         row.Little.IsVisible = integer;
@@ -1709,9 +1705,9 @@ internal sealed partial class MessageDefinitionView
 
     private void UpdateNumericRangeAppearance(FieldRow row)
     {
-        bool required = IsLengthSource(row.Field);
-        row.MinByteCount.PlaceholderText = required ? "最小（必須）" : "最小（任意）";
-        row.MaxByteCount.PlaceholderText = required ? "最大（必須）" : "最大（任意）";
+        bool required = _current?.IsStructure != true && IsLengthSource(row.Field);
+        row.MinByteCount.PlaceholderText = required ? "最小（必須）" : _current?.IsStructure == true ? "最小（未指定可）" : "最小 0";
+        row.MaxByteCount.PlaceholderText = required ? "最大（必須）" : _current?.IsStructure == true ? "最大（未指定可）" : "最大 " + DefaultNumericMaximum(row.Field);
         row.MinByteCount.Background = required && string.IsNullOrWhiteSpace(row.MinByteCount.Text) ? MissingBrush : null;
         row.MaxByteCount.Background = required && string.IsNullOrWhiteSpace(row.MaxByteCount.Text) ? MissingBrush : null;
     }

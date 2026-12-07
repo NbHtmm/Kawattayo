@@ -7,6 +7,72 @@ public sealed class FormatSchemaTests
 {
     private static MessageField Number(string name, int bits = 8, string? role = null) => new() { Name = name, Bits = bits, Role = role };
 
+    [Fact]
+    public void ReferenceRangesComposeAcrossThreeLevelsAndSurvivePortableJson()
+    {
+        var leaf = new MessageFormat { Name = "leaf", IsStructure = true, Fields =
+            [new() { Name = "locked", MinValue = "1", MaxValue = "4" }, Number("byParent"), Number("byMessage"), Number("unlimited")] };
+        var inner = new MessageField { Name = "inner", Kind = "Struct", Structure = "leaf",
+            Ranges = new() { ["byParent"] = new("2", "6") } };
+        var middle = new MessageFormat { Name = "middle", IsStructure = true, Fields = [inner] };
+        var outer = new MessageField { Name = "outer", Kind = "Struct", Structure = "middle",
+            Ranges = new() { ["inner.byMessage"] = new("3", "8") } };
+        var message = new MessageFormat { Name = "m", Fields = [outer] };
+        var json = ProtocolDocument.Write([leaf, middle, message]);
+        Assert.Contains("\"version\": 12", json);
+        var loaded = ProtocolDocument.Parse(Format.Utf8.GetBytes(json));
+        var expanded = Assert.Single(ProtocolDocument.Resolve(loaded));
+        Assert.Equal(new[] { (1, 4), (2, 6), (3, 8), (0, 255) }, expanded.Fields.Select(field =>
+        {
+            var range = MessageCodec.NumericBounds(field);
+            return ((int)range.Min, (int)range.Max);
+        }));
+        var codec = new MessageCodec(expanded);
+        var good = new Dictionary<string, string> { ["outer.inner.locked"] = "1", ["outer.inner.byParent"] = "6", ["outer.inner.byMessage"] = "8", ["outer.inner.unlimited"] = "0" };
+        Assert.Equal(new byte[] { 1, 6, 8, 0 }, codec.Encode(good));
+        good["outer.inner.byMessage"] = "9";
+        Assert.Throws<InvalidDataException>(() => codec.Encode(good));
+        Assert.Throws<InvalidDataException>(() => codec.Read(new MemoryStream(new byte[] { 1, 7, 8, 0 }), datagram: true));
+        Assert.Null(leaf.Fields[1].MaxValue);
+        Assert.Null(leaf.Fields[2].MaxValue);
+
+        outer.Ranges["inner.byParent"] = new("3", "5");
+        Assert.Contains("指定済み", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([leaf, middle, message])).Message);
+        outer.Ranges.Remove("inner.byParent");
+        outer.Ranges["inner.locked"] = new("1", "4");
+        Assert.Contains("指定済み", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([leaf, middle, message])).Message);
+        outer.Ranges.Remove("inner.locked");
+        outer.Ranges["inner.absent"] = new("0", "1");
+        Assert.Contains("inner.absent", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([leaf, middle, message])).Message);
+        outer.Ranges.Remove("inner.absent");
+        outer.Ranges["inner.byMessage"] = new("3", "");
+        Assert.Contains("両方", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([leaf, middle, message])).Message);
+    }
+
+    [Fact]
+    public void ReferenceRangeCanBoundLengthAndAllOccurrencesOfRepeatedType()
+    {
+        var payload = new MessageFormat { Name = "payload", IsStructure = true, Fields =
+            [Number("length"), new() { Name = "bytes", Kind = "Hex", LengthFrom = "length" }] };
+        var list = new MessageFormat { Name = "list", IsStructure = true, Fields =
+            [new() { Name = "items", Kind = "Repeat", Count = 2, Structure = "payload" }] };
+        var body = new MessageField { Name = "body", Kind = "Struct", Structure = "list",
+            Ranges = new() { ["items[].length"] = new("1", "2") } };
+        var message = new MessageFormat { Name = "m", MaxWireBytes = 6, Fields = [body] };
+        var json = ProtocolDocument.Write([payload, list, message]);
+        Assert.Contains("items[].length", json);
+        var defs = ProtocolDocument.Parse(Format.Utf8.GetBytes(json));
+        var format = Assert.Single(ProtocolDocument.Resolve(defs));
+        Assert.Null(defs.Single(def => def.Name == "payload").Fields[0].MaxValue);
+        Assert.Equal(new long?[] { 2, 2 }, format.Fields.Where(f => f.LengthFrom is not null).Select(f => f.MaxBytes));
+        Assert.Equal(new long?[] { 1, 1 }, format.Fields.Where(f => f.LengthFrom is not null).Select(f => f.MinBytes));
+        var codec = new MessageCodec(format);
+        var values = new Dictionary<string, string> { ["body.items[0].bytes"] = "AABB", ["body.items[1].bytes"] = "CC" };
+        Assert.Equal(new byte[] { 2, 0xaa, 0xbb, 1, 0xcc }, codec.Encode(values));
+        values["body.items[1].bytes"] = "001122";
+        Assert.Throws<InvalidDataException>(() => codec.Encode(values));
+    }
+
     private static MessageFormat Header() => new()
     {
         Name = "header", IsStructure = true,

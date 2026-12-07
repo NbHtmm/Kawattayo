@@ -47,7 +47,7 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             var size = view._rows[2];
             Require(Equals((size.Kind.SelectedItem as Choice)?.Value, "UInt:Size") && size.ScopeLine.IsVisible && size.Auto.IsVisible && !size.Default.IsVisible &&
-                size.Header.IsChecked == true && !size.Header.IsEnabled && !view._rows[0].ScopeLine.IsVisible && view._rows[0].Default.IsVisible,
+                !view._rows[0].ScopeLine.IsVisible && view._rows[0].Default.IsVisible,
                 "メッセージサイズの行に数え方を出し、初期値の代わりに自動と示す");
             size.SizeScope.SelectedItem = size.SizeScope.Items.OfType<Choice>().Single(choice => choice.Value == "body");
             size.SizeUnit.SelectedItem = SizeUnits.Single(choice => choice.Value == "2");
@@ -239,7 +239,7 @@ internal sealed partial class MessageDefinitionView
             await Settle();
             view._rows[2].Kind.SelectedItem = Kinds.Single(kind => kind.Value == "UInt");
             await Settle();
-            Require(view._current!.Fields[2] is { Role: null, SizeBody: false, SizeUnit: 0, Kind: "UInt" } && !view._rows[2].ScopeLine.IsVisible && view._rows[2].Header.IsEnabled,
+            Require(view._current!.Fields[2] is { Role: null, SizeBody: false, SizeUnit: 0, Kind: "UInt" } && !view._rows[2].ScopeLine.IsVisible,
                 "種類を数値に戻すと、役割と数え方を外す");
             view.PressShortcut(Key.Z);
             await Settle();

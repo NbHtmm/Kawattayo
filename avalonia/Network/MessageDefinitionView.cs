@@ -252,11 +252,11 @@ internal sealed partial class MessageDefinitionView : UserControl
             ? new MessageFormat { Name = UniqueName("enum"), IsStructure = true, IsEnum = true,
                 Fields = [new() { Name = "Unknown", Bits = MessageCodec.MaxIntegerBits, Default = "0" }] }
             : structure
-            ? new MessageFormat { Name = UniqueName("common"), IsStructure = true, Fields = [new() { Name = "kind", Bits = 8, IsHeader = true }] }
+            ? new MessageFormat { Name = UniqueName("common"), IsStructure = true, Fields = [new() { Name = "kind", Bits = 8 }] }
             : new MessageFormat
             {
                 Name = UniqueName("message"),
-                Fields = [new() { Name = "type", Bits = 8, IsHeader = true }, new() { Name = "data", Kind = "Hex", Bytes = 4 }]
+                Fields = [new() { Name = "type", Bits = 8 }, new() { Name = "data", Kind = "Hex", Bytes = 4 }]
             };
         string? group = destinationGroup ?? (_current is null ? null : _groupOf.GetValueOrDefault(_current));
         _collapsed.Remove(group ?? Ungrouped);

@@ -93,16 +93,23 @@ internal static class MessageFieldLinks
     internal static void PruneValues(MessageField field, IReadOnlyDictionary<string, MessageFormat> definitions)
     {
         // 値がない、または中の項目が分からないときは、そのままにする（検証で知らせる）。
-        if (field.Values is not { Count: > 0 } values || InnerFields(field.Structure, definitions, out _) is not { } leaves)
+        if ((field.Values is not { Count: > 0 } && field.Ranges is not { Count: > 0 }) ||
+            InnerFields(field.Structure, definitions, out _) is not { } leaves)
         {
             return;
         }
-        var known = leaves.Select(leaf => leaf.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (string key in values.Keys.Where(key => !known.Contains(key)).ToArray())
+        if (field.Values is { } values)
         {
-            values.Remove(key);
+            var known = leaves.Select(leaf => leaf.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (string key in values.Keys.Where(key => !known.Contains(key)).ToArray()) values.Remove(key);
+            if (values.Count == 0) field.Values = null;
         }
-        field.Values = values.Count == 0 ? null : values;
+        if (field.Ranges is { } ranges)
+        {
+            var known = leaves.Where(leaf => leaf.Kind == "UInt").Select(leaf => FormatSchema.RangeKey(leaf.Name)).ToHashSet(StringComparer.Ordinal);
+            foreach (string key in ranges.Keys.Where(key => !known.Contains(key)).ToArray()) ranges.Remove(key);
+            if (ranges.Count == 0) field.Ranges = null;
+        }
     }
 
     /// @brief 共通型の項目名が変わった（next が null なら消えた）とき、その共通型を埋め込んでいる項目の「メッセージごとの値」を合わせる。
@@ -119,31 +126,26 @@ internal static class MessageFieldLinks
         bool changed = false;
         foreach (var field in all.SelectMany(item => item.Fields))
         {
-            // 値を持つ共通型の埋め込みだけが対象。
-            if (field.Kind != "Struct" || field.Values is not { Count: > 0 } values || string.IsNullOrEmpty(field.Structure))
-            {
-                continue;
-            }
-            foreach (string key in values.Keys.ToArray())
-            {
-                string? renamed = RenameKey(key, field.Structure, structure, previous, next, map, 0);
-                // 経路にその項目が出てこない値は、そのままにする。
-                if (renamed == key)
-                {
-                    continue;
-                }
-                string value = values[key];
-                values.Remove(key);
-                // 消えた項目の値は捨て、名前が変わった項目の値は新しい名前へ移す。
-                if (renamed is not null)
-                {
-                    values.TryAdd(renamed, value);
-                }
-                changed = true;
-            }
-            field.Values = values.Count == 0 ? null : values;
+            if (field.Kind is not ("Struct" or "Repeat") || string.IsNullOrEmpty(field.Structure)) continue;
+            field.Values = RenameKeys(field.Values, field.Structure);
+            field.Ranges = RenameKeys(field.Ranges, field.Structure);
         }
         return changed;
+
+        Dictionary<string, T>? RenameKeys<T>(Dictionary<string, T>? entries, string type)
+        {
+            if (entries is null) return null;
+            foreach (string key in entries.Keys.ToArray())
+            {
+                string? renamed = RenameKey(key, type, structure, previous, next, map, 0);
+                if (renamed == key) continue;
+                T value = entries[key];
+                entries.Remove(key);
+                if (renamed is not null) entries.TryAdd(renamed, value);
+                changed = true;
+            }
+            return entries.Count == 0 ? null : entries;
+        }
     }
 
     /// @brief 定義 type の中の項目を指す経路（「header.message_id」など）を、共通型の項目名の変更に合わせる。

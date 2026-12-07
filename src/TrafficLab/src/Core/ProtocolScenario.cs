@@ -45,6 +45,8 @@ public sealed class MessageField
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int SizeUnit { get; set; }
     // 共通型を埋め込む項目だけが持つ、このメッセージでの値。キーは共通型の中の項目名（入れ子は「.」区切り）。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, string> Values { get; set; }
+    // キーは共通型内の経路。繰り返しの索引は [] で表し、全要素に同じ値域を適用する。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, NumericRange> Ranges { get; set; }
     // 展開後の Size の項目だけが持つ。この番号以降の項目の大きさを数える。Size でなければ -1。
     [JsonIgnore] internal int SizeStart { get; set; } = -1;
     [JsonIgnore] internal (string Field, string EqualsValue)[] Conditions { get; set; } = [];
@@ -53,6 +55,9 @@ public sealed class MessageField
     // 展開後の回数項目だけが持つ。値の上限（繰り返しの最大回数）。
     [JsonIgnore] internal int RepeatLimit { get; set; }
 }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record NumericRange(string MinValue, string MaxValue);
 
 public sealed class MessageFormat
 {

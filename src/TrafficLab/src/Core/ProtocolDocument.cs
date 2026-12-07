@@ -14,7 +14,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 11, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
+    internal const int CurrentVersion = 12, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -81,6 +81,7 @@ internal sealed class ProtocolDocument
             // v9 では旧定義に混在する長さ参照も、参照先の数値項目にまとめて書く。
             var lengthUsers = format.Fields.Where(field => !string.IsNullOrEmpty(field.LengthFrom))
                 .ToDictionary(field => field.LengthFrom, StringComparer.Ordinal);
+            bool writeDefaultLengthBounds = exportVersion >= 9 && (!format.IsStructure || exportVersion < 12);
             return new ProtocolType { Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes,
                 Fields = format.Fields.Select(f => new ProtocolField {
                 Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = NumberElement(f) ? f.Bits : null,
@@ -91,9 +92,11 @@ internal sealed class ProtocolDocument
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
                 AlignmentBytes = f.AlignmentBytes,
                 TerminatorHex = f.TerminatorHex is null ? null : Convert.ToHexString(FormatSchema.Terminator(f)),
-                MinValue = f.MinValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var lower)
+                MinValue = f.MinValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var lower) &&
+                    (writeDefaultLengthBounds || lower.MinBytes.HasValue || lower.MaxBytes.HasValue)
                     ? (lower.MinBytes ?? 0).ToString(CultureInfo.InvariantCulture) : null),
-                MaxValue = f.MaxValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var upper)
+                MaxValue = f.MaxValue ?? (exportVersion >= 9 && lengthUsers.TryGetValue(f.Name, out var upper) &&
+                    (writeDefaultLengthBounds || upper.MinBytes.HasValue || upper.MaxBytes.HasValue)
                     ? (upper.MaxBytes ?? FormatSchema.LegacyMaxBytes(f)).ToString(CultureInfo.InvariantCulture) : null),
                 MinBytes = (f.TerminatorHex is not null || exportVersion == 8 && !string.IsNullOrEmpty(f.LengthFrom)) ? f.MinBytes ?? 0 : null,
                 MaxBytes = f.TerminatorHex is not null ? f.MaxBytes : exportVersion >= 9 || string.IsNullOrEmpty(f.LengthFrom) ? null :
@@ -106,6 +109,7 @@ internal sealed class ProtocolDocument
                 Role = f.Role switch { "ProtocolId" => "protocolId", "MessageId" => "messageId", "Size" => "size", _ => null },
                 SizeScope = f.Role == "Size" && f.SizeBody ? "body" : null,
                 SizeUnit = f.Role == "Size" && f.SizeUnit > 1 ? f.SizeUnit : null,
+                Ranges = f.Ranges is { Count: > 0 } ? new(f.Ranges, StringComparer.Ordinal) : null,
                 Values = f.Kind == "Struct" && f.Values is { Count: > 0 } ? new(f.Values, StringComparer.Ordinal) : null,
                 When = string.IsNullOrEmpty(f.WhenField) ? null : new ProtocolCondition { Field = f.WhenField, EqualsValue = f.WhenEquals }
                 }).ToList()
@@ -167,6 +171,9 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
+        if (items.Any(item => item.Fields.Any(field => field.Ranges is { Count: > 0 } ||
+            item.IsStructure && field.LengthFrom is { } source &&
+            item.Fields.Any(candidate => candidate.Name == source && !MessageCodec.HasNumericRange(candidate))))) return 12;
         if (items.Any(item => item.Fields.Any(field => field.Identify))) return 11;
         if (items.Any(item => item.IsEnum || item.Fields.Any(field => field.EnumType is not null))) return 10;
         if (items.Any(item => item.Fields.Any(MessageCodec.HasNumericRange))) return 9;
@@ -241,6 +248,8 @@ internal sealed class ProtocolDocument
             if (invalid || (field.When != null && (string.IsNullOrWhiteSpace(field.When.Field) ||
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
+            if (field.Ranges is not null && (version < 12 || field.Kind is not ("struct" or "repeat") || field.Type is null))
+                throw new InvalidDataException($"「{type.Name}.{field.Name}」の参照先の値域（ranges）は v12 以降の共通型参照だけに指定できます。");
             if (field.Identify && (version < 11 || field.Kind != "uint"))
                 throw new InvalidDataException("識別に使う項目は v11 以降の数値項目に指定してください。");
             bool variable = field.Kind is "hex" or "text" && (field.LengthFrom is not null || field.TerminatorHex is not null);
@@ -253,7 +262,8 @@ internal sealed class ProtocolDocument
                 if (field.MinBytes.HasValue || field.MaxBytes.HasValue)
                     throw new InvalidDataException($"「{type.Name}.{field.Name}」の値域は参照先の数値項目に指定してください。");
                 var parent = result.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
-                if (string.IsNullOrWhiteSpace(parent?.MinValue) || string.IsNullOrWhiteSpace(parent.MaxValue))
+                if (!(version >= 12 && isStructure && parent is not null && !MessageCodec.HasNumericRange(parent)) &&
+                    (string.IsNullOrWhiteSpace(parent?.MinValue) || string.IsNullOrWhiteSpace(parent.MaxValue)))
                     throw new InvalidDataException($"長さ項目「{field.LengthFrom}」の最小値と最大値は必須です。");
             }
             bool legacyOrTerminated = version < 9 || field.TerminatorHex is not null;
@@ -282,6 +292,7 @@ internal sealed class ProtocolDocument
                 Count = field.Count ?? 0, CountFrom = field.CountFrom, MaxCount = field.MaxCount ?? 0, Default = field.Default,
                 Role = field.Role switch { "protocolId" => "ProtocolId", "messageId" => "MessageId", "size" => "Size", _ => null },
                 SizeBody = field.SizeScope == "body", SizeUnit = field.SizeUnit is > 1 ? field.SizeUnit.Value : 0,
+                Ranges = field.Ranges is { Count: > 0 } ? new(field.Ranges, StringComparer.Ordinal) : null,
                 Values = field.Values is { Count: > 0 } ? new(field.Values, StringComparer.Ordinal) : null
             });
         }
@@ -363,6 +374,7 @@ internal sealed class ProtocolField
     public string SizeScope { get; set; }
     public int? SizeUnit { get; set; }
     public Dictionary<string, string> Values { get; set; }
+    public Dictionary<string, NumericRange> Ranges { get; set; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

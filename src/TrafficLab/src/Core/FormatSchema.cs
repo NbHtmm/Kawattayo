@@ -29,6 +29,9 @@ internal sealed class FormatSchema
         }
     }
 
+    internal static string RangeKey(string path) => path.Contains('[')
+        ? System.Text.RegularExpressions.Regex.Replace(path, @"\[\d+\]", "[]") : path;
+
     internal ExpandedFormat Expand(MessageFormat format)
     {
         ProtocolNames.Validate(format.Names, format.Name);
@@ -46,7 +49,49 @@ internal sealed class FormatSchema
         // 埋め込み先で決めた値。キーは展開後の項目名。外側の定義で決めた値を優先する。
         var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
         var usedOverrides = new HashSet<string>(StringComparer.Ordinal);
+        var rangeScopes = new List<(string Prefix, Dictionary<string, NumericRange> Ranges, HashSet<string> Used)>();
         int visited = 0;
+
+        void WalkNested(MessageField reference, MessageFormat nested, string prefix, int row, int depth,
+            (string Field, string EqualsValue)[] conditions, bool header, (string Field, int Index)[] repeats)
+        {
+            if (reference.Ranges is not { Count: > 0 } ranges)
+            {
+                Walk(nested, prefix, row, depth, conditions, header, repeats);
+                return;
+            }
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            rangeScopes.Add((prefix, ranges, used));
+            Walk(nested, prefix, row, depth, conditions, header, repeats);
+            rangeScopes.RemoveAt(rangeScopes.Count - 1);
+            if (ranges.Keys.FirstOrDefault(key => !used.Contains(key)) is { } unused)
+                throw new InvalidDataException($"値域「{prefix}{unused}」に対応する数値項目が共通型にありません。");
+        }
+
+        MessageField ApplyRange(MessageField field, string path, IReadOnlyDictionary<string, BigInteger> members)
+        {
+            var resultField = members is null ? field : BoundEnumField(field, members);
+            if (rangeScopes.Count == 0 || field.Kind != "UInt") return resultField;
+            NumericRange selected = null;
+            foreach (var scope in rangeScopes)
+            {
+                string key = RangeKey(path[scope.Prefix.Length..]);
+                if (!scope.Ranges.TryGetValue(key, out var range)) continue;
+                if (selected is not null || MessageCodec.HasNumericRange(field))
+                    throw new InvalidDataException($"「{path}」の値域は下位の定義で指定済みです。上位の指定を削除してください。");
+                if (string.IsNullOrWhiteSpace(range?.MinValue) || string.IsNullOrWhiteSpace(range.MaxValue))
+                    throw new InvalidDataException($"「{path}」の値域には最小値と最大値を両方指定してください。");
+                selected = range;
+                scope.Used.Add(key);
+            }
+            if (selected is null) return resultField;
+            // この参照だけの値域。元の共通型は変更しない。
+            resultField = BoundEnumField(field, members);
+            resultField.MinValue = selected.MinValue;
+            resultField.MaxValue = selected.MaxValue;
+            _ = MessageCodec.NumericBounds(resultField);
+            return resultField;
+        }
         void Walk(MessageFormat definition, string prefix, int rootIndex, int depth,
             (string Field, string EqualsValue)[] inherited, bool inheritedHeader, (string Field, int Index)[] repeats)
         {
@@ -97,6 +142,9 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"「{path}」の役割は数値の項目だけに指定できます。");
                 if (field.Role != "Size" && (field.SizeBody || field.SizeUnit != 0))
                     throw new InvalidDataException($"「{path}」の数え方はメッセージサイズの項目だけに指定できます。");
+                if (field.Ranges != null && (field.Kind is not ("Struct" or "Repeat") ||
+                    string.IsNullOrEmpty(field.Structure) || field.Ranges.Count > MaxLeaves))
+                    throw new InvalidDataException($"「{path}」の参照先の値域は共通型を埋め込む項目だけに指定できます。");
                 if (field.Values != null && field.Kind != "Struct")
                     throw new InvalidDataException($"「{path}」のメッセージごとの値は共通型を埋め込む項目だけに指定できます。");
                 bool variable = !string.IsNullOrEmpty(field.LengthFrom);
@@ -118,7 +166,7 @@ internal sealed class FormatSchema
                                 throw new InvalidDataException($"「{path}」のメッセージごとの値を確認してください。");
                             overrides.TryAdd(path + "." + key, value);
                         }
-                    Walk(Nested(field, path), path + ".", row, depth + 1, conditions, header, repeats);
+                    WalkNested(field, Nested(field, path), path + ".", row, depth + 1, conditions, header, repeats);
                     continue;
                 }
                 if (field.Kind == "Repeat")
@@ -152,7 +200,7 @@ internal sealed class FormatSchema
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
                 // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
-                var inputField = members is null ? field : BoundEnumField(field, members);
+                var inputField = ApplyRange(field, path, members);
                 if (field.Kind == "UInt" && !size) prior.Add(field.Name, inputField);
                 string initial = CheckDefault(inputField, path, maxBytes, minBytes);
                 // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
@@ -162,7 +210,7 @@ internal sealed class FormatSchema
                     usedOverrides.Add(path);
                     initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
                         Bytes = field.Bytes, LengthFrom = field.LengthFrom, TerminatorHex = field.TerminatorHex,
-                        MinBytes = minBytes, MinValue = field.MinValue, MaxValue = field.MaxValue,
+                        MinBytes = minBytes, MinValue = inputField.MinValue, MaxValue = inputField.MaxValue,
                         EnumValues = members, Default = given }, path, maxBytes, minBytes);
                 }
                 if (members is not null && initial is not null)
@@ -171,7 +219,7 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"識別に使用する項目「{path}」の固定値を入力してください。");
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
                     LengthFrom = variable ? prefix + field.LengthFrom : null, MinBytes = minBytes,
-                    MinValue = field.MinValue, MaxValue = field.MaxValue, EnumType = field.EnumType, EnumValues = members,
+                    MinValue = inputField.MinValue, MaxValue = inputField.MaxValue, EnumType = field.EnumType, EnumValues = members,
                     MaxBytes = maxBytes, TerminatorHex = field.TerminatorHex, AlignmentBytes = field.AlignmentBytes,
                     LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
@@ -226,11 +274,17 @@ internal sealed class FormatSchema
                 (string Field, int Index)[] itemRepeats = counted ? [.. repeats, (countPath, index)] : repeats;
                 if (embedded)
                 {
-                    Walk(nested, item + ".", row, depth + 1, conditions, header, itemRepeats);
+                    WalkNested(field, nested, item + ".", row, depth + 1, conditions, header, itemRepeats);
                     continue;
                 }
-                AddLeaf(new MessageField { Name = item, Kind = "UInt", Bits = field.Bits, LittleEndian = field.LittleEndian,
-                    Conditions = conditions, Repeats = itemRepeats, Names = field.Names, IsHeader = header }, row);
+                var element = ApplyRange(new MessageField { Name = item, Kind = "UInt", Bits = field.Bits, LittleEndian = field.LittleEndian,
+                    Conditions = conditions, Repeats = itemRepeats, Names = field.Names, IsHeader = header }, item, null);
+                element.Conditions = conditions;
+                element.Repeats = itemRepeats;
+                element.Names = field.Names;
+                element.IsHeader = header;
+                element.LittleEndian = field.LittleEndian;
+                AddLeaf(element, row);
             }
         }
 
@@ -273,7 +327,7 @@ internal sealed class FormatSchema
         foreach (var member in type.Fields)
         {
             if (member is null || member.Kind != "UInt" || !IsEnumMemberName(member.Name) ||
-                member.EnumType is not null || member.IsHeader || member.LittleEndian || member.Bytes != 0 ||
+                member.EnumType is not null || member.Ranges is not null || member.IsHeader || member.LittleEndian || member.Bytes != 0 ||
                 member.AlignmentBytes.HasValue || member.TerminatorHex is not null || member.MinBytes.HasValue || member.MaxBytes.HasValue ||
                 member.LengthFrom is { Length: > 0 } || member.Structure is { Length: > 0 } ||
                 member.WhenField is { Length: > 0 } || member.WhenEquals is { Length: > 0 } || member.CountFrom is { Length: > 0 } ||
@@ -323,7 +377,7 @@ internal sealed class FormatSchema
             var bounds = MessageCodec.NumericBounds(length);
             if (bounds.Min > Format.MaxConfiguredMessageBytes)
                 throw new InvalidDataException($"長さ項目「{length.Name}」の最小値が扱える最大バイト数を超えています。");
-            return (long)System.Numerics.BigInteger.Min(bounds.Max, Format.MaxConfiguredMessageBytes);
+            return (long)BigInteger.Min(bounds.Max, Format.MaxConfiguredMessageBytes);
         }
         if (length is null && !field.MaxBytes.HasValue)
             throw new InvalidDataException($"終端付き項目「{path}」には最大バイト数が必要です。");
