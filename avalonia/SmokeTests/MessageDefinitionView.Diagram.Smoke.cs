@@ -74,7 +74,7 @@ internal sealed partial class MessageDefinitionView
                 new Point(DiagramGutter + end.Bit * view._cell + 2, view._diagramTops[end.Row] + DiagramRowHeight / 2));
             await Settle();
             Require(fields.Count == 5 && fields[3] is { Name: "data2_len", Bits: 16 } && fields[4] is { Name: "data2", Kind: "Hex", LengthFrom: "data2_len" } &&
-                view._inline is not null, "部品のドラッグで長さ付きのバイト列を追加する");
+                view._inline is not null, $"部品のドラッグで長さ付きのバイト列を追加する（{string.Join(", ", fields.Select(f => f.Name + ":" + f.LengthFrom))}／図の挿入位置 {end.Index}／編集中 {view._inline is not null}）");
             view.PressKey(view._inline!, Key.Escape);
             await Settle();
             Require(view._inline is null && fields[4].Name == "data2" && view._diagramTotal.Text!.StartsWith("先頭の固定部分 10 バイト", StringComparison.Ordinal),

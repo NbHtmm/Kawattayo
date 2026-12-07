@@ -35,7 +35,11 @@ internal static class PortableCodecGenerator
             Add(zip, "c/protocol_codec.c", Template("protocol_codec.c").Replace("@FORMAT_TABLE@", CTable(messages)));
             Add(zip, "c/build-windows.cmd", Template("build-windows.cmd").Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Add(zip, "python/protocol_codec.py", Template("protocol_codec.py")
-                .Replace("@MAX_DATA@", Format.Num(Format.MaxMessageBytes)).Replace("@FORMAT_TABLE@", PythonTable(messages)).Replace("@LIMIT_TABLE@", PythonLimits(messages))
+                .Replace("@MAX_DATA@", Format.Num(Format.MaxMessageBytes)).Replace("@FORMAT_TABLE@", PythonTable(messages))
+                .Replace("@LIMIT_TABLE@", PythonLimits(messages))
+                .Replace("@FIELD_LIMIT_TABLE@", PythonFieldLimits(messages))
+                .Replace("@WIRE_LIMIT_TABLE@", "{" + string.Join(", ", messages.Select(message =>
+                    $"{PyName(message.Name)}: {Format.Num(RuntimeLimit(message.MaxWireBytes))}")) + "}")
                 + names.Python());
             Add(zip, "csharp/ProtocolCodec.g.cs", CodecSourceGenerator.Emit(messages, names));
             Add(zip, "protocol.tlproto.json", ProtocolDocument.Write(definitions));
@@ -122,6 +126,9 @@ internal static class PortableCodecGenerator
         for (int i = 0; i < items.Length; i++)
         {
             var fields = items[i].Fields;
+            var indices = fields.Select((field, index) => (field, index)).ToDictionary(x => x.field.Name, x => x.index, StringComparer.Ordinal);
+            var targets = fields.Select((field, index) => (field, index)).Where(x => x.field.LengthFrom is not null)
+                .ToDictionary(x => x.field.LengthFrom, x => x.index, StringComparer.Ordinal);
             for (int j = 0; j < fields.Count; j++)
             {
                 var conditions = Comparisons(fields[j]);
@@ -129,7 +136,7 @@ internal static class PortableCodecGenerator
                 code.AppendLine($"static const tl_condition conditions_{i}_{j}[] = {{");
                 foreach (var (key, value, greater) in conditions)
                 {
-                    int index = fields.FindIndex(f => f.Name == key);
+                    int index = indices[key];
                     byte[] digits = BigInteger.Parse(value, CultureInfo.InvariantCulture).ToByteArray(isUnsigned: true);
                     string literal = string.Concat(digits.Select(b => "\\" + Convert.ToString(b, 8).PadLeft(3, '0')));
                     code.AppendLine($"    {{ {index}, {{ (const uint8_t *)\"{literal}\", {digits.Length} }}, {(greater ? 1 : 0)} }},");
@@ -140,17 +147,17 @@ internal static class PortableCodecGenerator
             for (int j = 0; j < fields.Count; j++)
             {
                 var f = fields[j];
-                int source = fields.FindIndex(p => f.LengthFrom != null && p.Name == f.LengthFrom);
-                int target = fields.FindIndex(p => p.LengthFrom == f.Name);
+                int source = f.LengthFrom is null ? -1 : indices[f.LengthFrom];
+                int target = targets.GetValueOrDefault(f.Name, -1);
                 code.AppendLine($"    {{ {CName(f.Name)}, TL_{f.Kind.ToUpperInvariant()}, {Format.Num(Width(f))}, " +
                     $"{Format.Num(source)}, {Format.Num(target)}, {(f.LittleEndian ? 1 : 0)}, " +
-                    $"{(Comparisons(f).Length == 0 ? "NULL" : $"conditions_{i}_{j}")}, {Comparisons(f).Length}, {Format.Num(f.RepeatLimit)} }},");
+                    $"{(Comparisons(f).Length == 0 ? "NULL" : $"conditions_{i}_{j}")}, {Comparisons(f).Length}, {Format.Num(f.RepeatLimit)}, {Format.Num(RuntimeLimit(f.MaxBytes))} }},");
             }
             code.AppendLine("};");
         }
         code.AppendLine("static const tl_format_info formats[] = {");
         for (int i = 0; i < items.Length; i++)
-            code.AppendLine($"    {{ {CName(items[i].Name)}, fields_{Format.Num(i)}, TL_FIELDS_{Format.Num(i)}_COUNT }},");
+            code.AppendLine($"    {{ {CName(items[i].Name)}, fields_{Format.Num(i)}, TL_FIELDS_{Format.Num(i)}_COUNT, {Format.Num(RuntimeLimit(items[i].MaxWireBytes))} }},");
         return code.AppendLine("};").ToString();
     }
 
@@ -166,17 +173,33 @@ internal static class PortableCodecGenerator
         return code.Append('}').ToString();
     }
 
+    private static int RuntimeLimit(long? bytes) => (int)Math.Min(bytes ?? Format.MaxMessageBytes, Format.MaxMessageBytes);
+
+    // Kept separate from fields() to preserve the public ordered field tuple layout.
+    private static string PythonFieldLimits(MessageFormat[] items)
+    {
+        var code = new StringBuilder("{");
+        foreach (var format in items)
+        {
+            var limits = format.Fields.Where(field => field.MaxBytes.HasValue)
+                .Select(field => $"{PyName(field.Name)}: {Format.Num(RuntimeLimit(field.MaxBytes))}");
+            code.Append($"{PyName(format.Name)}: {{{string.Join(", ", limits)}}}, ");
+        }
+        return code.Append('}').ToString();
+    }
+
     private static string PythonTable(MessageFormat[] items)
     {
         var code = new StringBuilder("{\n");
         foreach (var format in items)
         {
             code.AppendLine($"    {PyName(format.Name)}: (");
+            var lengthTargets = format.Fields.Where(field => field.LengthFrom is not null)
+                .ToDictionary(field => field.LengthFrom, field => field.Name, StringComparer.Ordinal);
             foreach (var field in format.Fields)
             {
                 string predecessor = field.LengthFrom == null ? "None" : PyName(field.LengthFrom);
-                var dependent = format.Fields.Find(p => p.LengthFrom == field.Name);
-                string target = dependent == null ? "None" : PyName(dependent.Name);
+                string target = lengthTargets.TryGetValue(field.Name, out string dependent) ? PyName(dependent) : "None";
                 string conditions = string.Concat(Comparisons(field).Select(c => $"({PyName(c.Field)}, {c.Value}, {(c.Greater ? "True" : "False")}), "));
                 code.AppendLine($"        ({PyName(field.Name)}, {PyName(field.Kind)}, {Format.Num(Width(field))}, " +
                     $"{predecessor}, {target}, {(field.LittleEndian ? "True" : "False")}, ({conditions.TrimEnd()})),");

@@ -32,6 +32,7 @@ internal sealed partial class MessageDefinitionView
             Structure.MinWidth = 200 * scale;
             CountMode.MinWidth = 130 * scale;
             Count.Width = 64 * scale;
+            MaxByteCount.Width = 126 * scale;
             SizeScope.MinWidth = 150 * scale;
             SizeUnit.MinWidth = 118 * scale;
             SizeLine = Line(ElementLabel, Element, Length, Size, Unit, Structure);
@@ -40,9 +41,10 @@ internal sealed partial class MessageDefinitionView
             ElementLabel.Width = countLabel.Width = 44 * scale;
             CountLine = Line(countLabel, CountMode, Count, CountUnit);
             ScopeLine = Line(Label("範囲"), SizeScope, SizeUnit);
-            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine, CountLine, ScopeLine } };
+            MaxByteLine = Line(Label("最大"), MaxByteCount, Label("バイト"));
+            SizePanel = new StackPanel { Spacing = 3, Children = { SizeLine, CountLine, ScopeLine, MaxByteLine } };
             DefaultCell = new Panel { Children = { Default, Auto, Inner } };
-            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, SizeScope, SizeUnit, Default, Little, Header];
+            Cells = [Name, Japanese, English, Kind, Element, Length, Size, Structure, CountMode, Count, MaxByteCount, SizeScope, SizeUnit, Default, Little, Header];
         }
 
         internal MessageField Field { get; }
@@ -61,6 +63,7 @@ internal sealed partial class MessageDefinitionView
         internal ComboBox CountMode { get; } = new();
         // 桁数で切り詰めず、固定回数・最大回数とも定義全体の検証で範囲を確認する。
         internal TextBox Count { get; } = new();
+        internal TextBox MaxByteCount { get; } = new() { PlaceholderText = "必須" };
         internal TextBlock CountUnit { get; } = new() { VerticalAlignment = VerticalAlignment.Center };
         internal ComboBox SizeScope { get; } = new();
         internal ComboBox SizeUnit { get; } = new() { ItemsSource = SizeUnits };
@@ -73,6 +76,7 @@ internal sealed partial class MessageDefinitionView
         internal StackPanel SizeLine { get; }
         internal StackPanel CountLine { get; }
         internal StackPanel ScopeLine { get; }
+        internal StackPanel MaxByteLine { get; }
         internal StackPanel SizePanel { get; }
         internal Panel DefaultCell { get; }
         // 埋め込んだ共通型の中の項目と、メッセージごとの値。
@@ -182,6 +186,8 @@ internal sealed partial class MessageDefinitionView
 
     private readonly TextBlock _kindLabel = new() { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBox _name = new() { MaxLength = 40, PlaceholderText = "例: status_request" };
+    private readonly TextBox _maxWireBytes = new() { PlaceholderText = "空欄：1 MiB", Width = 162, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly TextBlock _maxWireLabel = Label("上限（バイト）");
     private readonly TextBox _japanese = new() { MaxLength = 120, PlaceholderText = "例: 状態要求" };
     private readonly TextBox _english = new() { MaxLength = 120, PlaceholderText = "例: Status request" };
     private readonly TextBox _description = new() { MaxLength = 500, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, PlaceholderText = "任意（用途や送るタイミングなど）" };
@@ -195,6 +201,25 @@ internal sealed partial class MessageDefinitionView
     private readonly Button _popOut = new() { Content = "別ウィンドウで開く", Padding = new Thickness(8, 2), HorizontalAlignment = HorizontalAlignment.Right };
     private string _nameBeforeEdit = "";
     private bool _rebuildingFields, _rebuildPending;
+
+    private static long? ParseWireLimit(string? input)
+    {
+        string text = input?.Trim() ?? "";
+        if (text.Length == 0) return null;
+        long factor = 1;
+        foreach (var (suffix, multiplier) in new (string, long)[]
+        {
+            ("GiB", 1024L * 1024 * 1024), ("MiB", 1024L * 1024), ("KiB", 1024L), ("B", 1L)
+        })
+        {
+            if (!text.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+            text = text[..^suffix.Length].TrimEnd();
+            factor = multiplier;
+            break;
+        }
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long size) &&
+            size >= 1 && size <= Format.MaxConfiguredMessageBytes / factor ? size * factor : 0;
+    }
 
     private Control BuildEditor()
     {
@@ -210,6 +235,14 @@ internal sealed partial class MessageDefinitionView
         };
         AutomationProperties.SetAutomationId(_name, "MessageDefinitionName");
         AutomationProperties.SetAutomationId(_japanese, "MessageDefinitionJapanese");
+        AutomationProperties.SetAutomationId(_maxWireBytes, "MessageDefinitionMaxWireBytes");
+        AutomationProperties.SetName(_maxWireBytes, "最大メッセージサイズ（バイト）");
+        ToolTip.SetTip(_maxWireBytes, "ヘッダを含む通信データの上限です。1 バイト～16 GiB。「16 GiB」のように単位付きでも入力できます（空欄は 1 MiB）。一括変換や UDP の上限とは別です。");
+        _maxWireBytes.TextChanged += (_, _) => OnDefinitionEdited(() =>
+        {
+            if (_current!.IsStructure) return;
+            _current.MaxWireBytes = ParseWireLimit(_maxWireBytes.Text);
+        });
         AutomationProperties.SetAutomationId(_english, "MessageDefinitionEnglish");
         AutomationProperties.SetAutomationId(_hex, "MessageDefinitionPreview");
         AutomationProperties.SetAutomationId(_fieldRows, "MessageDefinitionFields");
@@ -248,6 +281,8 @@ internal sealed partial class MessageDefinitionView
         Place(basics, translate, 2, 4);
         Place(basics, Label("説明"), 3, 0);
         Place(basics, _description, 3, 1, span: 4);
+        Place(basics, _maxWireLabel, 4, 0);
+        Place(basics, _maxWireBytes, 4, 1, span: 4);
 
         var addField = Command("＋項目を末尾に追加", "MessageDefinitionAddField", AddField, "末尾に項目を追加します。途中に入れるときは各行の「⋯」から挿入します。");
         var addPadding = Command("＋予備を入れてバイト境界にそろえる", "MessageDefinitionAddPadding", () => AddPadding(8),
@@ -449,6 +484,8 @@ internal sealed partial class MessageDefinitionView
             _japanese.Text = format.Names?.Japanese ?? "";
             _english.Text = format.Names?.English ?? "";
             _description.Text = format.Names?.Description ?? "";
+            _maxWireBytes.IsVisible = _maxWireLabel.IsVisible = !format.IsStructure;
+            _maxWireBytes.Text = format.MaxWireBytes?.ToString(CultureInfo.InvariantCulture) ?? "";
         }
         finally
         {
@@ -857,7 +894,7 @@ internal sealed partial class MessageDefinitionView
             + "メッセージサイズ：メッセージの大きさを表す数値です。送信時に自動で入ります。");
         ToolTip.SetTip(row.Little, "数値を下位バイトから送ります（リトルエンディアン）。");
         ToolTip.SetTip(row.Default, "お試し入力や送信で値を指定しないときの値。数値は10進か 0x 付き16進、バイト列は16進、文字列はそのまま入力します。");
-        ToolTip.SetTip(row.Count, $"固定回数、または回数を表す数値項目を選んだときは最大回数（1～{FormatSchema.MaxRepeat}）です。");
+        ToolTip.SetTip(row.Count, $"固定回数は最大 {FormatSchema.MaxFixedRepeat:N0}、数値項目から指定する場合の最大回数は {FormatSchema.MaxRepeat:N0} です。");
         ToolTip.SetTip(row.Auto, "メッセージサイズは、送信時に実際の大きさから自動で入ります。受信したときは、実際の大きさと合うかを確かめます。");
         string sizeTip = "メッセージサイズに数える範囲と単位です。「ヘッダを含む全体」は先頭から末尾までを数えます。"
             + "もう一方は、ヘッダ（この項目を含む共通型。共通型に入れていなければこの項目まで）を除いた後ろだけを数えます。\n"
@@ -868,6 +905,9 @@ internal sealed partial class MessageDefinitionView
         Required(row.Name);
         Required(row.Size);
         Required(row.Count);
+        Required(row.MaxByteCount);
+        AutomationProperties.SetName(row.MaxByteCount, "可変長項目の最大バイト数");
+        ToolTip.SetTip(row.MaxByteCount, $"可変長の項目に入るバイト数の上限です。長さ項目で表せる値の範囲で、1～{Format.MaxConfiguredMessageBytes:N0} バイトを設定してください。");
         Required(row.Structure);
 
         row.Name.GotFocus += (_, _) => row.NameBeforeEdit = field.Name;
@@ -895,12 +935,22 @@ internal sealed partial class MessageDefinitionView
             if (field.LengthFrom is not null)
             {
                 field.Bytes = 0;
+                // 固定長から切り替えたときは長さ欄で表せる範囲の初期値を表示する。
+                var length = _current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
+                field.MaxBytes ??= length is null ? 0 : FormatSchema.LegacyMaxBytes(length);
             }
-            else if (field.Bytes == 0)
+            else
             {
-                field.Bytes = 4;
+                field.MaxBytes = null;
+                if (field.Bytes == 0) field.Bytes = 4;
             }
             UpdateRowVisibility(row);
+        });
+        row.MaxByteCount.TextChanged += (_, _) => OnFieldEdited(row, () =>
+        {
+            if (field.LengthFrom is not null)
+                field.MaxBytes = long.TryParse(row.MaxByteCount.Text?.Trim(), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out long value) ? value : 0;
         });
         row.Structure.SelectionChanged += (_, _) => OnFieldEdited(row, () =>
         {
@@ -1177,8 +1227,9 @@ internal sealed partial class MessageDefinitionView
         field.Kind = kind;
         field.Role = role;
         field.Bits = kind is "UInt" or "Repeat" ? Math.Max(field.Bits, 1) : 8;
-        field.Bytes = kind is "Hex" or "Text" ? (field.Bytes > 0 ? field.Bytes : 4) : 0;
         field.LengthFrom = kind is "Hex" or "Text" ? field.LengthFrom : null;
+        field.MaxBytes = field.LengthFrom is not null ? field.MaxBytes : null;
+        field.Bytes = kind is "Hex" or "Text" && field.LengthFrom is null ? (field.Bytes > 0 ? field.Bytes : 4) : 0;
         field.LittleEndian = kind is "UInt" or "Repeat" && field.LittleEndian;
         field.Structure = kind == "Struct"
             ? field.Structure ?? _definitions.FirstOrDefault(item => item.IsStructure && !ReferenceEquals(item, _current))?.Name
@@ -1353,6 +1404,14 @@ internal sealed partial class MessageDefinitionView
         row.Structure.IsVisible = field.Kind == "Struct";
         row.CountLine.IsVisible = repeat;
         row.ScopeLine.IsVisible = size;
+        row.MaxByteLine.IsVisible = bytes && field.LengthFrom is not null;
+        if (row.MaxByteLine.IsVisible)
+        {
+            // 旧定義・既存の部品の初期値は、長さ欄に入る上限で表示する。
+            var length = _current?.Fields.FirstOrDefault(item => item.Name == field.LengthFrom);
+            long? max = field.MaxBytes ?? (length is null ? null : FormatSchema.LegacyMaxBytes(length));
+            row.MaxByteCount.Text = max is > 0 ? max.Value.ToString(CultureInfo.InvariantCulture) : "";
+        }
         row.Count.Text = Math.Max(field.Count, field.MaxCount).ToString(CultureInfo.InvariantCulture);
         // メッセージサイズは自動で入るため初期値を出さず、共通型は中の項目ごとの値を開くボタンを出す。
         row.Default.IsVisible = field.Kind is "UInt" or "Hex" or "Text" && !size;

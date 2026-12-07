@@ -17,6 +17,7 @@ internal sealed class FormatDesigner : UserControl
     private readonly FormatPreviewPanel preview = new();
     private readonly TranslationReview translationReview = new();
     private readonly Dictionary<string, ProtocolNames> typeNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> wireLimits = new(StringComparer.Ordinal);
     private readonly bool readOnly;
     private readonly RowStyle previewHeight = new(SizeType.Absolute, 156);
     private bool updating;
@@ -166,7 +167,11 @@ internal sealed class FormatDesigner : UserControl
         fields.UserDeletedRow += (_, e) => {
             if (e.Row.Cells[NameColumn].Tag is string id) translationReview.Invalidate(id);
             string format = Cell(e.Row, FormatColumn).Trim();
-            if (format.Length > 0 && !RowsFor(format).Any()) translationReview.Invalidate(TypeReviewKey(format));
+            if (format.Length > 0 && !RowsFor(format).Any())
+            {
+                translationReview.Invalidate(TypeReviewKey(format));
+                wireLimits.Remove(format);
+            }
             RefreshReviewStatus();
             RefreshPreview();
         };
@@ -193,7 +198,8 @@ internal sealed class FormatDesigner : UserControl
         throw new InvalidDataException($"{row.Index + 1} 行目の「{row.Cells[column].OwningColumn.HeaderText}」には整数を指定してください。");
     }
 
-    // この表に列のない値（繰り返しの回数・初期値）は、読み込んだ項目から引き継ぐ。編集はメッセージ定義の画面で行う。
+    // この表に列のない値（繰り返しの回数・初期値・可変長上限）は読み込み時の値を引き継ぐ。
+    // 編集はメッセージ定義の画面で行う。
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridViewRow, MessageField> loadedFields = new();
 
     private static MessageField ReadField(DataGridViewRow row)
@@ -202,6 +208,8 @@ internal sealed class FormatDesigner : UserControl
         if (loadedFields.TryGetValue(row, out var loaded))
         {
             field.Default = loaded.Default;
+            if (field.Kind is "Hex" or "Text" && !string.IsNullOrEmpty(field.LengthFrom))
+                field.MaxBytes = loaded.MaxBytes;
             if (field.Kind == "Repeat") { field.Count = loaded.Count; field.CountFrom = loaded.CountFrom; field.MaxCount = loaded.MaxCount; }
         }
         return field;
@@ -231,8 +239,13 @@ internal sealed class FormatDesigner : UserControl
 
     private List<MessageFormat> ReadDefinitions() => DataRows()
         .GroupBy(r => Cell(r, FormatColumn).Trim(), StringComparer.Ordinal)
-        .Select(group => new MessageFormat { Name = group.Key, Names = typeNames.GetValueOrDefault(group.Key), Fields = group.Select(ReadField).ToList(),
-            IsStructure = group.Any(r => r.Cells[SharedColumn].Value is true) }).ToList();
+        .Select(group =>
+        {
+            bool shared = group.Any(row => row.Cells[SharedColumn].Value is true);
+            return new MessageFormat { Name = group.Key, Names = typeNames.GetValueOrDefault(group.Key),
+                Fields = group.Select(ReadField).ToList(), IsStructure = shared,
+                MaxWireBytes = !shared && wireLimits.TryGetValue(group.Key, out long max) ? max : null };
+        }).ToList();
 
     private void UpdateSharedType(DataGridViewRow row)
     {
@@ -253,9 +266,11 @@ internal sealed class FormatDesigner : UserControl
             translationReview.Reset();
             fields.Rows.Clear();
             typeNames.Clear();
+            wireLimits.Clear();
             foreach (var format in formats)
             {
                 if (format.Names != null) typeNames[format.Name] = format.Names;
+                if (format.MaxWireBytes.HasValue) wireLimits[format.Name] = format.MaxWireBytes.Value;
                 foreach (var field in format.Fields)
                 {
                     int index = fields.Rows.Add(format.Name, field.Name, field.Kind, field.Kind == "UInt" || (field.Kind == "Repeat" && string.IsNullOrEmpty(field.Structure)) ? field.Bits : null,
@@ -411,6 +426,7 @@ internal sealed class FormatDesigner : UserControl
                 if (Cell(row, KindColumn) == "Struct" && Cell(row, LengthColumn).Trim() == oldName)
                     row.Cells[LengthColumn].Value = name;
             if (typeNames.Remove(oldName, out var metadata)) typeNames[name] = metadata;
+            if (wireLimits.Remove(oldName, out long maximum)) wireLimits[name] = maximum;
             translationReview.Invalidate(TypeReviewKey(oldName));
             FormatRenamed?.Invoke(oldName, name);
         }

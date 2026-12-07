@@ -12,6 +12,9 @@ internal sealed class MessageCodec
 {
     internal const int MaxIntegerBits = 1200 * 8;
     private const long MaxLayoutChecks = 64L * 1024 * 1024;
+    private readonly long maxWireBytes;
+    private readonly int maxBufferedBytes;
+    private readonly bool explicitWireLimit;
     private readonly MessageField[] fields;
     private readonly MessageField[] sizeFields;
     private readonly Dictionary<string, MessageField> byName = new(StringComparer.Ordinal);
@@ -28,6 +31,11 @@ internal sealed class MessageCodec
     {
         if (format.Fields is not { Count: >= 1 and <= FormatSchema.MaxLeaves })
             throw new InvalidDataException($"形式「{format.Name}」の展開後のフィールドは 1～{FormatSchema.MaxLeaves} 件です。");
+        explicitWireLimit = format.MaxWireBytes.HasValue;
+        maxWireBytes = format.MaxWireBytes ?? Format.MaxMessageBytes;
+        if (maxWireBytes is < 1 or > Format.MaxConfiguredMessageBytes)
+            throw new InvalidDataException($"最大メッセージサイズは 1～{Format.MaxConfiguredMessageBytes} バイトで指定してください。");
+        maxBufferedBytes = (int)Math.Min(maxWireBytes, Format.MaxMessageBytes);
         fields = format.Fields.ToArray();
         foreach (var f in fields)
         {
@@ -50,6 +58,7 @@ internal sealed class MessageCodec
                 {
                     if (f.Bytes != 0 || !byName.TryGetValue(f.LengthFrom, out var length) || length.Kind != "UInt" ||
                         !lengthTargets.TryAdd(f.LengthFrom, f)) throw Invalid(f);
+                    _ = FormatSchema.VariableMaxBytes(f, length, f.Name);
                 }
                 else if (f.Bytes is < 1 or > Format.MaxMessageBytes) throw Invalid(f);
             }
@@ -100,7 +109,9 @@ internal sealed class MessageCodec
                 + "検証できる量を超えました。固定回数にするか、分岐・可変回数を減らしてください。");
         var selected = new Dictionary<string, string>(StringComparer.Ordinal);
         // サイズ欄が数え始める位置を各レイアウトで再利用する。回数が多い場合も1欄ごとに全項目を走査しない。
-        var fixedBefore = sizeFields.Length == 0 ? null : new int[fields.Length + 1];
+        var fixedBefore = sizeFields.Length == 0 ? null : new long[fields.Length + 1];
+        // 上限を明示した新しい定義では、固定部分だけでなく、可変長が最大のときに必要な幅も調べる。
+        var variableBefore = fixedBefore is not null && explicitWireLimit ? new long[fields.Length + 1] : null;
         void Check(int index)
         {
             if (index < dimensions.Length)
@@ -109,20 +120,23 @@ internal sealed class MessageCodec
                 foreach (string value in values) { selected[key] = value; Check(index + 1); }
                 return;
             }
-            int bits = 0;
+            long bits = 0, variableBytes = 0;
             for (int i = 0; i < fields.Length; i++)
             {
                 if (fixedBefore is not null) fixedBefore[i] = bits;
+                if (variableBefore is not null) variableBefore[i] = variableBytes;
                 var field = fields[i];
                 if (!Active(field, selected)) continue;
+                if (variableBefore is not null && !string.IsNullOrEmpty(field.LengthFrom))
+                    variableBytes += field.MaxBytes ?? FormatSchema.VariableMaxBytes(field, byName[field.LengthFrom], field.Name);
                 // 下位バイトから送る数値だけは、バイトの並びを入れ替えるためバイト境界から始める。
                 if (field.Kind == "UInt" && field.LittleEndian && (bits & 7) != 0)
                     throw new InvalidDataException($"フィールド「{field.Name}」は LE（下位バイトから送る）のため、バイト境界から始めてください。");
                 // バイト列・文字列は、前の項目の残りのビットの直後から詰めて送れる。
                 if (field.Kind != "UInt" && (bits & 7) != 0) UnalignedBytes = true;
                 bits += field.Kind == "UInt" ? field.Bits : field.Bytes * 8;
-                if (bits > Format.MaxMessageBytes * 8)
-                    throw new InvalidDataException($"形式「{name}」は各条件で固定部分が1～{Format.MaxMessageBytes}バイトになるようにしてください。");
+                if (bits > maxWireBytes * 8)
+                    throw new InvalidDataException($"形式「{name}」は各条件で固定部分が1～{maxWireBytes}バイトになるようにしてください。");
             }
             // 半端なビットで終わる形は、大きさの範囲とは別の理由なので、そろえ方が分かるように伝える。
             if (!partial && (bits & 7) != 0)
@@ -132,12 +146,20 @@ internal sealed class MessageCodec
 
             if (fixedBefore is null) return;
             fixedBefore[^1] = bits;
+            if (variableBefore is not null) variableBefore[^1] = variableBytes;
             foreach (var size in sizeFields)
             {
                 if (!Active(size, selected)) continue;
-                // 長さで変わるバイト列は最小の0バイト。必ず必要な大きさだけを登録時に確認し、実際の値は送受信時に確認する。
-                int bytes = (bits - fixedBefore[size.SizeStart] + 7) / 8;
+                long bytes = (bits - fixedBefore[size.SizeStart] + 7) / 8;
                 CheckSizeWidth(size, bytes);
+                if (variableBefore is not null)
+                {
+                    long countedVariable = variableBytes - variableBefore[size.SizeStart];
+                    long remainingBytes = maxWireBytes - (bits + 7) / 8;
+                    long largest = bytes + Math.Min(countedVariable, remainingBytes);
+                    // 単位で割り切れない値は送れない。割り切れる最大値を検査する。
+                    CheckSizeWidth(size, largest - largest % size.SizeUnit);
+                }
             }
         }
         Check(0);
@@ -219,7 +241,15 @@ internal sealed class MessageCodec
         catch (FormatException) { throw Invalid(f); }
         catch (System.Text.EncoderFallbackException) { throw Invalid(f); }
         if (bytes.Length > Format.MaxMessageBytes || (string.IsNullOrEmpty(f.LengthFrom) && f.Bytes != bytes.Length)) throw Invalid(f);
+        if (f.LengthFrom is not null) CheckVariableLength(f, bytes.Length);
         return bytes;
+    }
+
+    private static void CheckVariableLength(MessageField field, long bytes)
+    {
+        long max = field.MaxBytes ?? Format.MaxMessageBytes;
+        if (bytes > max)
+            throw new InvalidDataException($"可変長項目「{field.Name}」は最大 {max:N0} バイトですが、{bytes:N0} バイトが指定されています。");
     }
 
     public void Normalize(Dictionary<string, string> values, bool allowLength = false)
@@ -238,9 +268,9 @@ internal sealed class MessageCodec
         lengthTargets.ContainsKey(name) || (byName.TryGetValue(name, out var field) && field.SizeStart >= 0);
 
     /// <summary>数える範囲のバイト数を格納するには最低何ビット必要かを調べる。</summary>
-    private static void CheckSizeWidth(MessageField size, int bytes)
+    private static void CheckSizeWidth(MessageField size, long bytes)
     {
-        uint units = (uint)((bytes + size.SizeUnit - 1) / size.SizeUnit);
+        ulong units = (ulong)((bytes + size.SizeUnit - 1) / size.SizeUnit);
         int requiredBits = units == 0 ? 0 : BitOperations.Log2(units) + 1;
         if (requiredBits > size.Bits)
             throw new InvalidDataException($"メッセージサイズ「{size.Name}」の範囲は {bytes} バイトです。"
@@ -264,10 +294,30 @@ internal sealed class MessageCodec
         return bytes / size.SizeUnit;
     }
 
+    private void CheckBufferedSize(long bytes)
+    {
+        if (bytes > maxWireBytes)
+            throw new InvalidDataException($"メッセージが上限の {maxWireBytes} バイトを超えました。");
+        if (bytes > maxBufferedBytes)
+            throw new InvalidDataException($"一括変換では最大 {maxBufferedBytes} バイトまで扱えます。");
+    }
+
+    /// <summary>プレビューの固定長部分を、初期値の大きな文字列を作る前に確認する。</summary>
+    internal void CheckPreviewSize(IEnumerable<MessageField> active)
+    {
+        long bits = 0;
+        foreach (var field in active)
+        {
+            bits += field.Kind == "UInt" ? field.Bits : field.Bytes * 8L;
+            CheckBufferedSize((bits + 7) / 8);
+        }
+    }
+
     public byte[] Encode(Dictionary<string, string> values)
     {
         var prepared = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var active = ActiveFields(values);
+        CheckPreviewSize(active);
         var sizes = sizeFields.Length == 0 ? null : new int[fields.Length + 1];
         long totalBits = 0;
         foreach (var f in active)
@@ -280,8 +330,7 @@ internal sealed class MessageCodec
                 prepared.Add(f.Name, bytes);
             }
             totalBits += width;
-            if (totalBits > Format.MaxMessageBytes * 8L)
-                throw new InvalidDataException($"メッセージが上限の {Format.MaxMessageBytes} バイトを超えました。");
+            CheckBufferedSize((totalBits + 7) / 8);
             if (sizes is not null) sizes[order[f.Name]] = width;
         }
         if (sizes is not null) SumSuffixes(sizes);
@@ -329,10 +378,9 @@ internal sealed class MessageCodec
         long started = 0;
         bool Fill(int count)
         {
-            if (count > Format.MaxMessageBytes)
-                throw new InvalidDataException($"メッセージが上限の {Format.MaxMessageBytes} バイトを超えました。");
+            CheckBufferedSize(count);
             if (count > raw.Length)
-                Array.Resize(ref raw, Math.Min(Format.MaxMessageBytes, Math.Max(count, Math.Max(256, raw.Length * 2))));
+                Array.Resize(ref raw, Math.Min(maxBufferedBytes, Math.Max(count, Math.Max(256, raw.Length * 2))));
             while (read < count)
             {
                 if (started != 0)
@@ -380,9 +428,15 @@ internal sealed class MessageCodec
             else
             {
                 int count = f.Bytes;
-                if (!string.IsNullOrEmpty(f.LengthFrom) &&
-                    (!int.TryParse(values[f.LengthFrom], NumberStyles.None, CultureInfo.InvariantCulture, out count) ||
-                        count > Format.MaxMessageBytes)) throw Invalid(f);
+                if (!string.IsNullOrEmpty(f.LengthFrom))
+                {
+                    if (!long.TryParse(values[f.LengthFrom], NumberStyles.None, CultureInfo.InvariantCulture, out long length))
+                        throw Invalid(f);
+                    CheckVariableLength(f, length);
+                    // バイト上限を確認した後にだけ整数へ縮める。
+                    CheckBufferedSize((bits + 7L) / 8 + length);
+                    count = (int)length;
+                }
                 if (!Fill((bits + count * 8 + 7) / 8)) return null;
                 try
                 {

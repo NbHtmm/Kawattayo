@@ -88,12 +88,14 @@ internal static class CodecSourceGenerator
         foreach (var message in messages)
         {
             string name = Literal(message.Name);
-            code.AppendLine($"        [{name}] = new(new MessageFormat {{ Name = {name}, Fields = new() {{");
+            string limit = message.MaxWireBytes is { } bytes ? $", MaxWireBytes = {bytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L" : "";
+            code.AppendLine($"        [{name}] = new(new MessageFormat {{ Name = {name}{limit}, Fields = new() {{");
             foreach (var field in message.Fields)
             {
                 code.Append($"            new() {{ Name = {Literal(field.Name)}, Kind = {Literal(field.Kind)}");
                 if (field.Kind == "UInt") code.Append($", Bits = {Format.Num(field.Bits)}");
                 if (field.LittleEndian) code.Append(", LittleEndian = true");
+                if (field.MaxBytes is { } maxBytes) code.Append($", MaxBytes = {maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
                 if (field.Bytes != 0) code.Append($", Bytes = {Format.Num(field.Bytes)}");
                 if (field.LengthFrom is { Length: > 0 }) code.Append($", LengthFrom = {Literal(field.LengthFrom)}");
                 if (field.Conditions.Length != 0)
@@ -116,7 +118,9 @@ internal static class CodecSourceGenerator
 
     private static class Format
     {
+        // This in-memory implementation does not allocate beyond this limit.
         internal const int MaxMessageBytes = {{Format.Num(Format.MaxMessageBytes)}};
+        internal const long MaxConfiguredMessageBytes = {{Format.MaxConfiguredMessageBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}}L;
         internal static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     }
 
@@ -124,11 +128,23 @@ internal static class CodecSourceGenerator
     {
         internal const int MaxLeaves = {{Format.Num(FormatSchema.MaxLeaves)}};
         internal const int MaxPathLength = {{Format.Num(FormatSchema.MaxPathLength)}};
+
+        // These layouts are already resolved and validated by the generator.
+        // Keep the embedded runtime guard independent of the schema editor.
+        internal static long VariableMaxBytes(MessageField field, MessageField length, string path)
+        {
+            long capacity = length.Bits >= 63 ? long.MaxValue : (1L << Math.Max(0, length.Bits)) - 1;
+            long limit = field.MaxBytes ?? Math.Min(Format.MaxMessageBytes, capacity);
+            if (limit < 1 || limit > Math.Min(Format.MaxConfiguredMessageBytes, capacity))
+                throw new InvalidDataException($"Invalid byte limit for {path}.");
+            return limit;
+        }
     }
 
     private sealed class MessageFormat
     {
         public string Name { get; init; }
+        public long? MaxWireBytes { get; init; }
         public List<MessageField> Fields { get; init; }
     }
 
@@ -138,6 +154,7 @@ internal static class CodecSourceGenerator
         public string Kind { get; init; }
         public int Bits { get; init; } = 8;
         public int Bytes { get; init; }
+        public long? MaxBytes { get; init; }
         public bool LittleEndian { get; init; }
         public string LengthFrom { get; init; }
         public string Structure => null; // Shared definitions were resolved at generation time.

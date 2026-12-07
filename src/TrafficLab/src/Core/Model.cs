@@ -13,7 +13,8 @@ namespace TrafficLab
     {
         public const int MaxNodes = 24, MaxLinks = 48, MaxData = 16 * 1024;
         // 構造化メッセージの上限。生データ送信や既存の簡易フレームは MaxData のままにする。
-        public const int MaxMessageBytes = 1024 * 1024;
+        public const int MaxMessageBytes = 1024 * 1024; // 既定値・一括変換の上限
+        public const long MaxConfiguredMessageBytes = 16L * 1024 * 1024 * 1024;
         public static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         public static string Encode(string value) { return Convert.ToBase64String(Utf8.GetBytes(value)); }
         public static string Decode(string value) { return Utf8.GetString(Convert.FromBase64String(value)); }

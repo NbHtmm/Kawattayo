@@ -96,7 +96,7 @@ internal static class MessageDiagramParts
                 return
                 [
                     new() { Name = length, Bits = 16 },
-                    new() { Name = body, Kind = part.Id == "lenhex" ? "Hex" : "Text", LengthFrom = length }
+                    new() { Name = body, Kind = part.Id == "lenhex" ? "Hex" : "Text", LengthFrom = length, MaxBytes = ushort.MaxValue }
                 ];
             }
             case "repeat":
@@ -340,7 +340,7 @@ internal static class MessageDiagramParts
             case "Repeat":
             {
                 int element = ElementBits(field, definitions)!.Value;
-                int next = Math.Clamp((int)Math.Round(bits / (double)element, MidpointRounding.AwayFromZero), 1, FormatSchema.MaxRepeat);
+                int next = Math.Clamp((int)Math.Round(bits / (double)element, MidpointRounding.AwayFromZero), 1, FormatSchema.MaxFixedRepeat);
                 bool changed = field.Count != next;
                 field.Count = next;
                 return changed;

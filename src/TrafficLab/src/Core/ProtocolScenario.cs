@@ -17,6 +17,8 @@ public sealed class MessageField
     public int Bits { get; set; } = 8;
     public int Bytes { get; set; }
     public string LengthFrom { get; set; }
+    // バイト列・文字列の長さを先行項目で決めるときの、1項目あたりの上限。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? MaxBytes { get; set; }
     public bool LittleEndian { get; set; }
     public string Structure { get; set; }
     public string WhenField { get; set; }
@@ -50,6 +52,8 @@ public sealed class MessageFormat
     public string Name { get; set; }
     public List<MessageField> Fields { get; set; } = new();
     public bool IsStructure { get; set; }
+    // ワイヤ上の1メッセージの上限。未指定はアプリの既定値で、通信データにこの値を書き込むわけではない。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? MaxWireBytes { get; set; }
 }
 
 public sealed class ScenarioRule

@@ -24,7 +24,12 @@ internal sealed partial class MessageDefinitionView
             Fields = [new() { Name = "size", Bits = 16, Role = "Size" },
                 new() { Name = "samples", Kind = "Repeat", Count = 1201, Bits = 8 }]
         };
-        new MessageLibrary([large, sized], []).Save(path);
+        var variable = new MessageFormat
+        {
+            Name = "variable",
+            Fields = [new() { Name = "len", Bits = 8 }, new() { Name = "data", Kind = "Hex", LengthFrom = "len", MaxBytes = 4 }]
+        };
+        new MessageLibrary([large, sized, variable], []).Save(path);
         var host = new MessageDefinitionWindow(path);
         var view = host.View;
         host.Show();
@@ -49,6 +54,20 @@ internal sealed partial class MessageDefinitionView
             Require(bytes.Length == 18643 && bytes[^1] == 123 && decoded.Values["tail"] == "123",
                 "16 KiBを超える構造化メッセージをエンコード・デコードできる");
 
+            view._maxWireBytes.Text = "16 GiB";
+            await Settle();
+            Require(await view.Save() &&
+                MessageLibrary.Load(path).Find("large").MaxWireBytes == Format.MaxConfiguredMessageBytes,
+                "画面で16 GiBを指定し、定義に保存して読み直せる");
+            view._maxWireBytes.Text = "18 KiB";
+            await Settle();
+            Require(!await view.Save() && view._problem.Text?.Contains("18432") == true &&
+                MessageLibrary.Load(path).Find("large").MaxWireBytes == Format.MaxConfiguredMessageBytes,
+                "実際のサイズより小さい上限は保存できず、保存済み定義を保つ");
+            view._maxWireBytes.Text = "19 KiB";
+            await Settle();
+            Require(await view.Save(), "メッセージより大きい上限に修正すれば保存できる");
+
             view.SelectDefinition("sized");
             view._rows.Single(row => row.Field.Name == "size").Size.Text = "8";
             await Settle();
@@ -58,6 +77,17 @@ internal sealed partial class MessageDefinitionView
             view._rows.Single(row => row.Field.Name == "size").Size.Text = "16";
             await Settle();
             Require(await view.Save(), "サイズ欄を16ビットに戻せば保存できる");
+
+            view.SelectDefinition("variable");
+            var variableCap = view._rows.Single(row => row.Field.Name == "data").MaxByteCount;
+            variableCap.Text = "";
+            await Settle();
+            Require(!await view.Save() && view._problem.Text?.Contains("最大バイト数") == true,
+                "可変長の最大バイト数を空欄にすると保存できない");
+            variableCap.Text = "6";
+            await Settle();
+            Require(await view.Save() && MessageLibrary.Load(path).Find("variable").Fields[1].MaxBytes == 6,
+                "可変長の上限を入力すると、保存して読み直せる");
         }
         finally
         {

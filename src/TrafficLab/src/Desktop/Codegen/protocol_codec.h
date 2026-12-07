@@ -6,6 +6,7 @@
 extern "C" {
 #endif
 
+/* Hard cap for the generated in-memory codec, even if the definition permits more. */
 #define TL_MAX_WIRE_BYTES @MAX_DATA@
 /* Packed UInt fields can each round up separately in decoded storage. */
 #define TL_DECODE_STORAGE (TL_MAX_WIRE_BYTES + @MAX_FIELDS@)
@@ -29,12 +30,14 @@ typedef struct {
     const tl_condition *conditions;
     size_t condition_count; /* all comparisons must be true */
     unsigned repeat_limit; /* for a repeat count: the largest allowed value; 0 otherwise */
+    size_t max_bytes; /* cap for a Hex/Text field, already clamped to the runtime ceiling */
 } tl_field_info;
 
 typedef struct {
     const char *name;
     const tl_field_info *fields;
     size_t field_count;
+    size_t max_wire_bytes; /* effective minimum of configured and runtime limits */
 } tl_format_info;
 
 @FORMAT_CONSTANTS@

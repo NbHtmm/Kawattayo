@@ -162,6 +162,18 @@ public sealed class MessageCodecTests
     }
 
     [Fact]
+    public void VariableMaximumIsCheckedOnBothEncodeAndReadInBytes()
+    {
+        var codec = Codec(new() { Name = "n", Bits = 8 },
+            new() { Name = "value", Kind = "Text", LengthFrom = "n", MaxBytes = 3 });
+        Assert.Equal("日", Read(codec, codec.Encode(new() { ["value"] = "日" })).Values["value"]);
+        Assert.Contains("最大 3 バイト", Assert.Throws<InvalidDataException>(() =>
+            codec.Encode(new() { ["value"] = "日本" })).Message);
+        // 本文が届くのを待たず、長さ欄が上限を超えた時点で拒否する。
+        Assert.Contains("最大 3 バイト", Assert.Throws<InvalidDataException>(() => Read(codec, [4])).Message);
+    }
+
+    [Fact]
     public void Read_RejectsDataWhoseStatedSizeDiffersFromTheRealSize()
     {
         var codec = Codec(new() { Name = "id", Bits = 8 }, Size("size", 8), new() { Name = "x", Bits = 8 });

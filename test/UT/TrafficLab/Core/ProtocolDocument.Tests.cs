@@ -77,7 +77,7 @@ public sealed class ProtocolDocumentTests
     }
 
     [Fact]
-    public void Write_UsesVersion6OnlyWhenAByteFieldStartsInTheMiddleOfAByte()
+    public void Write_UsesVersion7ForVariableBoundsAndVersion6ForFixedUnalignedBytes()
     {
         List<MessageFormat> packed =
         [
@@ -90,15 +90,40 @@ public sealed class ProtocolDocumentTests
 
         string json = ProtocolDocument.Write(packed);
 
-        Assert.Contains("\"version\": 6", json);
-        Assert.Equal("text", ProtocolDocument.Parse(Encoding.UTF8.GetBytes(json)).Single().Fields[1].Name);
+        Assert.Contains("\"version\": 7", json);
+        Assert.Contains("\"maxBytes\": 15", json);
+        Assert.Equal((long?)15, ProtocolDocument.Parse(Encoding.UTF8.GetBytes(json)).Single().Fields[1].MaxBytes);
+
+        packed[0].Fields[1].LengthFrom = null;
+        packed[0].Fields[1].Bytes = 1;
+        string fixedJson = ProtocolDocument.Write(packed);
+        Assert.Contains("\"version\": 6", fixedJson);
         // 古い版として書かれた同じ並びは、読み手によって解釈が変わらないように受け付けない。
         var error = Assert.Throws<InvalidDataException>(() =>
-            ProtocolDocument.Parse(Encoding.UTF8.GetBytes(json.Replace("\"version\": 6", "\"version\": 4"))));
+            ProtocolDocument.Parse(Encoding.UTF8.GetBytes(fixedJson.Replace("\"version\": 6", "\"version\": 4"))));
         Assert.Contains("version: 6", error.Message);
-        // そろっている並びは、これまでの版のまま書き出す。
         packed[0].Fields[0].Bits = 8;
         packed[0].Fields[2].Bits = 8;
         Assert.DoesNotContain("\"version\": 6", ProtocolDocument.Write(packed));
+    }
+
+    [Fact]
+    public void Parse_RequiresMaximumForNewVariableFieldsAndMigratesLegacyDocuments()
+    {
+        const string legacy = """
+            {"format":"trafficlab-protocol","version":6,"messages":[{"name":"m","fields":[
+              {"name":"n","kind":"uint","bits":8},{"name":"bytes","kind":"hex","lengthFrom":"n"}]}]}
+            """;
+        var parsed = ProtocolDocument.Parse(Encoding.UTF8.GetBytes(legacy));
+        Assert.Equal((long?)255, parsed.Single().Fields[1].MaxBytes);
+        string v7 = legacy.Replace("\"version\":6", "\"version\":7");
+        Assert.Contains("maxBytes", Assert.Throws<InvalidDataException>(() =>
+            ProtocolDocument.Parse(Encoding.UTF8.GetBytes(v7))).Message);
+
+        string text = v7.Replace("\"lengthFrom\":\"n\"", "\"lengthFrom\":\"n\",\"maxBytes\":256");
+        Assert.Contains("8 ビット", Assert.Throws<InvalidDataException>(() =>
+            ProtocolDocument.Parse(Encoding.UTF8.GetBytes(text))).Message);
+        text = text.Replace("\"maxBytes\":256", "\"maxBytes\":9");
+        Assert.Equal((long?)9, ProtocolDocument.Parse(Encoding.UTF8.GetBytes(text)).Single().Fields[1].MaxBytes);
     }
 }

@@ -111,23 +111,25 @@ internal sealed partial class MessageDefinitionView
         }
         _hex.Inlines ??= new InlineCollection();
         MessageFormat expanded;
-        MessageCodec codec;
+        MessageField[] active;
         try
         {
             expanded = new FormatSchema(_definitions).Expand(_current).Format;
-            codec = new MessageCodec(expanded, allowPartialByteForPreview: _current.IsStructure);
+            var codec = new MessageCodec(expanded, allowPartialByteForPreview: _current.IsStructure);
+            var selectorValues = expanded.Fields.Where(field => field.Kind == "UInt").ToDictionary(field => field.Name,
+                field => TrialInput(field, _trialValues.GetValueOrDefault(field.Name)) ?? FormatSample.InitialValue(field), StringComparer.Ordinal);
+            active = codec.ActiveFields(selectorValues, tolerant: true);
+            codec.CheckPreviewSize(active);
         }
         catch (Exception e) when (e is InvalidDataException or ArgumentException or FormatException or OverflowException or IOException)
         {
             _trialRows.Children.Clear();
             _trialBoxes.Clear();
             _trialLayout = "";
-            _hex.Inlines.Add(new Run("項目を直すと、ここで値を試せます：" + e.Message));
+            _hex.Inlines.Add(new Run("プレビューを表示できません：" + e.Message));
             return;
         }
-        var values = expanded.Fields.ToDictionary(field => field.Name,
-            field => TrialInput(field, _trialValues.GetValueOrDefault(field.Name)) ?? FormatSample.InitialValue(field), StringComparer.Ordinal);
-        var active = codec.ActiveFields(values, tolerant: true);
+        var activeNames = active.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
         // 長さを表す数値と、メッセージサイズは、組み立てた結果から自動で入る。
         var automatic = expanded.Fields.Select(field => field.LengthFrom).Where(name => !string.IsNullOrEmpty(name))
             .Concat(expanded.Fields.Where(field => field.Role == "Size").Select(field => field.Name)).ToHashSet(StringComparer.Ordinal);
@@ -149,7 +151,8 @@ internal sealed partial class MessageDefinitionView
         FormatSample sample;
         try
         {
-            var inputs = expanded.Fields.Select(field => TrialInput(field, _trialValues.GetValueOrDefault(field.Name))).ToArray();
+            var inputs = expanded.Fields.Select(field => activeNames.Contains(field.Name)
+                ? TrialInput(field, _trialValues.GetValueOrDefault(field.Name)) : null).ToArray();
             sample = FormatSample.Build(expanded, inputs, sharedPreview: _current.IsStructure);
         }
         catch (Exception e) when (e is InvalidDataException or ArgumentException or FormatException or OverflowException or IOException)

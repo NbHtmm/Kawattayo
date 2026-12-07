@@ -13,7 +13,7 @@ namespace TrafficLab;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed class ProtocolDocument
 {
-    internal const int CurrentVersion = 6, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
+    internal const int CurrentVersion = 7, MaxFileBytes = 512 * 1024, MaxDefinitions = 24;
     private static readonly ProtocolDocumentJsonContext Context = new(new JsonSerializerOptions {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, MaxDepth = 20,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -48,8 +48,8 @@ internal sealed class ProtocolDocument
             throw new InvalidDataException("定義ファイルの識別子、またはバージョンが未対応です。");
         if (document.Messages is not { Count: >= 1 } || document.Messages.Count + (document.Types?.Count ?? 0) > maxDefinitions)
             throw new InvalidDataException($"メッセージが1件以上必要です。共通型との合計は最大{maxDefinitions}件です。");
-        var definitions = (document.Types ?? []).Select(t => ReadType(t, true))
-            .Concat(document.Messages.Select(t => ReadType(t, false))).ToList();
+        var definitions = (document.Types ?? []).Select(t => ReadType(t, true, document.Version))
+            .Concat(document.Messages.Select(t => ReadType(t, false, document.Version))).ToList();
         if (document.Version == 1 && HasNames(definitions))
             throw new InvalidDataException("和名・英名・コード名・説明付きの定義は version: 2 を指定してください。");
         if (document.Version < 3 && HasHeaders(definitions))
@@ -58,6 +58,8 @@ internal sealed class ProtocolDocument
             throw new InvalidDataException("繰り返し・初期値付きの定義は version: 4 を指定してください。");
         if (document.Version < 5 && HasRolesOrValues(definitions))
             throw new InvalidDataException("役割・メッセージごとの値付きの定義は version: 5 を指定してください。");
+        if (document.Version < 7 && definitions.Any(item => item.MaxWireBytes.HasValue))
+            throw new InvalidDataException("最大メッセージサイズを指定する定義は version: 7 を指定してください。");
         Resolve(definitions, out bool unaligned, maxDefinitions);
         if (document.Version < 6 && unaligned)
             throw new InvalidDataException("バイト境界の途中から始まるバイト列・文字列を含む定義は version: 6 を指定してください。");
@@ -68,12 +70,14 @@ internal sealed class ProtocolDocument
     {
         Resolve(definitions, out bool unaligned, maxDefinitions);
         ProtocolType ConvertType(MessageFormat format) => new() {
-            Name = format.Name, Names = format.Names, Fields = format.Fields.Select(f => new ProtocolField {
+            Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes, Fields = format.Fields.Select(f => new ProtocolField {
                 Name = f.Name, Names = f.Names, Kind = f.Kind.ToLowerInvariant(), Bits = NumberElement(f) ? f.Bits : null,
                 ByteOrder = NumberElement(f) && f.LittleEndian ? "little" : null,
                 Bytes = f.Bytes > 0 ? f.Bytes : null,
                 IsHeader = f.IsHeader,
                 LengthFrom = string.IsNullOrEmpty(f.LengthFrom) ? null : f.LengthFrom,
+                MaxBytes = string.IsNullOrEmpty(f.LengthFrom) ? null :
+                    f.MaxBytes ?? FormatSchema.LegacyMaxBytes(format.Fields.First(length => length.Name == f.LengthFrom)),
                 Type = f.Kind is "Struct" or "Repeat" && !string.IsNullOrEmpty(f.Structure) ? f.Structure : null,
                 Count = f.Kind == "Repeat" && f.Count > 0 ? f.Count : null,
                 CountFrom = f.Kind == "Repeat" && !string.IsNullOrEmpty(f.CountFrom) ? f.CountFrom : null,
@@ -87,7 +91,7 @@ internal sealed class ProtocolDocument
             }).ToList()
         };
         var document = new ProtocolDocument {
-            Version = unaligned ? CurrentVersion : ExportVersion(definitions),
+            Version = Math.Max(unaligned ? 6 : 1, ExportVersion(definitions)),
             Types = definitions.Any(f => f.IsStructure) ? definitions.Where(f => f.IsStructure).Select(ConvertType).ToList() : null,
             Messages = definitions.Where(f => !f.IsStructure).Select(ConvertType).ToList()
         };
@@ -135,6 +139,9 @@ internal sealed class ProtocolDocument
 
     private static int ExportVersion(IReadOnlyList<MessageFormat> items)
     {
+        if (items.Any(item => item.MaxWireBytes.HasValue ||
+            item.Fields.Any(field => field.Kind == "Repeat" && field.Count > FormatSchema.MaxRepeat))) return 7;
+        if (items.Any(item => item.Fields.Any(field => !string.IsNullOrEmpty(field.LengthFrom)))) return 7;
         if (HasRolesOrValues(items)) return 5;
         if (HasRepeatsOrDefaults(items)) return 4;
         if (HasHeaders(items)) return 3;
@@ -157,11 +164,12 @@ internal sealed class ProtocolDocument
     private static bool HasNames(IReadOnlyList<MessageFormat> items) =>
         items.Any(item => item.Names != null || item.Fields.Any(field => field.Names != null));
 
-    private static MessageFormat ReadType(ProtocolType type, bool isStructure)
+    private static MessageFormat ReadType(ProtocolType type, bool isStructure, int version)
     {
         if (type?.Fields is not { Count: >= 1 and <= 48 })
             throw new InvalidDataException("各定義のフィールドは 1～48 件必要です。");
-        var result = new MessageFormat { Name = type.Name, Names = type.Names, IsStructure = isStructure };
+        var result = new MessageFormat { Name = type.Name, Names = type.Names,
+            IsStructure = isStructure, MaxWireBytes = type.MaxWireBytes };
         foreach (var field in type.Fields)
         {
             bool repeatParts = field != null && (field.Count != null || field.CountFrom != null || field.MaxCount != null);
@@ -189,11 +197,20 @@ internal sealed class ProtocolDocument
             if (invalid || (field.When != null && (string.IsNullOrWhiteSpace(field.When.Field) ||
                 string.IsNullOrWhiteSpace(field.When.EqualsValue))))
                 throw new InvalidDataException($"「{type.Name}.{field?.Name}」の型、長さ、または条件を確認してください。");
+            if (field.MaxBytes.HasValue && (version < 7 || field.LengthFrom is null))
+                throw new InvalidDataException($"「{type.Name}.{field.Name}」の maxBytes は version: 7 以降の可変長項目だけに指定できます。");
+            if (version >= 7 && field.LengthFrom is not null && field.MaxBytes is null)
+                throw new InvalidDataException($"可変長項目「{type.Name}.{field.Name}」には最大バイト数（maxBytes）が必要です。");
+            long? maxBytes = field.MaxBytes;
+            // 旧定義は長さ欄が持てる範囲と以前のアプリ上限の小さい方を引き継ぐ。
+            if (field.LengthFrom is { } lengthName && version < 7 &&
+                result.Fields.FirstOrDefault(previous => previous.Name == lengthName) is { } length)
+                maxBytes = FormatSchema.LegacyMaxBytes(length);
             result.Fields.Add(new MessageField {
                 Name = field.Name, Names = field.Names, IsHeader = field.IsHeader,
                 Kind = field.Kind switch { "uint" => "UInt", "hex" => "Hex", "text" => "Text", "repeat" => "Repeat", _ => "Struct" },
                 Bits = field.Bits ?? 8, Bytes = field.Bytes ?? 0, LittleEndian = field.ByteOrder == "little",
-                LengthFrom = field.LengthFrom, Structure = field.Type,
+                LengthFrom = field.LengthFrom, MaxBytes = maxBytes, Structure = field.Type,
                 WhenField = field.When?.Field, WhenEquals = field.When?.EqualsValue,
                 Count = field.Count ?? 0, CountFrom = field.CountFrom, MaxCount = field.MaxCount ?? 0, Default = field.Default,
                 Role = field.Role switch { "protocolId" => "ProtocolId", "messageId" => "MessageId", "size" => "Size", _ => null },
@@ -230,6 +247,7 @@ internal sealed class ProtocolType
 {
     [JsonRequired] public string Name { get; set; }
     public ProtocolNames Names { get; set; }
+    public long? MaxWireBytes { get; set; }
     [JsonRequired] public List<ProtocolField> Fields { get; set; }
 }
 
@@ -244,6 +262,7 @@ internal sealed class ProtocolField
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IsHeader { get; set; }
     public int? Bytes { get; set; }
     public string LengthFrom { get; set; }
+    public long? MaxBytes { get; set; }
     public string Type { get; set; }
     public ProtocolCondition When { get; set; }
     public int? Count { get; set; }

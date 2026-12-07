@@ -23,6 +23,62 @@ public sealed class FormatSchemaTests
     };
 
     [Fact]
+    public void SizeBudget_SerializesCompactlyAndValidatesTechnicalLimitWithoutLargeAllocations()
+    {
+        var compact = new MessageFormat
+        {
+            Name = "compact", MaxWireBytes = 8192,
+            Fields = [new() { Name = "items", Kind = "Repeat", Count = 8192, Bits = 8 }]
+        };
+        string json = ProtocolDocument.Write([compact]);
+        Assert.Contains("\"count\": 8192", json);
+        Assert.Contains("\"maxWireBytes\": 8192", json);
+        Assert.DoesNotContain("items[0]", json);
+        Assert.True(json.Length < 750);
+        var loaded = ProtocolDocument.Parse(Format.Utf8.GetBytes(json)).Single();
+        Assert.Equal(8192L, loaded.MaxWireBytes);
+        Assert.Equal(8192, new FormatSchema([loaded]).Expand(loaded).Format.Fields.Count);
+        loaded.MaxWireBytes = 8191;
+        Assert.Contains("8191", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([loaded])).Message);
+
+        var chunk = new MessageFormat
+        {
+            Name = "chunk", IsStructure = true,
+            Fields = Enumerable.Range(0, 8).Select(i => new MessageField
+                { Name = "section" + i, Kind = "Hex", Bytes = Format.MaxMessageBytes }).ToList()
+        };
+        var huge = new MessageFormat
+        {
+            Name = "huge", MaxWireBytes = Format.MaxConfiguredMessageBytes,
+            Fields = [new() { Name = "chunks", Kind = "Repeat", Count = 2048, Structure = chunk.Name }]
+        };
+        json = ProtocolDocument.Write([chunk, huge]);
+        Assert.Contains("17179869184", json);
+        Assert.Equal(Format.MaxConfiguredMessageBytes, ProtocolDocument.Parse(Format.Utf8.GetBytes(json)).Last().MaxWireBytes);
+        var codec = new MessageCodec(new FormatSchema([chunk, huge]).Expand(huge).Format);
+        Assert.Contains("一括変換", Assert.Throws<InvalidDataException>(() => codec.Encode(new())).Message);
+        huge.MaxWireBytes -= 1;
+        Assert.Contains("17179869183", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([chunk, huge])).Message);
+        huge.MaxWireBytes = Format.MaxConfiguredMessageBytes + 1;
+        Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([chunk, huge]));
+    }
+
+    [Fact]
+    public void SizeBudget_ChecksVariableMaximumAgainstExplicitWireLimitAndSizeField()
+    {
+        var message = new MessageFormat
+        {
+            Name = "sized", MaxWireBytes = 300,
+            Fields = [new() { Name = "size", Role = "Size", Bits = 8 },
+                new() { Name = "len", Bits = 16 },
+                new() { Name = "data", Kind = "Hex", LengthFrom = "len", MaxBytes = 512 }]
+        };
+        Assert.Contains("9 ビット", Assert.Throws<InvalidDataException>(() => ProtocolDocument.Write([message])).Message);
+        message.MaxWireBytes = 255;
+        Assert.NotEmpty(ProtocolDocument.Write([message]));
+    }
+
+    [Fact]
     public void Expand_LargeFixedRepeatUsesTheNewPerMessageBudget()
     {
         var block = new MessageFormat

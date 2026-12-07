@@ -421,7 +421,8 @@ internal static partial class MessageDesignCheck
         private void CheckLeaves(ExpandedFormat expanded)
         {
             var leaves = expanded.Format.Fields;
-            var lengths = leaves.Where(leaf => !string.IsNullOrEmpty(leaf.LengthFrom)).Select(leaf => leaf.LengthFrom).ToHashSet(StringComparer.Ordinal);
+            var lengths = leaves.Where(leaf => !string.IsNullOrEmpty(leaf.LengthFrom))
+                .ToDictionary(leaf => leaf.LengthFrom, leaf => leaf.MaxBytes ?? Format.MaxMessageBytes, StringComparer.Ordinal);
             for (int i = 0; i < leaves.Count; i++)
             {
                 var leaf = leaves[i];
@@ -442,11 +443,12 @@ internal static partial class MessageDesignCheck
                     }
                 }
                 // 長さの項目：1 メッセージの上限より大きな値は使わない。
-                int lengthBits = (int)BigInteger.Log2(Format.MaxMessageBytes) + 1;
-                int lengthWidth = (lengthBits + 7) / 8 * 8;
-                if (lengths.Contains(leaf.Name) && leaf.Bits > lengthWidth)
+                if (lengths.TryGetValue(leaf.Name, out long maximum))
                 {
-                    Add(WideCounter, root, $"長さ{Quote(leaf.Name)}は {leaf.Bits} ビットありますが、1 メッセージは最大 {Format.MaxMessageBytes} バイトなので、{lengthWidth} ビットで足ります。");
+                    int lengthBits = (int)BigInteger.Log2(maximum) + 1;
+                    int lengthWidth = (lengthBits + 7) / 8 * 8;
+                    if (leaf.Bits > lengthWidth)
+                        Add(WideCounter, root, $"長さ{Quote(leaf.Name)}は {leaf.Bits} ビットありますが、対象の上限は {maximum} バイトなので、{lengthWidth} ビットで足ります。");
                 }
                 // 見分けるための値が決まっていない ID。
                 if (!_definition.IsStructure && leaf.Role is "ProtocolId" or "MessageId" && string.IsNullOrWhiteSpace(leaf.Default))

@@ -44,7 +44,7 @@ internal static class MessageDiagramLayout
                 return StructureBits(field.Structure, definitions, depth);
             case "Repeat":
                 // 回数を数値項目で決める繰り返しは、送るたびに大きさが変わる。
-                if (!string.IsNullOrEmpty(field.CountFrom) || field.Count is < 1 or > FormatSchema.MaxRepeat)
+                if (!string.IsNullOrEmpty(field.CountFrom) || field.Count is < 1 or > FormatSchema.MaxFixedRepeat)
                 {
                     return null;
                 }

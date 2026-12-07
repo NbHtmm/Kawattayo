@@ -302,7 +302,9 @@ public sealed class MessageDiagramPartsTests
         Assert.True(MessageDiagramParts.Resize(repeat, 60, None));
         Assert.Equal((5, 12), (repeat.Count, repeat.Bits));
         Assert.True(MessageDiagramParts.Resize(repeat, 100000, None));
-        Assert.Equal(FormatSchema.MaxRepeat, repeat.Count);
+        Assert.Equal(8333, repeat.Count);
+        Assert.True(MessageDiagramParts.Resize(repeat, int.MaxValue, None));
+        Assert.Equal(FormatSchema.MaxFixedRepeat, repeat.Count);
     }
 
     [Fact]

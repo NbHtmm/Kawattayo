@@ -21,7 +21,16 @@ internal sealed record FormatSample(byte[] Bytes, SampleField[] Fields)
         for (int i = 0; i < format.Fields.Count; i++)
         {
             var f = format.Fields[i];
-            if (codec.IsAutomatic(f.Name)) continue;
+            if (f.Kind == "UInt" && !codec.IsAutomatic(f.Name))
+                values.Add(f.Name, inputs[i] ?? InitialValue(f));
+        }
+        var active = codec.ActiveFields(values, tolerant: false);
+        codec.CheckPreviewSize(active);
+        var activeNames = active.Select(field => field.Name).ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < format.Fields.Count; i++)
+        {
+            var f = format.Fields[i];
+            if (f.Kind == "UInt" || !activeNames.Contains(f.Name)) continue;
             string input = inputs[i] ?? InitialValue(f);
             values.Add(f.Name, f.Kind == "Hex" ? string.Concat(input.Where(c => !char.IsWhiteSpace(c))) : input);
         }

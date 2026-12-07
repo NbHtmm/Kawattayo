@@ -111,7 +111,7 @@ static tl_status encode_frame(const tl_format_info *format, const tl_bytes *valu
         if (!enabled(f, values)) continue;
         if (f->length_of >= 0) {
             size_t n = values[f->length_of].size;
-            if (n > TL_MAX_WIRE_BYTES) return TL_VALUE;
+            if (n > format->fields[f->length_of].max_bytes) return TL_VALUE;
             tl_u64_bytes((uint64_t)n, automatic);
             v.data = automatic;
             v.size = sizeof automatic;
@@ -120,6 +120,7 @@ static tl_status encode_frame(const tl_format_info *format, const tl_bytes *valu
         if (f->kind == TL_UINT) {
             if (f->width > TL_MAX_WIRE_BYTES * 8u - pos || !fits_unsigned(v, f->width) ||
                 !within_limit(v, f->repeat_limit)) return TL_VALUE;
+            if (f->width > format->max_wire_bytes * 8u - pos) return TL_VALUE;
             if (f->width > capacity * 8u - pos) return TL_CAPACITY;
             for (j = 0; j < f->width; ++j, ++pos) {
                 size_t k = magnitude_bit(f, j);
@@ -127,8 +128,9 @@ static tl_status encode_frame(const tl_format_info *format, const tl_bytes *valu
                     frame[pos / 8] |= (uint8_t)(0x80u >> (pos % 8));
             }
         } else {
-            if ((f->length_from < 0 && v.size != f->width) || v.size > TL_MAX_WIRE_BYTES - pos / 8 ||
+            if ((f->length_from < 0 && v.size != f->width) || v.size > f->max_bytes ||
                 (f->kind == TL_TEXT && !valid_utf8(v.data, v.size))) return TL_VALUE;
+            if (v.size > format->max_wire_bytes - pos / 8) return TL_VALUE;
             if (v.size > capacity - pos / 8) return TL_CAPACITY;
             if (v.size) memcpy(frame + pos / 8, v.data, v.size);
             pos += v.size * 8;
@@ -144,7 +146,7 @@ tl_status tl_encode(size_t id, const tl_bytes *values, size_t count,
     const tl_format_info *format = tl_format(id);
     if (!format || !values || !wire || !written || count != format->field_count) return TL_ARGUMENT;
     *written = 0;
-    size_t limit = capacity < TL_MAX_WIRE_BYTES ? capacity : TL_MAX_WIRE_BYTES;
+    size_t limit = capacity < format->max_wire_bytes ? capacity : format->max_wire_bytes;
     if (limit == 0) return TL_CAPACITY;
     /* Keep large messages off the stack and publish output only on success. */
     uint8_t *frame = calloc(limit, 1);
@@ -177,11 +179,11 @@ tl_status tl_decode_prefix(size_t id, const uint8_t *wire, size_t size,
         } else {
             uint64_t length = f->width;
             if (f->length_from >= 0 && tl_bytes_u64(values[f->length_from], &length) != TL_OK) return TL_VALUE;
-            if (length > TL_MAX_WIRE_BYTES) return TL_VALUE;
+            if (length > f->max_bytes) return TL_VALUE;
             n = (size_t)length;
             next = pos + n * 8;
         }
-        if (next > TL_MAX_WIRE_BYTES * 8u) return TL_VALUE;
+        if (next > format->max_wire_bytes * 8u) return TL_VALUE;
         if ((next + 7) / 8 > size) return TL_TRUNCATED;
         if (n > capacity - used) return TL_CAPACITY;
         if (f->kind == TL_UINT) {

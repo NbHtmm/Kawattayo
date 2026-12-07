@@ -12,7 +12,8 @@ internal sealed record ExpandedFormat(MessageFormat Format, int[] RootRows);
 // A relative length reference belongs to this particular occurrence, not to all copies of a type.
 internal sealed class FormatSchema
 {
-    internal const int MaxDepth = 8, MaxLeaves = 128 * 1024, MaxRepeat = 2048, MaxPathLength = (MaxDepth + 1) * (40 + 6 + 1) - 1;
+    internal const int MaxDepth = 8, MaxLeaves = 128 * 1024, MaxRepeat = 2048, MaxFixedRepeat = MaxLeaves,
+        MaxPathLength = (MaxDepth + 1) * (40 + 8 + 1) - 1;
     // 一括読み込み・生成で保持する展開済みの定義は、1定義あたりとは別の予算で抑える。
     internal const int MaxRetainedLeaves = 4 * MaxLeaves;
     private readonly Dictionary<string, MessageFormat> definitions = new(StringComparer.Ordinal);
@@ -29,7 +30,9 @@ internal sealed class FormatSchema
     internal ExpandedFormat Expand(MessageFormat format)
     {
         ProtocolNames.Validate(format.Names, format.Name);
-        var result = new MessageFormat { Name = format.Name, Names = format.Names };
+        if (format.MaxWireBytes is < 1 or > Format.MaxConfiguredMessageBytes || (format.IsStructure && format.MaxWireBytes.HasValue))
+            throw new InvalidDataException($"「{format.Name}」の最大メッセージサイズは、メッセージにだけ 1～{Format.MaxConfiguredMessageBytes} バイトで指定できます。");
+        var result = new MessageFormat { Name = format.Name, Names = format.Names, MaxWireBytes = format.MaxWireBytes };
         var rows = new List<int>();
         var leavesByPath = new Dictionary<string, MessageField>(StringComparer.Ordinal);
         var active = new HashSet<string>(StringComparer.Ordinal);
@@ -82,6 +85,8 @@ internal sealed class FormatSchema
                     throw new InvalidDataException($"「{path}」の数え方はメッセージサイズの項目だけに指定できます。");
                 if (field.Values != null && field.Kind != "Struct")
                     throw new InvalidDataException($"「{path}」のメッセージごとの値は共通型を埋め込む項目だけに指定できます。");
+                if (field.MaxBytes.HasValue && (string.IsNullOrEmpty(field.LengthFrom) || field.Kind is not ("Hex" or "Text")))
+                    throw new InvalidDataException($"「{path}」の最大バイト数は可変長のバイト列・文字列だけに指定できます。");
                 if (field.Kind == "Struct")
                 {
                     if (field.Bytes != 0 || field.Bits != 8 || field.LittleEndian || !string.IsNullOrEmpty(field.LengthFrom) ||
@@ -113,22 +118,23 @@ internal sealed class FormatSchema
                         : field.Bytes is < 1 or > Format.MaxMessageBytes),
                     _ => true
                 }) throw new InvalidDataException($"フィールド「{path}」の型・幅・長さ参照を確認してください。");
+                long? maxBytes = variable ? VariableMaxBytes(field, prior[field.LengthFrom], path) : null;
                 bool size = field.Role == "Size";
                 if (size && (field.SizeUnit is not (0 or 1 or 2 or 4) || !string.IsNullOrEmpty(field.Default)))
                     throw new InvalidDataException($"「{path}」のメッセージサイズは 1・2・4 バイト単位で、初期値は持てません（送信時に自動で入ります）。");
                 // 自動で入るメッセージサイズは、長さ・分岐・回数の判定には使わせない。
                 if (field.Kind == "UInt" && !size) prior.Add(field.Name, field);
-                string initial = CheckDefault(field, path);
+                string initial = CheckDefault(field, path, maxBytes);
                 // 埋め込み先で値を決めていれば、共通型の初期値より優先する。
                 if (overrides.TryGetValue(path, out string given))
                 {
                     if (size) throw new InvalidDataException($"「{path}」は自動で入るため、メッセージごとの値を指定できません。");
                     usedOverrides.Add(path);
                     initial = given.Length == 0 ? initial : CheckDefault(new MessageField { Name = field.Name, Kind = field.Kind, Bits = field.Bits,
-                        Bytes = field.Bytes, LengthFrom = field.LengthFrom, Default = given }, path);
+                        Bytes = field.Bytes, LengthFrom = field.LengthFrom, Default = given }, path, maxBytes);
                 }
                 AddLeaf(new MessageField { Name = path, Kind = field.Kind, Bits = field.Bits, Bytes = field.Bytes,
-                    LengthFrom = variable ? prefix + field.LengthFrom : null, LittleEndian = field.LittleEndian,
+                    LengthFrom = variable ? prefix + field.LengthFrom : null, MaxBytes = maxBytes, LittleEndian = field.LittleEndian,
                     Conditions = conditions, Repeats = repeats, Names = field.Names,
                     // 役割のある項目は、通信マップの一覧と識別に使うヘッダとして扱う。
                     IsHeader = header || !string.IsNullOrEmpty(field.Role),
@@ -155,8 +161,8 @@ internal sealed class FormatSchema
         {
             bool counted = !string.IsNullOrEmpty(field.CountFrom);
             if (field.Bytes != 0 || !string.IsNullOrEmpty(field.LengthFrom) || !string.IsNullOrEmpty(field.Default) ||
-                (counted ? field.Count != 0 || field.MaxCount is < 1 or > MaxRepeat : field.Count is < 1 or > MaxRepeat || field.MaxCount != 0))
-                throw new InvalidDataException($"「{path}」の回数は 1～{MaxRepeat} 回の固定値か、先行する数値項目と最大回数で指定してください。");
+                (counted ? field.Count != 0 || field.MaxCount is < 1 or > MaxRepeat : field.Count is < 1 or > MaxFixedRepeat || field.MaxCount != 0))
+                throw new InvalidDataException($"「{path}」の固定回数は 1～{MaxFixedRepeat}、数値項目で回数を指定する場合の最大回数は 1～{MaxRepeat} です。");
             MessageField counter = null;
             if (counted && (!prior.TryGetValue(field.CountFrom, out counter) || counter.Kind != "UInt" || selectors.Contains(field.CountFrom) ||
                 usedLengths.Contains(field.CountFrom) || !counters.Add(field.CountFrom) ||
@@ -214,16 +220,31 @@ internal sealed class FormatSchema
     /// <summary>
     /// 初期値が項目に収まるかを確かめる。文字列は固定長より短ければ空白で、バイト列は 00 で埋めて使うため、短い値も受け付ける。
     /// </summary>
-    internal static string CheckDefault(MessageField field, string path)
+    internal static long LegacyMaxBytes(MessageField length) =>
+        Math.Max(1, Math.Min(Format.MaxMessageBytes, UnsignedCapacity(length.Bits)));
+
+    internal static long VariableMaxBytes(MessageField field, MessageField length, string path)
+    {
+        long max = field.MaxBytes ?? LegacyMaxBytes(length);
+        if (max < 1 || max > Format.MaxConfiguredMessageBytes)
+            throw new InvalidDataException($"可変長項目「{path}」の最大バイト数を1～{Format.MaxConfiguredMessageBytes:N0}の範囲で指定してください。");
+        if (max > UnsignedCapacity(length.Bits))
+            throw new InvalidDataException($"可変長項目「{path}」の最大 {max:N0} バイトは、長さ項目「{length.Name}」の {length.Bits} ビットに入りません。");
+        return max;
+    }
+
+    private static long UnsignedCapacity(int bits) => bits >= 63 ? long.MaxValue : (1L << Math.Max(0, bits)) - 1;
+
+    internal static string CheckDefault(MessageField field, string path, long? resolvedMaxBytes = null)
     {
         if (string.IsNullOrEmpty(field.Default)) return null;
         string value = field.Default;
         bool valid = field.Kind switch {
             "UInt" => TryInteger(field, value),
             "Hex" => value.Length % 2 == 0 && value.All(Uri.IsHexDigit) &&
-                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxMessageBytes),
+                value.Length / 2 <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes),
             "Text" => !value.Any(char.IsControl) &&
-                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : Format.MaxMessageBytes),
+                Format.Utf8.GetByteCount(value) <= (string.IsNullOrEmpty(field.LengthFrom) ? field.Bytes : resolvedMaxBytes ?? field.MaxBytes ?? Format.MaxMessageBytes),
             _ => false
         };
         if (!valid) throw new InvalidDataException($"「{path}」の初期値が項目の種類・大きさに合いません。");
